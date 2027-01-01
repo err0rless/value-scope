@@ -787,6 +787,7 @@ impl Core {
 
     pub(super) fn ask_prices(&mut self) {
         let symbols = self.followed();
+        let asked = self.now();
         self.ask(
             Task::Prices,
             move |client| {
@@ -796,11 +797,12 @@ impl Core {
                 }
                 Ok((found, unknown))
             },
-            |core, (found, unknown)| {
+            move |core, (found, unknown)| {
                 core.market.unknown.extend(unknown);
-                for price in found {
+                for price in &found {
                     core.see(&price.symbol, price.price, price.at);
                 }
+                core.check_sides(asked, &found);
             },
         );
     }

@@ -1548,6 +1548,60 @@ fn a_rule_that_the_price_has_passed_on_the_way_is_taken_back() {
 }
 
 #[test]
+fn a_price_that_is_missing_after_a_registration_is_compared_later() {
+    for is_restart in [false, true] {
+        let mut screen = Screen::live();
+        let gate = Arc::new(AtomicBool::new(false));
+        let late = Act::Late(gate.clone());
+        screen.server.world().trouble("POST", CONDITIONALS, late, 1);
+        screen.send(Command::CreateRule(dip("지나침", dec!(190))));
+        screen
+            .server
+            .wait("the rule", |w| w.conditionals.len() == 1);
+        let mut world = screen.server.world();
+        world.prices.insert("AAPL".into(), dec!(189));
+        let broken = Act::Say(500, refusal("internal-error"));
+        world.trouble("GET", "/api/v1/prices", broken, usize::MAX);
+        drop(world);
+        gate.store(true, Ordering::Relaxed);
+        screen.hear("규칙 등록: '지나침'");
+        for _ in 0..3 {
+            screen.rest();
+        }
+        screen.wait_rule("지나침", RuleState::Watching);
+        if is_restart {
+            screen.stop();
+        }
+        screen.server.world().calm();
+        if is_restart {
+            screen.start();
+        }
+        screen.hear("규칙이 멈춤: '지나침': 등록하는 사이에 가격이 조건을 지나 해제했습니다");
+        screen.wait_rule("지나침", RuleState::Paused);
+        assert!(screen.server.world().conditionals.is_empty());
+    }
+}
+
+#[test]
+fn a_price_that_meets_a_rule_later_is_left_to_the_broker() {
+    let screen = Screen::live();
+    create(&screen, dip("감시", dec!(190)));
+    screen.rest();
+    let mut world = screen.server.world();
+    world.prices.insert("AAPL".into(), dec!(189));
+    drop(world);
+    screen.wait("the price", |s| {
+        let quote = s.store.quotes.get(&symbol("AAPL"));
+        quote.is_some_and(|q| q.price == dec!(189))
+    });
+    for _ in 0..3 {
+        screen.rest();
+    }
+    screen.wait_rule("감시", RuleState::Watching);
+    assert_eq!(screen.server.world().conditionals.len(), 1);
+}
+
+#[test]
 fn a_daily_rule_stops_if_other_trades_have_changed_the_shares() {
     let screen = Screen::live();
     let dead = Trigger::DeadCross { short: 2, long: 3 };

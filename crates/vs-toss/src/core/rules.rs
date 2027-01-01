@@ -33,7 +33,7 @@ use crate::hours::trading_date;
 use crate::journal::{Entry, Fate, Usage, What};
 use crate::limiter::Group;
 use crate::paper::Ledger;
-use crate::wire::{self, Fields};
+use crate::wire::{self, Fields, Price};
 
 const NOT_MADE: &str = "규칙을 만들지 않음";
 const NOT_CHANGED: &str = "규칙을 바꾸지 않음";
@@ -84,6 +84,9 @@ pub struct Kept {
     /// Since when the broker has to know it.
     #[serde(skip)]
     pub since: Option<Time>,
+    /// Nobody has looked yet whether the price has passed it while it was being registered.
+    #[serde(default)]
+    is_unchecked: bool,
     /// When the broker was asked the last time and it hadn't ordered anything.
     #[serde(skip)]
     pub idle: Option<Time>,
@@ -140,6 +143,7 @@ impl Kept {
         self.trace = None;
         self.is_ordering = false;
         self.is_unwanted = false;
+        self.is_unchecked = false;
         self.rule.draft.add_profit_limit();
     }
 }
@@ -373,6 +377,7 @@ impl Core {
                 guard: None,
                 blocked: None,
                 since: None,
+                is_unchecked: false,
                 idle: None,
                 is_leaving: false,
                 is_ordering: false,
@@ -975,6 +980,7 @@ impl Core {
                 guard: None,
                 blocked: None,
                 since: None,
+                is_unchecked: false,
                 idle: None,
                 is_leaving: false,
                 is_ordering: false,
@@ -1063,48 +1069,47 @@ impl Core {
             let trigger = kept.rule.draft.trigger;
             kept.remote = Some(Remote::of(trigger, remote.into()));
             kept.since = Some(now);
+            kept.is_unchecked = !trigger.is_daily();
             let text = format!("토스증권에 등록했습니다.{}", kept.checks());
             note(&mut kept.rule, now, text);
         }
         self.keep_rules();
-        self.check_side(id);
+        self.hurry(&[Task::Prices]);
     }
 
     /// The broker isn't told a direction. It waits until the price touches the one of the rule,
-    /// so if the price has passed that on the way, it would wait for the way back.
-    fn check_side(&mut self, id: &str) {
-        let Some(kept) = self.kept_rule(id) else {
-            return;
-        };
-        let (draft, key) = (kept.rule.draft.clone(), kept.key.clone());
-        if draft.trigger.is_daily() {
+    /// so if the price has passed that on the way, it would wait for the way back. The first prices
+    /// from after the registration tell.
+    pub(super) fn check_sides(&mut self, asked: Time, prices: &[Price]) {
+        if self.connected_client().is_none() {
             return;
         }
-        let id = id.to_owned();
-        let call = Call::get(Group::MarketData, "/api/v1/prices");
-        let call = call.with("symbols", draft.symbol.as_str());
-        self.work(
-            move |client| client.read(&call).map(|v| wire::prices(&v)),
-            move |core, prices| {
-                let prices = prices.unwrap_or_default();
-                let Some(price) = prices.iter().find(|p| p.symbol == draft.symbol) else {
-                    return;
-                };
-                let currency = draft.symbol.country().currency();
-                let is_same = |k: &&mut Kept| {
-                    k.key == key && k.rule.state == RuleState::Watching && !k.is_leaving
-                };
-                if let Some(why) = met(draft.trigger, price.price, currency)
-                    && core.kept_rule(&id).filter(is_same).is_some()
-                {
-                    let why = format!(
-                        "등록하는 사이에 가격이 조건을 지나 해제했습니다 ({why}). 가격을 확인한 뒤 \
-                         다시 켜거나 직접 주문해 주세요."
-                    );
-                    core.give_up(&id, why);
-                }
-            },
-        );
+        let (mut passed, mut is_any) = (Vec::new(), false);
+        let new = self.kept.iter_mut().filter(|k| k.is_unchecked);
+        let new = new.filter(|k| k.since.is_none_or(|since| asked >= since));
+        for kept in new {
+            let draft = &kept.rule.draft;
+            let Some(price) = prices.iter().find(|p| p.symbol == draft.symbol) else {
+                continue;
+            };
+            kept.is_unchecked = false;
+            is_any = true;
+            let is_there = kept.rule.state == RuleState::Watching && !kept.is_leaving;
+            let currency = draft.symbol.country().currency();
+            if let (Some(why), true) = (met(draft.trigger, price.price, currency), is_there) {
+                let why = format!(
+                    "등록하는 사이에 가격이 조건을 지나 해제했습니다 ({why}). 가격을 확인한 뒤 다시 \
+                     켜거나 직접 주문해 주세요."
+                );
+                passed.push((kept.rule.id.clone(), why));
+            }
+        }
+        if is_any {
+            self.keep_rules();
+        }
+        for (id, why) in passed {
+            self.give_up(&id, why);
+        }
     }
 
     /// Takes a rule back that wouldn't do what the user expects any more, and says so.
