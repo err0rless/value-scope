@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use rust_decimal::{Decimal, dec};
 use vs_core::chrono::{Datelike, Days, Months, NaiveDate, Weekday};
-use vs_core::{Command, Event, Indicator, Origin};
+use vs_core::{Command, Event, INDICATORS, Indicator, Origin};
 
+use crate::company::Cache;
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
 use crate::{Emit, Input};
@@ -18,8 +19,12 @@ use crate::{Emit, Input};
 const MINUTE: Duration = Duration::from_secs(60);
 /// Daily values. A new one may come at any hour, as they are from several time zones.
 const DAILY: Duration = Duration::from_secs(60 * 60);
-/// Without a key the statistics office answers 25 questions a day.
+/// Without a key the statistics office answers 25 questions a day. So its answers are kept in a
+/// file, or they would be used up after some starts of the app.
 const MONTHLY: Duration = Duration::from_secs(12 * 60 * 60);
+const STATISTICS: &str = "statistics";
+/// Old ones are better than none, as they say of which month they are.
+const STATISTICS_LAST: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
 const DAILY_CURRENCIES: &str = "유럽중앙은행";
 const LIVE_CURRENCIES: &str = "Coinbase";
@@ -69,13 +74,20 @@ const OFFICES: [Office; 6] = [
     },
 ];
 
-pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
+pub fn run(cache: &Cache, inbox: &Receiver<Input>, emit: &Emit) {
     let http = Http::new();
     let mut known: HashMap<&str, Found> = HashMap::new();
     let mut shown = Vec::new();
     let mut next = [Instant::now(); OFFICES.len()];
     let mut asked: [Option<Instant>; OFFICES.len()] = [None; OFFICES.len()];
     let mut live_at = Instant::now();
+    if let Some(found) = cache.get(STATISTICS, STATISTICS_LAST).map(named)
+        && let Some(i) = OFFICES.iter().position(|office| office.every == MONTHLY)
+    {
+        let age = cache.age(STATISTICS).unwrap_or(MONTHLY);
+        next[i] += MONTHLY.saturating_sub(age);
+        known.insert(OFFICES[i].name, found);
+    }
     loop {
         for (i, office) in OFFICES.iter().enumerate() {
             if Instant::now() < next[i] {
@@ -86,13 +98,21 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             asked[i] = Some(Instant::now());
             next[i] = Instant::now() + office.every;
             if let Ok(found) = found {
+                if office.every == MONTHLY {
+                    cache.put(STATISTICS, &found);
+                }
                 known.insert(office.name, found);
                 if is_live {
                     live_at = Instant::now();
                 }
             } else {
                 // What was known before stays, and it says of which day it is.
-                next[i] = Instant::now() + office.every.min(10 * MINUTE);
+                next[i] = Instant::now()
+                    + match office.every {
+                        // Maybe it has no more answers for today.
+                        MONTHLY => 120 * MINUTE,
+                        every => every.min(10 * MINUTE),
+                    };
                 if is_live && live_at.elapsed() > LIVE_LASTS {
                     known.remove(office.name);
                 }
@@ -116,6 +136,15 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// The same from a file, without what the app doesn't know any more.
+fn named(found: Vec<(String, Vec<(NaiveDate, Decimal)>)>) -> Found {
+    let found = found.into_iter().filter_map(|(id, values)| {
+        let kind = INDICATORS.iter().find(|kind| kind.id == id)?;
+        Some((kind.id, values))
+    });
+    found.collect()
 }
 
 /// Everything that is known. A live rate follows the daily ones of the days before.

@@ -47,7 +47,7 @@ done
 - The others are published once a day or month, except for currencies. Rates between two currencies are worked out from their rates for one euro.
 - Toss only knows the dollar in won. Every minute the app asks Coinbase for the other currencies, and their change counts from the last daily rate of the European Central Bank before. On a weekend the rate is that of Friday. After ten minutes without an answer the daily rate is shown, with its day.
 - Where both sides know a value, the live one of Toss is shown, and the history is lengthened with the published one.
-- Without a key, the Bureau of Labor Statistics answers 25 questions a day. The app asks three, twice a day.
+- Without a key, the Bureau of Labor Statistics answers 25 questions a day. The app asks three, twice a day, and keeps the answers in a file, so that starting it again asks nothing.
 - At the start of January the Treasury has nothing about the new year and answers 404. That is no failure.
 
 ## News

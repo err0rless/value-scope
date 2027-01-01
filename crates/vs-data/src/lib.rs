@@ -51,12 +51,13 @@ impl Research {
     pub fn start(settings: Settings, emit: Emit) -> Self {
         let (company, inbox) = channel();
         let teller = emit.clone();
+        let cache = company::Cache::new(&settings.dir);
         std::thread::spawn(move || company::run(settings, &inbox, &teller));
         let (news, inbox) = channel();
         let teller = emit.clone();
         std::thread::spawn(move || newsroom::run(&inbox, &teller));
         let (economy, inbox) = channel();
-        std::thread::spawn(move || economy::run(&inbox, &emit));
+        std::thread::spawn(move || economy::run(&cache, &inbox, &emit));
         Self {
             company,
             news,

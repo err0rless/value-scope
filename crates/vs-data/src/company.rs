@@ -35,9 +35,14 @@ const ETF: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";
 const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
 
 /// Files that can be thrown away at any time.
-struct Cache(PathBuf);
+pub struct Cache(PathBuf);
 
 impl Cache {
+    /// In the folder of the app.
+    pub fn new(dir: &Path) -> Self {
+        Self(dir.join("cache"))
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         let safe = |c: char| {
             if c.is_ascii_alphanumeric() || c == '-' {
@@ -50,14 +55,18 @@ impl Cache {
         self.0.join(format!("{name}.json"))
     }
 
-    fn get<T: DeserializeOwned>(&self, name: &str, lasts: Duration) -> Option<T> {
-        let path = self.path(name);
-        let written = std::fs::metadata(&path).ok()?.modified().ok()?;
-        let age = SystemTime::now().duration_since(written).ok()?;
-        (age < lasts).then(|| read(&path)).flatten()
+    pub fn get<T: DeserializeOwned>(&self, name: &str, lasts: Duration) -> Option<T> {
+        let is_fresh = self.age(name)? < lasts;
+        is_fresh.then(|| read(&self.path(name))).flatten()
     }
 
-    fn put(&self, name: &str, value: &impl Serialize) {
+    /// How long ago it was written.
+    pub fn age(&self, name: &str) -> Option<Duration> {
+        let written = std::fs::metadata(self.path(name)).ok()?.modified().ok()?;
+        SystemTime::now().duration_since(written).ok()
+    }
+
+    pub fn put(&self, name: &str, value: &impl Serialize) {
         write(&self.path(name), value);
     }
 }
@@ -143,7 +152,7 @@ impl<'a> Desk<'a> {
             emit,
             http: Http::new(),
             kept: read(&dir.join("research.json")).unwrap_or_default(),
-            cache: Cache(dir.join("cache")),
+            cache: Cache::new(&dir),
             settings,
             stocks: HashMap::new(),
             quotes: HashMap::new(),
