@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Context, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rect, Sense, Ui, Vec2,
-    WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rect, RectAlign,
+    Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{AiAnswer, AiJob, AiPoint, AiSection, AiState, AiTask, Command, Store, Time};
+use vs_core::{
+    AiAnswer, AiJob, AiModels, AiPoint, AiSection, AiState, AiTask, AiTool, Command, Store, Time,
+};
 
 use super::{Act, Cx, Page};
 use crate::choices::Choices;
@@ -17,6 +19,7 @@ use crate::theme;
 use crate::ui::chrome;
 use crate::ui::glass;
 use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::menus;
 use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Note, note};
 use crate::ui::text;
@@ -240,6 +243,60 @@ fn hidden(ui: &mut Ui, cx: &mut Cx) {
             ..cx.choices
         }));
     }
+}
+
+// --- Which model it is ----------------------------------------------------------
+
+/// The models of the tool in use, if there are any to choose from.
+pub(super) fn models(store: &Store) -> Option<(AiTool, &AiModels)> {
+    let tool = store.ai.tool?;
+    let models = store.ai_models.get(&tool)?;
+    (models.all.len() > 1).then_some((tool, models))
+}
+
+/// Who has answered: the tool, and its model where that is known.
+pub(super) fn author(answer: &AiAnswer) -> String {
+    let tool = answer.tool.name();
+    match &answer.model {
+        Some(model) => format!("{tool} {model}"),
+        None => tool.to_owned(),
+    }
+}
+
+/// Who answers from the next time on, if that is somebody else.
+fn successor(store: &Store, answer: &AiAnswer) -> Option<String> {
+    let (tool, models) = models(store)?;
+    let next = &models.current()?.name;
+    if tool != answer.tool {
+        return Some(format!("{} {next}", tool.name()));
+    }
+    (answer.model.as_ref()? != next).then(|| next.clone())
+}
+
+/// What a button is called that opens them.
+pub(super) fn models_label(models: &AiModels) -> String {
+    let now = models.current().map_or("", |model| &model.name);
+    format!("AI 모델 고르기, 지금 {now}")
+}
+
+/// A menu with all of them. What is chosen answers from the next time on, and nothing is asked
+/// again because of it.
+pub(super) fn model_menu(
+    cx: &mut Cx,
+    button: &Response,
+    place: RectAlign,
+    (tool, models): (AiTool, &AiModels),
+) {
+    menus::menu(button, "AI 모델", place, |ui| {
+        menus::heading(ui, &format!("다음 답변에 쓸 {} 모델", tool.name()));
+        for (i, model) in models.all.iter().enumerate() {
+            let is_chosen = models.current() == Some(model);
+            let note = if i == 0 { "기본" } else { "" };
+            if menus::choice(ui, &model.name, note, is_chosen).clicked() && !is_chosen {
+                cx.send(Command::SetAiModel(tool, model.id.clone()));
+            }
+        }
+    });
 }
 
 // --- While it works -------------------------------------------------------------
@@ -588,29 +645,105 @@ fn answer(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, is_wide: bool) {
 
 const WARNING: &str = "틀릴 수 있으며 투자 조언이 아닙니다";
 
-/// Who wrote it, and what it is not.
-fn byline(ui: &mut Ui, cx: &Cx, answer: &AiAnswer) {
+/// Who wrote it, and what it is not. The name opens the models for the next answer, and what is
+/// chosen there is told right behind it: this answer stays what it is.
+fn byline(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer) {
     const FRONT: f32 = 20.0;
-    let who = format!(
-        "AI({}) 작성 · {}",
-        answer.tool.name(),
-        format::ago(cx.now, answer.at)
-    );
-    let text = format!("{who} · {WARNING}");
+    /// For the sign that there are others.
+    const SIGN: f32 = 17.0;
+    let models = models(cx.store);
+    let name = author(answer);
+    let next = successor(cx.store, answer).map(|next| format!("다음부터 {next}"));
+    let written = format!("작성 · {}", format::ago(cx.now, answer.at));
+    let sign = if models.is_some() { SIGN } else { 0.0 };
     let width = ui.available_width();
-    let font = theme::regular(13.5);
-    let galley = match text::line(ui, &text, font.clone()) {
-        line if line.size().x <= width - FRONT => line,
-        // Two whole lines read better than one that breaks somewhere.
-        _ => text::wrapped(ui, &format!("{who}\n{WARNING}"), font, width - FRONT, 3),
+    let who = text::elided(ui, &name, theme::regular(13.5), width - FRONT - sign);
+    let about = format!("AI {written}");
+    let parts = next.as_deref().into_iter().chain([&about, WARNING]);
+    let (parts, height) = flow(ui, parts, [FRONT, FRONT + who.size().x + sign]);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let heard = [format!("AI({name}) {written}"), WARNING.into()];
+    let heard: Vec<String> = heard.into_iter().chain(next.clone()).collect();
+    let heard = heard.join(" · ");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &heard));
+    after_name(ui, rect.min, parts, next.is_some());
+    let place = Rect::from_min_size(rect.min + vec2(FRONT, 0.0), who.size());
+    let write = |ui: &Ui, color: Color32| {
+        let at = rect.min + vec2(7.0, 7.5);
+        paint_icon(ui.painter(), at, 13.0, Icon::Sparkle, color);
+        ui.painter().galley(place.min, who, color);
     };
-    let size = vec2(width, galley.size().y);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
-    let at = rect.min + vec2(7.0, 7.5);
-    paint_icon(ui.painter(), at, 13.0, Icon::Sparkle, theme::muted());
-    let at = rect.min + vec2(FRONT, 0.0);
-    ui.painter().galley(at, galley, theme::muted());
+    let Some(models) = models else {
+        write(ui, theme::muted());
+        return;
+    };
+    let lit = Rect::from_x_y_ranges(rect.left()..=place.right() + 12.0, place.y_range());
+    let lit = lit.expand2(vec2(6.0, 5.0));
+    let button = ui.interact(lit, ui.id().with("model"), Sense::click());
+    let label = || WidgetInfo::labeled(WidgetType::Button, true, models_label(models.1));
+    button.widget_info(label);
+    let touch = Touch::of(ui, &button);
+    let round = CornerRadius::from(8.0);
+    ui.painter().rect_filled(lit, round, touch.light());
+    let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
+    write(ui, color);
+    let at = pos2(place.right() + 9.0, place.center().y);
+    paint_icon(ui.painter(), at, 11.0, Icon::Choose, color);
+    focus_ring(ui, &button, lit.shrink(2.0), 6.0);
+    model_menu(cx, &button, RectAlign::BOTTOM_START, models);
+}
+
+/// Something in a line, and how far it is from the start of the first one.
+type Part = (Vec2, Arc<Galley>);
+
+/// Lays out what goes on behind something, and how high all of it is. What doesn't fit begins a
+/// line of its own: two whole lines read better than one that breaks somewhere. Lines begin at
+/// `left`, and the first one is taken up to `end`.
+fn flow<'a>(
+    ui: &Ui,
+    parts: impl Iterator<Item = &'a str>,
+    [left, end]: [f32; 2],
+) -> (Vec<Part>, f32) {
+    /// Between two lines, for the light around the name.
+    const SPACE: f32 = 4.0;
+    let width = ui.available_width();
+    let font = || theme::regular(13.5);
+    let line = text::line(ui, "AI", font()).size().y;
+    let mut at = vec2(end, 0.0);
+    let mut laid = Vec::new();
+    for part in parts {
+        let whole = text::line(ui, &format!(" · {part}"), font());
+        if at.x + whole.size().x <= width {
+            laid.push((at, whole.clone()));
+            at.x += whole.size().x;
+            continue;
+        }
+        let whole = text::wrapped(ui, part, font(), width - left, 2);
+        let start = vec2(left, at.y + line + SPACE);
+        laid.push((start, whole.clone()));
+        at = start + whole.size() - vec2(0.0, line);
+    }
+    (laid, at.y + line)
+}
+
+/// What stands behind the name. When the model for the next answer comes in as the first part,
+/// the others make room for it.
+fn after_name(ui: &Ui, origin: Pos2, parts: Vec<Part>, has_next: bool) {
+    let next = parts.first().filter(|(at, _)| has_next && at.y == 0.0);
+    let room = next.map_or(0.0, |(_, part)| part.size().x);
+    let made = motion::follow(ui.ctx(), ui.id().with("next"), room, Spring::SMOOTH);
+    for (i, (at, part)) in parts.into_iter().enumerate() {
+        let (place, color) = (origin + at, theme::muted());
+        if i == 0 && room > 0.0 {
+            // As far as there is room by now.
+            let clip = Rect::from_min_size(place, vec2(made, part.size().y));
+            let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
+            painter.galley(place, part, color.gamma_multiply((made / room).min(1.0)));
+            continue;
+        }
+        let way = if at.y == 0.0 { made - room } else { 0.0 };
+        ui.painter().galley(place + vec2(way, 0.0), part, color);
+    }
 }
 
 fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: usize) {

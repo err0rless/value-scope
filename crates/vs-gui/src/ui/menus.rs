@@ -17,6 +17,8 @@ use crate::theme;
 const MARGIN: f32 = 6.0;
 const GAP: f32 = 6.0;
 const WIDEST: f32 = 420.0;
+/// Between the edge of a line and its words.
+const PADDING: f32 = 12.0;
 
 /// A menu that a click on the button opens and closes. `name` is what it offers.
 pub fn menu(button: &Response, name: &str, place: RectAlign, add: impl FnOnce(&mut Ui)) {
@@ -46,9 +48,25 @@ pub fn menu(button: &Response, name: &str, place: RectAlign, add: impl FnOnce(&m
     }
 }
 
+/// What the choices below it are for.
+pub fn heading(ui: &mut Ui, text: &str) {
+    const HEIGHT: f32 = 32.0;
+    let galley = text::elided(ui, text, theme::regular(12.5), WIDEST);
+    let size = vec2(galley.size().x + 2.0 * PADDING, HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    let at = rect.left_center() + vec2(PADDING, 0.0);
+    text::put(
+        ui.painter(),
+        at,
+        Align2::LEFT_CENTER,
+        galley,
+        theme::muted(),
+    );
+}
+
 /// One of several choices, with something about it at the end of the line.
 pub fn choice(ui: &mut Ui, name: &str, note: &str, is_chosen: bool) -> Response {
-    const PADDING: f32 = 12.0;
     const MARK: f32 = 22.0;
     let note = text::line(ui, note, theme::regular(12.5));
     let end = if note.is_empty() {

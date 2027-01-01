@@ -1,9 +1,17 @@
 //! What an assistant says is marked as such, and it does nothing.
 
+use eframe::egui::accesskit::Toggled;
 use vs_core::rust_decimal::dec;
-use vs_core::{AiAnswer, AiSettings, AiTool, OrderPrice, RuleDraft, Trigger};
+use vs_core::{AiAnswer, AiModels, AiSettings, AiTool, OrderPrice, RuleDraft, Trigger};
 
 use super::*;
+
+impl Hand {
+    /// Whether somebody who looks at the screen can read that.
+    fn sees(&self, words: &str) -> bool {
+        self.texts().iter().any(|text| text.contains(words))
+    }
+}
 
 /// Commands that change something outside of the screen.
 fn is_harmless(command: &Command) -> bool {
@@ -42,19 +50,168 @@ fn nothing_mentions_it_while_it_is_off() {
 
 #[test]
 fn who_wrote_it_is_always_said() {
-    for script in [
-        "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
-        "open NVDA; endless 9 filing NVDA 1; read filing NVDA 1; run 400",
-        "page 뉴스; bare 9 briefing; read briefing; run 400",
-        "open NVDA; answer 9 ask NVDA 이유?; read ask NVDA 이유?; rest",
+    const CLAUDE: &str = "Claude Sonnet";
+    const CODEX: &str = "Codex GPT-6.3-Astra";
+    for (script, name) in [
+        (
+            "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
+            CLAUDE,
+        ),
+        (
+            "open NVDA; endless 9 filing NVDA 1; read filing NVDA 1; run 400",
+            CODEX,
+        ),
+        ("page 뉴스; bare 9 briefing; read briefing; run 400", CODEX),
+        (
+            "open NVDA; answer 9 ask NVDA 이유?; read ask NVDA 이유?; rest",
+            CLAUDE,
+        ),
     ] {
         let mut hand = Hand::new(World::Sample);
         hand.play(script);
-        let texts = hand.texts();
-        let has = |words: &str| texts.iter().any(|text| text.contains(words));
-        assert!(has("AI(Claude) 작성") || has("AI(Codex) 작성"), "{script}");
-        assert!(has("틀릴 수 있으며 투자 조언이 아닙니다"), "{script}");
+        for part in [name, "AI 작성 · ", "틀릴 수 있으며 투자 조언이 아닙니다"] {
+            assert!(hand.sees(part), "{part} after {script}");
+        }
+        let heard = format!("AI({name}) 작성 · ");
+        assert!(hand.has(&heard), "{script}");
     }
+}
+
+/// The models to choose from, and whether it is this one, as screen readers say it.
+fn models(hand: &Hand) -> Vec<(String, bool)> {
+    let all = AiTool::ALL.map(|tool| vs_core::sample::ai_models(tool).all);
+    let all = all.concat();
+    let is_model = |node: &AccessKitNode| {
+        let name = node.label().unwrap_or_default();
+        node.role() == Role::RadioButton && all.iter().any(|model| model.name == name)
+    };
+    let nodes = hand.harness.query_all_by(is_model);
+    let models = nodes.map(|node| {
+        let node = node.accesskit_node();
+        let is_chosen = node.toggled() == Some(Toggled::True);
+        (node.label().unwrap_or_default(), is_chosen)
+    });
+    models.collect()
+}
+
+fn names(models: &AiModels, chosen: &str) -> Vec<(String, bool)> {
+    let names = models.all.iter().map(|model| model.name.clone());
+    names.map(|name| (name.clone(), name == chosen)).collect()
+}
+
+#[test]
+fn the_model_is_chosen_in_the_settings_and_where_there_is_an_answer() {
+    let claude = vs_core::sample::ai_models(AiTool::Claude);
+    for place in [
+        "page 설정",
+        "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
+        "open NVDA; answer 9 filing NVDA 1; read filing NVDA 1; run 400",
+        "page 뉴스; answer 9 briefing; read briefing; run 400",
+        "open NVDA; answer 9 ask NVDA 이유?; read ask NVDA 이유?; rest",
+    ] {
+        let mut hand = Hand::new(World::Sample);
+        hand.play(place);
+        hand.engine.forget();
+        hand.play("focus AI 모델 고르기, 지금 Sonnet; rest; click AI 모델 고르기; rest");
+        assert!(hand.has("다음 답변에 쓸 Claude 모델"), "{place}");
+        assert_eq!(models(&hand), names(&claude, "Sonnet"), "{place}");
+        hand.play("click Opus; rest");
+        // What is there isn't asked for again.
+        let command = Command::SetAiModel(AiTool::Claude, "opus".into());
+        assert_eq!(hand.sent(), [command], "{place}");
+        assert!(hand.has("AI 모델 고르기, 지금 Opus"), "{place}");
+        // The keyboard does the same, and what is chosen already changes nothing.
+        hand.engine.forget();
+        hand.play("enter AI 모델 고르기; rest");
+        assert_eq!(models(&hand), names(&claude, "Opus"), "{place}");
+        for model in &claude.all {
+            hand.play("key Tab");
+            assert_eq!(hand.focused(), model.name, "{place}");
+        }
+        hand.play("enter Opus; rest");
+        assert_eq!(models(&hand), [], "{place}");
+        assert_eq!(hand.sent(), [], "{place}");
+        assert_eq!(hand.focused(), "AI 모델 고르기, 지금 Opus", "{place}");
+    }
+}
+
+#[test]
+fn an_answer_keeps_the_name_of_its_model() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");
+    assert!(hand.sees("Claude Sonnet") && !hand.sees("다음부터"));
+    hand.play("click AI 모델 고르기; rest; click Fable; rest");
+    // Otherwise it would look as if nothing had happened.
+    assert!(hand.sees("Claude Sonnet") && hand.sees("다음부터 Fable"));
+    assert!(hand.has("AI(Claude Sonnet) 작성"));
+    hand.play("click AI 모델 고르기; rest; click Sonnet; rest");
+    assert!(hand.sees("Claude Sonnet") && !hand.sees("다음부터"));
+    // Another tool has other models.
+    hand.play("page 설정; enter Codex; rest; page 종목");
+    assert!(hand.sees("Claude Sonnet") && hand.sees("다음부터 Codex GPT-6.3-Astra"));
+    hand.play("click AI 모델 고르기; rest");
+    assert!(hand.has("다음 답변에 쓸 Codex 모델"));
+}
+
+#[test]
+fn every_tool_has_its_own_model() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 설정; enter Codex; rest; enter AI 모델 고르기, 지금 GPT-6.3-Astra; rest");
+    let codex = vs_core::sample::ai_models(AiTool::Codex);
+    assert_eq!(codex.all.len(), 9);
+    assert_eq!(models(&hand), names(&codex, "GPT-6.3-Astra"));
+    hand.play("enter GPT-6-Luna; rest");
+    let command = Command::SetAiModel(AiTool::Codex, "gpt-6-luna".into());
+    assert_eq!(hand.sent().last(), Some(&command));
+    assert!(hand.has("AI 모델 고르기, 지금 GPT-6-Luna"));
+    hand.play("enter Claude; rest");
+    assert!(hand.has("AI 모델 고르기, 지금 Sonnet"));
+    hand.play("enter Codex; rest");
+    assert!(hand.has("AI 모델 고르기, 지금 GPT-6-Luna"));
+}
+
+/// The tool may be missing, or hasn't said yet which models it has.
+#[test]
+fn without_models_there_is_nothing_to_choose() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");
+    let all = vs_core::sample::ai_models(AiTool::Claude).all;
+    for (count, is_shown) in [(4, true), (1, false), (0, false), (2, true)] {
+        let models = AiModels {
+            all: all[..count].to_vec(),
+            // One that is gone. The first one answers.
+            chosen: Some("claude-old".into()),
+        };
+        hand.engine
+            .push(vs_core::Event::AiModels(AiTool::Claude, models));
+        for page in ["page 종목", "page 설정"] {
+            hand.play(page);
+            assert_eq!(hand.has("AI 모델 고르기"), is_shown, "{count}, {page}");
+            assert!(!is_shown || hand.has("AI 모델 고르기, 지금 Sonnet"));
+            assert!(!hand.sees("다음부터"));
+        }
+        hand.play("page 종목");
+        assert!(hand.sees("Claude Sonnet"), "{count}");
+    }
+}
+
+#[test]
+fn an_answer_without_a_known_model_names_its_tool() {
+    let mut hand = Hand::new(World::Sample);
+    hand.app().asked = 1;
+    hand.engine.push(vs_core::Event::Ai(AiJob {
+        id: 1,
+        task: AiTask::Briefing,
+        asked: crate::now(),
+        state: AiState::Done(Box::new(AiAnswer {
+            model: None,
+            ..world::long_answer()
+        })),
+    }));
+    hand.play("page 뉴스; read briefing; run 400");
+    assert!(hand.texts().iter().any(|text| text == "Claude"));
+    assert!(hand.has("AI(Claude) 작성"));
+    assert!(!hand.sees("다음부터"), "it may have been the same");
 }
 
 #[test]
@@ -155,7 +312,7 @@ fn a_sentence_only_fills_in_the_form() {
     };
     assert_eq!(symbol, &Symbol::new("NVDA"));
     assert_eq!(text, "200달러까지 떨어지면 1주 사줘");
-    assert!(hand.has("AI(Claude)가 아래 양식을 채웠습니다."));
+    assert!(hand.has("AI(Claude Sonnet)가 아래 양식을 채웠습니다."));
     assert!(!sent.iter().any(|c| matches!(c, Command::CreateRule(_))));
     // It is created by the user, with the same button as always.
     hand.play("click 모의 규칙 만들기; rest");

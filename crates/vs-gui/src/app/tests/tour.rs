@@ -156,6 +156,16 @@ pub const TOUR: &[Stop] = &[
     ("settings of an account", World::Live, "page 설정"),
     ("settings with problems", World::Broken, "page 설정"),
     (
+        "the models of an assistant",
+        World::Sample,
+        "page 설정; enter AI 모델 고르기; rest",
+    ),
+    (
+        "the many models of another one",
+        World::Sample,
+        "page 설정; enter Codex; rest; enter AI 모델 고르기; rest",
+    ),
+    (
         "assistants with problems",
         World::Broken,
         "page 설정; enter Codex; scroll -99",
@@ -250,6 +260,11 @@ pub const TOUR: &[Stop] = &[
         "an answer about a company",
         World::Sample,
         "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
+    ),
+    (
+        "another model for the next answer",
+        World::Sample,
+        "open NVDA; answer 9 company NVDA; read company NVDA; run 400; click AI 모델 고르기; rest; click Opus; rest; click AI 모델 고르기; rest",
     ),
     (
         "the longest answer",

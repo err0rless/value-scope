@@ -140,7 +140,8 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 - Until a tool is chosen, only the settings mention it.
 - `AI 정리` is next to the name of a stock, `요약` at every filing, `내 종목 브리핑` above the news. The answer takes the place of what is below, and closing it brings that back. A question from anywhere is a sheet with the stock on screen as its subject.
 - While it works, lines of text pulse where the answer will be, with the time and a button to cancel. The rest of the app stays usable. An answer that is ready elsewhere is a message that leads there, and a dot at the button.
-- Every answer names the tool, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
+- Every answer names the tool and its model, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
+- That name opens the models of the tool in use, like `모델` in the settings. What is chosen counts from the next answer on, and nothing is asked again because of it. An answer keeps the name of its own model, followed by `다음부터 Opus` while the next one comes from another.
 - Answers are plain text. Only the addresses of the sources open, in the browser.
 - A sentence only fills in the rule form. The user checks it and creates the rule as always. What a live rule is confirmed with no longer changes: going on from the form ends the question, and an answer that comes later is ignored.
 

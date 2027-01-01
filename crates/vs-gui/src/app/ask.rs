@@ -209,9 +209,13 @@ fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32)
     let AiTask::Ask(symbol, question) = &job.task else {
         return;
     };
+    /// Scrolls with the answer. The light around its first line needs it.
+    const ROOM: f32 = 6.0;
+    ui.spacing_mut().item_spacing.y -= ROOM;
     page_title(ui, cx.store, state, symbol.as_ref(), &own::told(question));
-    sheet::scroll(ui, ("question", job.id), height - 60.0, |ui| {
+    sheet::scroll(ui, ("question", job.id), height - 60.0 + ROOM, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        ui.add_space(ROOM);
         ai::show(ui, cx, job, false);
     });
 }

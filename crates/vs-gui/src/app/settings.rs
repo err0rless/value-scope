@@ -2,15 +2,15 @@
 //! need an answer before something is switched or taken away.
 
 use eframe::egui::{
-    Align2, Context, Id, Key, Layout, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2,
-    text_edit::TextEditState, vec2,
+    Align2, Context, Id, Key, Layout, Pos2, Rect, RectAlign, Sense, Stroke, Ui, WidgetInfo,
+    WidgetType, pos2, text_edit::TextEditState, vec2,
 };
 use vs_core::{
     AiSettings, AiTool, Command, Currency, Limits, Link, Origin, Secret, Source, Store, Tone,
     TradeMode,
 };
 
-use super::{Act, Cx, Dialog, Page};
+use super::{Act, Cx, Dialog, Page, ai};
 use crate::choices::Appearance;
 use crate::format::{self, own};
 use crate::theme;
@@ -386,6 +386,7 @@ fn assistant(ui: &mut Ui, cx: &mut Cx) {
         });
         if let Some(tool) = store.ai.tool {
             tool_problem(ui, cx, tool);
+            model(ui, cx);
             private_amounts(ui, cx);
         }
         let text = "API 키 없이, 이 컴퓨터에 설치된 Claude Code나 Codex에 로그인해 둔 구독을 씁니다. 앱은 그 로그인 정보를 읽거나 저장하지 않습니다.";
@@ -423,6 +424,28 @@ fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
     if row.clicked() && !is_chosen {
         cx.send(Command::SetAi(AiSettings { tool, ..store.ai }));
     }
+}
+
+/// Which of its models answers, as soon as the tool has said which ones there are.
+fn model(ui: &mut Ui, cx: &mut Cx) {
+    let Some((tool, models)) = ai::models(cx.store) else {
+        return;
+    };
+    let label = ai::models_label(models);
+    let row = page::row(ui, "model", ROW, &label, |ui, rect, _| {
+        let font = theme::semibold(14.5);
+        let at = rect.left_center();
+        let end = text::paint(ui, at, Align2::LEFT_CENTER, "모델", font, theme::text());
+        let sign = rect.right_center() - vec2(3.0, 0.0);
+        paint_icon(ui.painter(), sign, 12.0, Icon::Choose, theme::muted());
+        let right = sign.x - 11.0;
+        let name = models.current().map_or("", |model| &model.name);
+        let room = right - end.right() - 12.0;
+        let name = text::elided(ui, name, theme::regular(14.5), room);
+        let at = pos2(right, rect.center().y);
+        text::put(ui.painter(), at, Align2::RIGHT_CENTER, name, theme::text());
+    });
+    ai::model_menu(cx, &row, RectAlign::BOTTOM_END, (tool, models));
 }
 
 /// Why the chosen tool can't answer, and what the user can do about it.

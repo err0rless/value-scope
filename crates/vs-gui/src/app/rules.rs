@@ -9,8 +9,8 @@ use eframe::egui::{
 };
 use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{
-    AiState, AiTask, AiTool, Command, Country, Currency, Decimal, OrderPrice, RuleDraft,
-    RuleTicket, Side, Store, Symbol, TradeMode, Trigger,
+    AiState, AiTask, Command, Country, Currency, Decimal, OrderPrice, RuleDraft, RuleTicket, Side,
+    Store, Symbol, TradeMode, Trigger,
 };
 
 use super::{Act, Cx, ai, order_name};
@@ -179,7 +179,7 @@ struct Wish {
     /// What the assistant is working on.
     asked: Option<AiTask>,
     /// Whose values are in the form.
-    filled_by: Option<AiTool>,
+    filled_by: Option<String>,
     /// What it could not do, or needs to know.
     problem: Option<String>,
 }
@@ -280,7 +280,7 @@ impl Editor {
                 // Another stock has other prices.
                 Some(rule) if rule.symbol == self.symbol => {
                     self.fill(rule);
-                    self.wish.filled_by = Some(answer.tool);
+                    self.wish.filled_by = Some(ai::author(answer));
                 }
                 _ => self.wish.problem = Some("이 종목의 규칙으로 옮기지 못했습니다.".into()),
             },
@@ -643,11 +643,9 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     }
     if let Some(problem) = &editor.wish.problem {
         note(ui, problem, Note::Problem);
-    } else if let Some(tool) = editor.wish.filled_by {
-        let text = format!(
-            "AI({})가 아래 양식을 채웠습니다. 값이 맞는지 확인한 뒤 만들어 주세요.",
-            tool.name()
-        );
+    } else if let Some(name) = &editor.wish.filled_by {
+        let text =
+            format!("AI({name})가 아래 양식을 채웠습니다. 값이 맞는지 확인한 뒤 만들어 주세요.");
         point(ui, Icon::Check, &text);
     }
 }
