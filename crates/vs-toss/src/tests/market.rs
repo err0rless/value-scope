@@ -282,7 +282,7 @@ fn small_charts_come_without_asking_and_large_ones_when_a_stock_is_opened() {
             .all(|t| s.store.candles.contains_key(&day(t)))
     });
     assert!(!screen.seen().store.candles.contains_key(&day("NVDA")));
-    let closes: Vec<Decimal> = (1..=450).map(Decimal::from).collect();
+    let closes: Vec<Decimal> = (1..=1500).map(Decimal::from).collect();
     screen
         .server
         .world()
@@ -299,6 +299,9 @@ fn small_charts_come_without_asking_and_large_ones_when_a_stock_is_opened() {
     screen.send(Command::Open(symbol("NVDA")));
     screen.wait("more than a year", |s| {
         s.store.candles[&day("NVDA")].0.len() > 390
+    });
+    screen.wait("the years before", |s| {
+        s.store.candles[&day("NVDA")].0.len() >= 1300
     });
     let minute = (symbol("NVDA"), Interval::Minute);
     screen.wait("a whole session", |s| {
@@ -321,7 +324,7 @@ fn small_charts_come_without_asking_and_large_ones_when_a_stock_is_opened() {
     }
     assert_eq!(
         seen.store.candles[&day("NVDA")].0.last().unwrap().close,
-        dec!(450)
+        dec!(1500)
     );
 }
 

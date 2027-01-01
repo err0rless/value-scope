@@ -25,6 +25,10 @@ done
 ## Figures
 
 - Ratios with earnings use the last four quarters: this year so far, plus the last business year, minus the same part of it. EBITDA is operating income plus depreciation as reported. If a company doesn't report depreciation, it stays empty and a note says so. Nothing is estimated.
+- Earlier PER, PBR and PSR use what was known on that day: a report counts from 45 days after the last day it covers. The number of shares is the one of that time, as after later splits, and the price is the one of the daily candles, which are as after splits, too. If the number of shares jumps in a way that no split explains, the history starts after that. OpenDART only gives business years and no number of shares, so Korean history uses the shares of today.
+- Up to five years of daily candles are read for the open stock only, once a day, after the chart is there.
+- Cash includes short-term investments, as far as the balance sheet names them under a known name. Otherwise a note says so.
+- Dividends and own shares bought are zero only if there is a statement of cash flows without such a line and nothing else hints at them. Interest paid stands in for an interest expense that isn't told.
 - Most large Korean companies only show depreciation in the notes. `xbrl.rs` reads it from the XBRL file of the last annual and the last quarterly report. Older years often lack it.
 - Business years of Korean companies are taken to end in December.
 - OpenDART only offers TLS with an RSA key exchange, which rustls refuses, so `vs-data` uses the TLS of the system (`libssl-dev` on Linux).

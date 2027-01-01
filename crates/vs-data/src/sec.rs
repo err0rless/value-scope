@@ -167,6 +167,21 @@ impl Series {
 
     /// The four quarters up to a day.
     fn four_quarters(&self, end: NaiveDate) -> Option<Decimal> {
+        self.by_year(end).or_else(|| {
+            let quarters = self.quarters();
+            let last = quarters.range(..=end + Duration::days(8)).rev().take(4);
+            let last: Vec<_> = last.collect();
+            let [(newest, _), _, _, (oldest, _)] = last.as_slice() else {
+                return None;
+            };
+            let apart = (**newest - **oldest).num_days();
+            let is_whole = near(**newest, end, 8) && (260..=290).contains(&apart);
+            is_whole.then(|| last.iter().map(|(_, value)| **value).sum())
+        })
+    }
+
+    /// The four quarters up to a day, by what was reported for a whole year.
+    fn by_year(&self, end: NaiveDate) -> Option<Decimal> {
         let ending = self.flows.iter().filter(|(span, _)| near(span.1, end, 8));
         let ending: Vec<_> = ending.map(|(span, value)| (*span, *value)).collect();
         if let Some((_, value)) = ending.iter().find(|(span, _)| is_year(*span)) {
@@ -240,6 +255,7 @@ const CASH_FLOW: &[&str] = &[
 const INVESTED: &[&str] = &[
     "PaymentsToAcquirePropertyPlantAndEquipment",
     "PaymentsToAcquireProductiveAssets",
+    "PaymentsToAcquireOtherPropertyPlantAndEquipment",
 ];
 const DIVIDENDS: &[&str] = &[
     "PaymentsOfDividendsCommonStock",
@@ -280,6 +296,7 @@ const INVESTMENTS: &[&str] = &[
     "MarketableSecuritiesCurrent",
     "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
     "AvailableForSaleSecuritiesCurrent",
+    "DebtSecuritiesCurrent",
 ];
 /// New shares for an old one.
 const SPLITS: &[i64] = &[2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 25, 30, 40, 50];
@@ -306,6 +323,19 @@ impl Book {
     fn four_quarters(&self, names: &[&str], end: NaiveDate) -> Option<Decimal> {
         let value = |name: &&str| self.series(name)?.four_quarters(end);
         names.iter().find_map(value)
+    }
+
+    /// The same for what companies call differently from one year to another.
+    fn paid(&self, names: &[&str], end: NaiveDate) -> Option<Decimal> {
+        self.four_quarters(names, end).or_else(|| {
+            let mut all = Series::default();
+            for series in names.iter().filter_map(|name| self.series(name)) {
+                for (span, value) in &series.flows {
+                    all.flows.entry(*span).or_insert(*value);
+                }
+            }
+            all.four_quarters(end)
+        })
     }
 
     fn at(&self, names: &[&str], when: NaiveDate, of: Period) -> Option<Decimal> {
@@ -352,6 +382,8 @@ impl Book {
             })
             .or_else(|| get(&["Depreciation"]));
         let revenue = get(REVENUE);
+        // Their cost of goods is only a small part of what they spend.
+        let is_insurer = get(&["PolicyholderBenefitsAndClaimsIncurredNet"]).is_some();
         let mut figures = Figures {
             period,
             revenue,
@@ -360,7 +392,8 @@ impl Book {
             depreciation,
             operating_cash_flow: get(CASH_FLOW),
             capital_expenditure: get(INVESTED),
-            gross_profit: get(GROSS).or_else(|| subtract(revenue, get(COST))),
+            gross_profit: get(GROSS)
+                .or_else(|| subtract(revenue, get(COST).filter(|_| !is_insurer))),
             research: get(RESEARCH),
             interest: get(INTEREST),
             taxes: get(TAXES),
@@ -393,11 +426,18 @@ impl Book {
                 shortest.map(|(_, value)| *value)
             })
         };
-        let mut counts = Vec::new();
+        let mut counts: Vec<(NaiveDate, Decimal)> = Vec::new();
+        let mut known = 0;
         let mut newer: Option<Decimal> = None;
         let mut factor = Decimal::ONE;
         for end in ends.iter().rev() {
-            let Some(raw) = count(*end) else { continue };
+            let Some(raw) = count(*end) else {
+                // The change within a quarter is small.
+                if let Some((_, value)) = counts.last() {
+                    counts.push((*end, *value));
+                }
+                continue;
+            };
             match newer.map(|newer| split(raw, newer)) {
                 Some(None) => break,
                 Some(Some(by)) => factor *= by,
@@ -408,7 +448,10 @@ impl Book {
                 break;
             };
             counts.push((*end, value.round()));
+            known = counts.len();
         }
+        // Nothing is known of what was before.
+        counts.truncate(known);
         counts
     }
 
@@ -515,6 +558,8 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
                 .into(),
         );
     }
+    latest.dividends = book.paid(DIVIDENDS, end);
+    latest.buybacks = book.paid(BUYBACKS, end);
     // A statement of cash flows without such a line means that there was nothing.
     if latest.operating_cash_flow.is_some() {
         if latest.dividends.is_none() && !book.has_any(end, |name| name.contains("Dividend")) {
@@ -594,8 +639,13 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
     let liabilities = level("Liabilities")
         .or_else(|| subtract(assets, whole.or_else(|| level("StockholdersEquity"))));
     let invested = INVESTMENTS.iter().find_map(|name| level(name));
-    let cash = level("CashCashEquivalentsAndShortTermInvestments").or_else(|| {
+    let whole_cash = level("CashCashEquivalentsAndShortTermInvestments");
+    let cash = whole_cash.or_else(|| {
         let cash = level("CashAndCashEquivalentsAtCarryingValue")?;
+        if invested.is_none() && level("AvailableForSaleSecuritiesDebtSecurities").is_some() {
+            let note = "단기투자 금액을 따로 확인하지 못해 현금에는 현금성자산만 넣었습니다. 순차입금과 EV가 실제보다 클 수 있습니다.";
+            notes.push(note.into());
+        }
         cash.checked_add(invested.unwrap_or_default())
     });
     let debt = book.debt(end, &mut notes);
@@ -994,6 +1044,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.latest.revenue, Some(dec!(50)));
+    }
+
+    #[test]
+    fn earlier_quarters_are_told_with_shares_as_after_a_split() {
+        let quarter = |year: i32, n: u32| {
+            let start = NaiveDate::from_ymd_opt(year, n * 3 - 2, 1).unwrap();
+            let end = start + chrono::Months::new(3) - Duration::days(1);
+            (start.to_string(), end.to_string())
+        };
+        let all: Vec<_> = (2024..=2025)
+            .flat_map(|y| (1..=4).map(move |n| (y, n)))
+            .collect();
+        let of = |value: &dyn Fn(i32, u32) -> i64| -> Vec<serde_json::Value> {
+            let one = |(y, n): &(i32, u32)| {
+                let (start, end) = quarter(*y, *n);
+                flow(&start, &end, value(*y, *n))
+            };
+            all.iter().map(one).collect()
+        };
+        // Ten for one in the middle of 2025, and some bought back before.
+        let shares = of(&|y, n| match (y, n) {
+            (2025, 3..) => 1000,
+            (2025, _) => 101,
+            _ => 104,
+        });
+        let name = "WeightedAverageNumberOfDilutedSharesOutstanding";
+        let s = |shares: Vec<serde_json::Value>| {
+            let mut facts = facts(json!({ "NetIncomeLoss": usd(of(&|_, n| i64::from(n))) }));
+            let concept = serde_json::from_value(json!({ "units": { "shares": shares } })).unwrap();
+            facts
+                .facts
+                .get_mut("us-gaap")
+                .unwrap()
+                .insert(name.into(), concept);
+            statements(facts, &Symbol::new("X")).unwrap()
+        };
+        let found = s(shares.clone());
+        let counts: Vec<_> = found.history.iter().map(|b| b.shares.unwrap()).collect();
+        assert_eq!(counts[0], dec!(1040));
+        assert_eq!(counts[5..], [dec!(1010), dec!(1000), dec!(1000)]);
+        // Nothing is made up before there are four quarters.
+        let income: Vec<_> = found.history.iter().map(|b| b.net_income).collect();
+        assert_eq!(income[2], None);
+        assert_eq!(income[3..], [Some(dec!(10)); 5]);
+        // No split makes 1.7 of one, so nothing before that can be compared.
+        let odd = of(&|y, _| if y == 2025 { 170 } else { 100 });
+        assert_eq!(s(odd).history.len(), 4);
+    }
+
+    #[test]
+    fn nothing_paid_is_told_from_something_unknown() {
+        let year = |val| usd(vec![flow("2025-01-01", "2025-12-31", val)]);
+        let with = |name: &str| {
+            let concepts = json!({
+                "NetIncomeLoss": year(10),
+                "NetCashProvidedByUsedInOperatingActivities": year(12),
+                name: year(3),
+            });
+            let s = statements(facts(concepts), &Symbol::new("X")).unwrap();
+            (s.latest.dividends, s.latest.buybacks)
+        };
+        let zero = Some(Decimal::ZERO);
+        assert_eq!(with("IncomeTaxExpenseBenefit"), (zero, zero));
+        assert_eq!(with("PaymentsOfDividends"), (Some(dec!(3)), zero));
+        assert_eq!(with("DividendsCommonStock"), (None, zero));
+        assert_eq!(with("TreasuryStockValueAcquiredCostMethod"), (zero, None));
     }
 
     #[test]

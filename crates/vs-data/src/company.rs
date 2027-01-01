@@ -692,6 +692,10 @@ mod tests {
                     .collect::<Vec<_>>(),
                 s.notes,
             );
+            println!("  shares {:?} cash {:?}", s.shares, s.cash);
+            for b in &s.history {
+                println!("  {b:?}");
+            }
             assert!(!s.is_behind);
             let newest = company.reports.first().unwrap().end;
             assert!((newest - s.as_of.unwrap()).num_days().abs() <= 8);

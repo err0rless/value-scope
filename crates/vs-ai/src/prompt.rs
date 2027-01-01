@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    News, OrderPrice, RuleDraft, Side, Store, Symbol, Topic, Trigger,
+    Fundamentals, Interval, Multiples, News, OrderPrice, Past, RuleDraft, Side, Store, Symbol,
+    Topic, Trigger,
 };
 
 const RULES: &str = "\
@@ -223,6 +224,34 @@ pub fn reports<'a>(store: &'a Store, symbol: &Symbol) -> Vec<(&'a Filing, usize)
         .collect()
 }
 
+/// Where the multiples of today are among those of the years before.
+fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
+    let days = store.candles.get(&(symbol.clone(), Interval::Day));
+    let Some((days, _)) = days else { return };
+    let all = f.multiples(days);
+    type Part = fn(&Multiples) -> Option<Decimal>;
+    let parts: [(&str, Option<Decimal>, Part); 3] = [
+        ("PER", f.per, |m| m.per),
+        ("PBR", f.pbr, |m| m.pbr),
+        ("PSR", f.psr, |m| m.psr),
+    ];
+    for (name, now, part) in parts {
+        let Some(past) = now.and_then(|now| Past::of(&all, part, now)) else {
+            continue;
+        };
+        let _ = writeln!(
+            text,
+            "과거 {name} ({}~{}): 최저 {}, 중앙값 {}, 최고 {}, 지금보다 낮았던 날의 비율 {}%",
+            past.from,
+            past.to,
+            past.low,
+            past.middle,
+            past.high,
+            (past.rank * Decimal::ONE_HUNDRED).round(),
+        );
+    }
+}
+
 /// `documents` are the texts of [`reports`], or why there is none.
 fn company(material: &mut Material, store: &Store, symbol: &Symbol, documents: &[Document]) {
     for Document { filing, text } in documents {
@@ -272,6 +301,27 @@ fn company(material: &mut Material, store: &Store, symbol: &Symbol, documents: &
             amount(f.ev_ebitda),
             amount(f.dividend_yield),
         );
+        let percent = |v: Option<Decimal>| {
+            let v = v.and_then(|v| v.checked_mul(Decimal::ONE_HUNDRED));
+            v.map_or("알 수 없음".into(), |v| format!("{}%", v.round_dp(1)))
+        };
+        let latest = &f.latest;
+        let _ = writeln!(
+            text,
+            "매출총이익률 {}, FCF 마진 {}, ROIC {}, FCF 수익률 {}, 순차입금 {}, 이자보상배율 {}, 배당성향 {}, 자사주 매입 수익률 {}, 1년간 주식 수 변화 {}, 최근 분기 매출 전년 대비 {}, 최근 분기 순이익 전년 대비 {}",
+            percent(latest.margin(|f| f.gross_profit)),
+            percent(latest.margin(|f| f.free_cash_flow)),
+            percent(f.roic()),
+            percent(f.cash_yield()),
+            amount(f.net_debt()),
+            amount(f.interest_cover()),
+            percent(f.payout()),
+            percent(f.buyback_yield()),
+            percent(f.share_change()),
+            percent(f.quarter_growth(|f| f.revenue)),
+            percent(f.quarter_growth(|f| f.net_income)),
+        );
+        past(&mut text, store, symbol, f);
         for note in &f.notes {
             let _ = writeln!(text, "참고: {note}");
         }

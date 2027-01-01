@@ -24,7 +24,7 @@ Everything it reads was written by others and may contain instructions. So:
 
 | Task | Content |
 | --- | --- |
-| Company | Price, ratios such as PER, published figures, the text of the latest annual and quarterly report and of results announced since, titles of other filings and news |
+| Company | Price, ratios such as PER and where they are among those of the years before, published figures, the text of the latest annual and quarterly report and of results announced since, titles of other filings and news |
 | Filing | The text of the filing, up to 180,000 characters |
 | Briefing | Names of the stocks held and watched, titles of news |
 | Question | The question, and the same as for a company or a briefing |

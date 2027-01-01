@@ -27,6 +27,8 @@ const DIRECTORY: &str = "stocks.json";
 const MOST: usize = 200;
 /// Charts that are asked for in one go.
 const CHARTS: usize = 10;
+/// Days for the history of a stock: five years, as far as it has been traded so long.
+const YEARS: usize = 1300;
 /// A book says what an order would meet, but only for a moment.
 const BOOK_AGE: Duration = Duration::from_secs(5);
 /// Seconds after which a rate isn't good enough any more to count an order with.
@@ -76,10 +78,19 @@ const RANKINGS: [(&str, ReasonKind, &str, usize); 3] = [
 const BOUGHT: usize = 5;
 const NOTABLE: usize = 10;
 
+/// How far back a chart goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Depth {
+    Short,
+    /// More than a year of days.
+    Year,
+    /// All days for the history of PER and the like.
+    Whole,
+}
+
 struct Chart {
     candles: Vec<Candle>,
-    /// It goes back more than a year.
-    is_long: bool,
+    depth: Depth,
     /// Older candles change with a split, so they are read again on another day.
     day: NaiveDate,
     asked: Instant,
@@ -89,7 +100,7 @@ struct Chart {
 struct Wish {
     symbol: Symbol,
     interval: Interval,
-    is_long: bool,
+    depth: Depth,
     /// How many candles are needed at least.
     count: usize,
 }
@@ -373,7 +384,7 @@ impl Market {
         let chart = self.charts.entry((symbol.clone(), interval));
         let chart = chart.or_insert_with(|| Chart {
             candles: sample::candles(symbol, interval),
-            is_long: true,
+            depth: Depth::Whole,
             day: now.date_naive(),
             asked: Instant::now(),
         });
@@ -854,23 +865,31 @@ impl Core {
             {
                 continue;
             }
-            let is_long = interval == Interval::Day && market.open.as_ref() == Some(symbol);
+            let is_open = market.open.as_ref() == Some(symbol);
+            let has_history = is_open && interval == Interval::Day;
             let day = trading_date(symbol.country(), now);
             let known = market.charts.get(&(symbol.clone(), interval));
             // Of a day before, or without the candles of the year before.
-            let known = known.filter(|c| c.day == day && (c.is_long || !is_long));
-            if known.is_some_and(|c| c.asked.elapsed() < second * seconds) {
+            let known = known.filter(|c| c.day == day && (c.depth > Depth::Short || !has_history));
+            // The chart is there first, and the years before it follow.
+            let lacks_years = has_history && known.is_some_and(|c| c.depth < Depth::Whole);
+            if !lacks_years && known.is_some_and(|c| c.asked.elapsed() < second * seconds) {
                 continue;
             }
-            let is_open = market.open.as_ref() == Some(symbol);
+            let depth = match (has_history, lacks_years) {
+                (false, _) => Depth::Short,
+                (true, false) => known.map_or(Depth::Year, |c| c.depth),
+                (true, true) => Depth::Whole,
+            };
             due.push(Wish {
                 symbol: symbol.clone(),
                 interval,
-                is_long,
+                depth,
                 // A year and some months, or a whole American session of minutes. After that
                 // only the newest candles can have changed during a day.
                 count: match is_open && known.is_none() {
                     true => 2 * MOST,
+                    false if lacks_years => YEARS,
                     false => 1,
                 },
             });
@@ -882,6 +901,8 @@ impl Core {
         let mut due = self.due_charts();
         let has_more = due.len() > CHARTS;
         due.truncate(CHARTS);
+        // The years before follow at once.
+        let is_first = due.iter().any(|wish| wish.depth == Depth::Year);
         if due.is_empty() {
             self.market.awaited.clear();
             return self.settle(Task::Charts);
@@ -898,9 +919,9 @@ impl Core {
             },
             move |core, found| {
                 for (wish, candles) in found {
-                    core.take_chart(&wish.symbol, wish.interval, wish.is_long, candles);
+                    core.take_chart(&wish.symbol, wish.interval, wish.depth, candles);
                 }
-                if has_more {
+                if has_more || is_first {
                     core.settle_for(Task::Charts, 0);
                 }
             },
@@ -911,7 +932,7 @@ impl Core {
         &mut self,
         symbol: &Symbol,
         interval: Interval,
-        is_long: bool,
+        depth: Depth,
         mut candles: Vec<Candle>,
     ) {
         let now = self.now();
@@ -919,7 +940,7 @@ impl Core {
         let key = (symbol.clone(), interval);
         self.market.awaited.retain(|awaited| *awaited != key);
         let old = self.market.charts.remove(&key).filter(|c| c.day == day);
-        let was_long = old.as_ref().is_some_and(|c| c.is_long);
+        let before = old.as_ref().map_or(Depth::Short, |c| c.depth);
         // If they don't meet, such as after a long sleep, there would be a hole in the chart.
         let old = old.filter(|old| {
             let meets = |last: &Candle| candles.first().is_none_or(|first| first.at <= last.at);
@@ -944,7 +965,7 @@ impl Core {
         }
         let chart = Chart {
             candles,
-            is_long: is_long || was_long,
+            depth: depth.max(before),
             day,
             asked: Instant::now(),
         };
