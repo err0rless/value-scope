@@ -233,7 +233,6 @@ fn catalog(text: &str) -> Vec<AiModel> {
             let known = AiModel {
                 id: id.into(),
                 name: name.chars().take(40).collect(),
-                about: about(model["description"].as_str().unwrap_or_default()).into(),
                 efforts: efforts
                     .filter_map(|level| effort(&level["effort"]))
                     .collect(),
@@ -244,20 +243,6 @@ fn catalog(text: &str) -> Vec<AiModel> {
         .collect();
     all.sort_by_key(|(priority, _)| *priority);
     all.into_iter().map(|(_, model)| model).take(30).collect()
-}
-
-/// What Codex says about a model, in short and in Korean. Nothing about sentences that are new.
-fn about(description: &str) -> &'static str {
-    let known = [
-        ("most capable", "성능 최고"),
-        ("Previous generation", "이전 세대"),
-        ("Legacy", "예전 모델"),
-        ("affordable", "가볍고 빠름"),
-        ("go-to", "빠르고 고른 성능"),
-        ("Efficient", "효율 중심"),
-    ];
-    let known = known.iter().find(|(words, _)| description.contains(words));
-    known.map_or("", |(_, about)| about)
 }
 
 /// It becomes an argument, so it can't be another option.
@@ -547,11 +532,9 @@ mod tests {
         let levels = ["low", "high", "ultra", "persistent"].map(|id| json!({ "effort": id }));
         let list = json!({ "models": [{
             "slug": "a", "display_name": "A", "visibility": "list", "priority": 1,
-            "description": "Our most capable and intuitive model.",
             "default_reasoning_level": "high", "supported_reasoning_levels": levels,
         }] });
         let model = &catalog(&list.to_string())[0];
-        assert_eq!(model.about, "성능 최고");
         // The others are for work that goes on by itself.
         assert_eq!(model.efforts, [AiEffort::Low, AiEffort::High]);
         assert_eq!(model.effort, Some(AiEffort::High));

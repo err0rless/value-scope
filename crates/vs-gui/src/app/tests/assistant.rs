@@ -189,8 +189,6 @@ fn an_answer_tells_how_long_it_has_thought() {
     // It stays with the next model, which would think as long as it usually does otherwise.
     hand.play("click AI 모델 고르기; rest; click Haiku 5.5; rest; page 설정");
     assert!(hand.has("추론 강도 고르기, 지금 높음"));
-    hand.play("focus AI 모델 고르기, 지금 Haiku 5.5; rest");
-    assert!(hand.sees("가볍고 가장 빠름"));
 }
 
 #[test]

@@ -80,8 +80,6 @@ pub struct AiModel {
     pub id: String,
     /// For the screen, such as `Opus 5.6`.
     pub name: String,
-    /// What it is good for, in a few words. Empty if nobody has said.
-    pub about: String,
     /// Empty if it can't be chosen.
     pub efforts: Vec<AiEffort>,
     /// The one it thinks with unless the user has chosen another.
@@ -92,27 +90,16 @@ pub struct AiModel {
 pub fn claude_models() -> Vec<AiModel> {
     use AiEffort::{High, Medium};
     let all = [
-        (
-            "claude-sonnet-5-6",
-            "Sonnet 5.6",
-            "빠르고 고른 성능",
-            Medium,
-        ),
-        ("claude-opus-5-6", "Opus 5.6", "깊은 분석", Medium),
-        (
-            "claude-fable-5-2",
-            "Fable 5.2",
-            "성능 최고, 한도 소모 큼",
-            High,
-        ),
-        ("claude-haiku-5-5", "Haiku 5.5", "가볍고 가장 빠름", Medium),
-        ("claude-opus-5-5", "Opus 5.5", "이전 버전", Medium),
-        ("claude-sonnet-5-5", "Sonnet 5.5", "이전 버전", High),
+        ("claude-sonnet-5-6", "Sonnet 5.6", Medium),
+        ("claude-opus-5-6", "Opus 5.6", Medium),
+        ("claude-fable-5-2", "Fable 5.2", High),
+        ("claude-haiku-5-5", "Haiku 5.5", Medium),
+        ("claude-opus-5-5", "Opus 5.5", Medium),
+        ("claude-sonnet-5-5", "Sonnet 5.5", High),
     ];
-    let model = |(id, name, about, effort): (&str, &str, &str, AiEffort)| AiModel {
+    let model = |(id, name, effort): (&str, &str, AiEffort)| AiModel {
         id: id.into(),
         name: name.into(),
-        about: about.into(),
         efforts: AiEffort::ALL.into(),
         effort: Some(effort),
     };

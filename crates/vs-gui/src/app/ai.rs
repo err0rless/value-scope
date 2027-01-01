@@ -319,7 +319,7 @@ pub(super) fn model_choices(ui: &mut Ui, cx: &mut Cx, tool: AiTool, models: &AiM
     menus::heading(ui, &format!("다음 답변에 쓸 {} 모델", tool.name()));
     for (i, model) in models.all.iter().enumerate() {
         let is_chosen = models.current() == Some(model);
-        let hint = hint(&model.about, i == 0);
+        let hint = hint("", i == 0);
         if menus::choice(ui, &model.name, &hint, is_chosen).clicked() && !is_chosen {
             cx.send(Command::SetAiModel(tool, model.id.clone()));
         }

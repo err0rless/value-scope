@@ -319,7 +319,6 @@ impl Office {
             Some(AiModel {
                 name: id.clone(),
                 id,
-                about: String::new(),
                 efforts: Vec::new(),
                 effort: None,
             })

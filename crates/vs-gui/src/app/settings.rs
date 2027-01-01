@@ -433,10 +433,8 @@ fn model(ui: &mut Ui, cx: &mut Cx) {
     let Some((tool, models)) = ai::models(cx.store) else {
         return;
     };
-    let now = models.current();
-    let name = now.map_or("", |model| &model.name);
-    let about = now.map_or("", |model| &model.about);
-    let row = setting(ui, "모델", [name, about], &ai::models_label(models));
+    let name = models.current().map_or("", |model| &model.name);
+    let row = setting(ui, "모델", name, &ai::models_label(models));
     menus::menu(&row, "AI 모델", RectAlign::BOTTOM_END, |ui| {
         ai::model_choices(ui, cx, tool, models);
     });
@@ -444,15 +442,15 @@ fn model(ui: &mut Ui, cx: &mut Cx) {
         return;
     };
     let label = format!("추론 강도 고르기, 지금 {}", effort.name());
-    let row = setting(ui, "추론 강도", [effort.name(), ""], &label);
+    let row = setting(ui, "추론 강도", effort.name(), &label);
     menus::menu(&row, "추론 강도", RectAlign::BOTTOM_END, |ui| {
         menus::heading(ui, "높을수록 오래 생각하고 한도를 더 씁니다");
         ai::effort_choices(ui, cx, tool, models);
     });
 }
 
-/// A line with what is chosen, and something about it in front of that. It opens the others.
-fn setting(ui: &mut Ui, title: &str, [name, about]: [&str; 2], label: &str) -> Response {
+/// A line with what is chosen. It opens the others.
+fn setting(ui: &mut Ui, title: &str, name: &str, label: &str) -> Response {
     page::row(ui, title, ROW, label, |ui, rect, _| {
         let font = theme::semibold(14.5);
         let at = rect.left_center();
@@ -462,20 +460,8 @@ fn setting(ui: &mut Ui, title: &str, [name, about]: [&str; 2], label: &str) -> R
         let right = sign.x - 11.0;
         let room = right - end.right() - 12.0;
         let name = text::elided(ui, name, theme::regular(14.5), room);
-        let left = right - name.size().x - 10.0;
         let at = pos2(right, rect.center().y);
         text::put(ui.painter(), at, Align2::RIGHT_CENTER, name, theme::text());
-        let about = text::line(ui, about, theme::regular(13.5));
-        if left - about.size().x > end.right() + 12.0 {
-            let at = pos2(left, rect.center().y);
-            text::put(
-                ui.painter(),
-                at,
-                Align2::RIGHT_CENTER,
-                about,
-                theme::muted(),
-            );
-        }
     })
 }
 
