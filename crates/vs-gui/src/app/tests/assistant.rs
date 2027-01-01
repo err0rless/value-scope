@@ -1,0 +1,216 @@
+//! What an assistant says is marked as such, and it does nothing.
+
+use vs_core::rust_decimal::dec;
+use vs_core::{AiSettings, AiTool, OrderPrice, Trigger};
+
+use super::*;
+
+/// Commands that change something outside of the screen.
+fn is_harmless(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Open(_)
+            | Command::LoadCandles(..)
+            | Command::AskAi(..)
+            | Command::CancelAi(_)
+            | Command::Search(_)
+    )
+}
+
+#[test]
+fn nothing_mentions_it_while_it_is_off() {
+    for world in [World::Sample, World::Live, World::Extreme] {
+        let mut hand = Hand::new(world);
+        let off = AiSettings {
+            tool: None,
+            ..Default::default()
+        };
+        hand.engine.push(vs_core::Event::AiSettings(off));
+        hand.rest();
+        for page in ["page 홈", "open NVDA", "page 매매", "page 뉴스"] {
+            hand.play(page);
+            hand.key(Modifiers::COMMAND, Key::J);
+            hand.rest();
+            assert!(!hand.app().is_covered(), "{page}");
+            let text = hand.texts().into_iter().find(|text| text.contains("AI"));
+            assert_eq!(text, None, "{world:?}, {page}");
+        }
+        hand.play("page 매매; enter 규칙 만들기; rest");
+        assert!(!hand.has("규칙을 말로 적기"));
+    }
+}
+
+#[test]
+fn who_wrote_it_is_always_said() {
+    for script in [
+        "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
+        "open NVDA; endless 9 filing NVDA 1; read filing NVDA 1; run 400",
+        "page 뉴스; bare 9 briefing; read briefing; run 400",
+        "open NVDA; answer 9 ask NVDA 이유?; read ask NVDA 이유?; rest",
+    ] {
+        let mut hand = Hand::new(World::Sample);
+        hand.play(script);
+        let texts = hand.texts();
+        let has = |words: &str| texts.iter().any(|text| text.contains(words));
+        assert!(has("AI(Claude) 작성") || has("AI(Codex) 작성"), "{script}");
+        assert!(has("틀릴 수 있으며 투자 조언이 아닙니다"), "{script}");
+    }
+}
+
+#[test]
+fn a_point_without_a_source_says_so() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");
+    let bare = "소프트웨어 생태계 때문에";
+    let backed = "현금이 차입금보다 많아";
+    hand.play("move 300 400; wheel -4; rest");
+    let name = |hand: &Hand, words: &str| {
+        let nodes = hand.harness.query_all_by(|node| {
+            let label = node.label().or_else(|| node.value());
+            label.is_some_and(|label| label.contains(words))
+        });
+        let names = nodes.filter_map(|n| {
+            let node = n.accesskit_node();
+            node.label().or_else(|| node.value())
+        });
+        names.collect::<Vec<_>>().join(" ")
+    };
+    assert!(name(&hand, bare).contains("(근거 없음)"));
+    assert!(!name(&hand, backed).contains("(근거 없음)"));
+    assert!(hand.texts().iter().any(|text| text == "근거 없음"));
+}
+
+#[test]
+fn only_sources_open() {
+    let mut hand = Hand::new(World::Sample);
+    let mut answer = world::long_answer();
+    // Markup and an address in the text itself are nothing but letters.
+    let text = "자세한 내용은 [여기](https://example.com/trap)를 보세요.";
+    answer.summary = text.into();
+    answer.sections[0].points[0].text = text.into();
+    hand.app().asked = 1;
+    hand.engine.push(vs_core::Event::Ai(AiJob {
+        id: 1,
+        task: AiTask::Company(Symbol::new("NVDA")),
+        asked: crate::now(),
+        state: AiState::Done(Box::new(answer)),
+    }));
+    hand.play("open NVDA; read company NVDA; run 400");
+    for place in hand.places(text) {
+        hand.click_at(place.center());
+        assert!(hand.opened().is_empty());
+    }
+    hand.click("근거 2: Annual report");
+    assert_eq!(hand.opened(), ["https://www.sec.gov/c"]);
+    // One that belongs to the app itself leads nowhere.
+    hand.click("근거 1: 재무제표");
+    assert!(hand.opened().is_empty());
+}
+
+/// Clicks everything that an answer has on it.
+#[test]
+fn an_answer_does_nothing_by_itself() {
+    let mut hand = Hand::new(World::Live);
+    hand.engine.forget();
+    hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");
+    let count = hand.harness.query_all_by_label_contains("근거 ").count();
+    assert!(count > 5);
+    for i in 0..count {
+        let part = hand.harness.query_all_by_label_contains("근거 ").nth(i);
+        part.expect("as many as before").focus();
+        hand.steps(2);
+        hand.key(Modifiers::NONE, Key::Enter);
+    }
+    let sent = hand.sent();
+    assert!(sent.iter().all(is_harmless), "{sent:?}");
+    assert!(hand.app().dialog.is_none());
+}
+
+#[test]
+fn a_sentence_only_fills_in_the_form() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; focus 규칙을 말로 적기");
+    hand.play("text 200달러까지 떨어지면 1주 사줘; key Enter; rest");
+    let sent = hand.sent();
+    let Some(Command::AskAi(_, AiTask::Rule(symbol, text))) = sent.last() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    assert_eq!(symbol, &Symbol::new("NVDA"));
+    assert_eq!(text, "200달러까지 떨어지면 1주 사줘");
+    assert!(hand.has("AI(Claude)가 아래 양식을 채웠습니다."));
+    assert!(!sent.iter().any(|c| matches!(c, Command::CreateRule(_))));
+    // It is created by the user, with the same button as always.
+    hand.play("click 모의 규칙 만들기; rest");
+    let sent = hand.sent();
+    let Some(Command::CreateRule(draft)) = sent.last() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    assert_eq!(draft.trigger, Trigger::PriceAtMost(dec!(200)));
+    assert_eq!(draft.price, OrderPrice::Limit(dec!(200)));
+    assert_eq!(draft.quantity, dec!(1));
+}
+
+#[test]
+fn what_is_canceled_was_never_asked() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("open NVDA; working 9 company NVDA; read company NVDA");
+    assert!(hand.has("AI로 이 회사 정리, 9초째 작성 중") || hand.has("초째 작성 중"));
+    hand.click("작성 취소");
+    let id = hand.app().asked;
+    assert!(hand.sent().contains(&Command::CancelAi(id)));
+    hand.engine.push(vs_core::Event::Ai(AiJob {
+        id,
+        task: AiTask::Company(Symbol::new("NVDA")),
+        asked: crate::now(),
+        state: AiState::Canceled,
+    }));
+    hand.rest();
+    // The filings are back, and nothing complains.
+    assert!(!hand.has("정리 닫고 공시 보기"));
+    assert!(!hand.has("알림"));
+    assert_eq!(hand.places("AI로 이 회사 정리").len(), 1);
+}
+
+#[test]
+fn an_answer_waits_for_the_user() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("open NVDA; working 9 company NVDA; page 뉴스");
+    assert!(hand.has("AI에 질문, 답변 작성 중"));
+    let id = hand.app().asked;
+    hand.engine.push(vs_core::Event::Ai(AiJob {
+        id,
+        task: AiTask::Company(Symbol::new("NVDA")),
+        asked: crate::now(),
+        state: AiState::Done(Box::new(world::long_answer())),
+    }));
+    hand.rest();
+    assert_eq!(
+        hand.app().page,
+        Page::News,
+        "nobody is taken away from the page"
+    );
+    assert!(hand.has("AI에 질문, 새 답변 있음"));
+    hand.click("알림: 답변이 준비됐습니다");
+    hand.rest();
+    assert_eq!(hand.app().page, Page::Stock);
+    assert!(hand.has("정리 닫고 공시 보기"));
+    assert!(!hand.has("새 답변 있음"));
+    // It is still there after a look at something else.
+    hand.play("page 홈; page 종목");
+    assert!(hand.has("정리 닫고 공시 보기"));
+}
+
+#[test]
+fn amounts_are_only_shared_when_the_user_wants_it() {
+    let mut hand = Hand::new(World::Sample);
+    assert!(!hand.app().store.ai.shares_amounts);
+    hand.play(
+        "page 설정; focus 보유 수량·금액도 보내기; rest; click 보유 수량·금액도 보내기; rest",
+    );
+    let wanted = AiSettings {
+        tool: Some(AiTool::Claude),
+        shares_amounts: true,
+    };
+    assert_eq!(hand.sent().last(), Some(&Command::SetAi(wanted)));
+    assert!(hand.app().store.ai.shares_amounts);
+}

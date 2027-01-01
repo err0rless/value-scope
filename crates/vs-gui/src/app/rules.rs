@@ -1,17 +1,17 @@
 //! The form for a new rule. It only makes a draft, and nothing trades before it is created.
 
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, CursorIcon, Id, Layout, Pos2, Rect, RectAlign,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, Context, CornerRadius, CursorIcon, Id, Key, Layout, Pos2, Rect, RectAlign,
+    Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::chrono::{Months, NaiveDate};
+use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{
-    Command, Country, Currency, Decimal, OrderPrice, RuleDraft, Side, Store, Symbol, TradeMode,
-    Trigger,
+    AiState, AiTask, AiTool, Command, Country, Currency, Decimal, OrderPrice, RuleDraft, Side,
+    Store, Symbol, TradeMode, Trigger,
 };
 
-use super::ticket::head;
-use super::{Cx, order_name};
+use super::ticket::{Note, head, note};
+use super::{Act, Cx, ai, order_name};
 use crate::format::{self, particle};
 use crate::theme;
 use crate::ui::chrome;
@@ -117,6 +117,19 @@ pub(crate) struct Editor {
     name: String,
     /// A rule for real money is confirmed on a page of its own.
     is_confirming: bool,
+    wish: Wish,
+}
+
+/// What the user has written in their own words, for an assistant that fills in the form.
+#[derive(Default)]
+struct Wish {
+    text: String,
+    /// What the assistant is working on.
+    asked: Option<AiTask>,
+    /// Whose values are in the form.
+    filled_by: Option<AiTool>,
+    /// What it could not do, or needs to know.
+    problem: Option<String>,
 }
 
 impl Editor {
@@ -155,12 +168,12 @@ impl Editor {
             until: Until::Months(3),
             name: String::new(),
             is_confirming: false,
+            wish: Wish::default(),
         }
     }
 
     /// Takes a draft over that comes from somewhere else. The user still has to create it.
-    #[allow(dead_code)]
-    pub fn fill(&mut self, draft: &RuleDraft) {
+    fn fill(&mut self, draft: &RuleDraft) {
         let currency = self.currency();
         let price = |value| format::price(currency, value);
         self.template = Template::of(draft.trigger);
@@ -189,6 +202,38 @@ impl Editor {
         }
         self.until = Until::Day(draft.until);
         self.name = draft.name.clone();
+    }
+
+    /// Takes over what the assistant has answered, once.
+    fn take_answer(&mut self, store: &Store) {
+        let Some(task) = &self.wish.asked else {
+            return;
+        };
+        let state = ai::find(store, task).map(|job| &job.state);
+        match state {
+            Some(AiState::Working) => return,
+            Some(AiState::Done(answer)) => match &answer.rule {
+                // Another stock has other prices.
+                Some(rule) if rule.symbol == self.symbol => {
+                    self.fill(rule);
+                    self.wish.filled_by = Some(answer.tool);
+                }
+                _ => self.wish.problem = Some("이 종목의 규칙으로 옮기지 못했습니다.".into()),
+            },
+            Some(AiState::Failed(why)) => self.wish.problem = Some(why.clone()),
+            // It was canceled.
+            Some(AiState::Canceled) | None => {}
+        }
+        self.wish.asked = None;
+    }
+
+    /// Nobody needs an answer any more when the form is gone.
+    fn cancel(&mut self, cx: &mut Cx) {
+        let task = self.wish.asked.take();
+        let job = task.and_then(|task| ai::find(cx.store, &task));
+        if let Some(job) = job.filter(|job| job.state == AiState::Working) {
+            cx.send(Command::CancelAi(job.id));
+        }
     }
 
     fn currency(&self) -> Currency {
@@ -349,70 +394,158 @@ pub(super) fn edit(
     from: Option<Rect>,
 ) -> bool {
     let sheet = Sheet {
-        width: 680.0,
+        width: if editor.is_confirming { 480.0 } else { 860.0 },
         from,
         is_new,
         keeps_input: true,
         top: None,
     };
-    let room = ctx.content_rect().height() - 92.0;
+    editor.take_answer(cx.store);
     let shown = sheet::show(ctx, "rule", sheet, |ui| {
-        ScrollArea::vertical()
-            .max_height(room)
-            // Otherwise it stays as low as it was before something was added.
-            .min_scrolled_height(room)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-                if editor.is_confirming {
-                    confirm(ui, cx, editor)
-                } else {
-                    form(ui, cx, editor)
-                }
-            })
-            .inner
+        sheet::scroll(ui, editor.is_confirming, sheet::room(ctx), |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+            if editor.is_confirming {
+                confirm(ui, cx, editor)
+            } else {
+                form(ui, cx, editor)
+            }
+        })
     });
-    shown.inner && !shown.is_left
+    let stays = shown.inner && !shown.is_left;
+    if !stays {
+        editor.cancel(cx);
+    }
+    stays
 }
 
 fn form(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
     let store = cx.store;
     let is_live = store.mode == TradeMode::Live;
     let stays = !head(ui, "새 자동매매 규칙");
-    chrome::mode_band(ui, is_live);
-    stock(ui, store, editor);
-    templates(ui, editor);
-    values(ui, store, editor, cx.now.date_naive());
-    let draft = editor.draft(store, cx.now.date_naive());
-    preview(ui, store, editor, draft.as_ref().map_err(|e| *e));
-    let text = match is_live {
-        true => "다음: 실거래 규칙 확인",
-        false => "모의 규칙 만들기",
-    };
-    let emphasis = if is_live {
-        Emphasis::Normal
+    let about = if is_live {
+        "실제 돈으로 주문하고, 앱을 꺼도 계속 작동합니다"
     } else {
-        Emphasis::Primary
+        "실제 주문이 아니며, 앱이 켜져 있는 동안만 작동합니다"
+    };
+    chrome::mode_line(ui, is_live, about);
+    // What to wait for on the left, its values and the button on the right.
+    let whole = ui.available_rect_before_wrap();
+    let id = ui.id().with("height");
+    let known: Option<f32> = ui.ctx().data(|data| data.get_temp(id));
+    let left = Rect::from_min_size(whole.min, vec2(TEMPLATES, known.unwrap_or(0.0)));
+    templates(ui, left, editor);
+    let right = whole.with_min_x(left.right() + 24.0);
+    let (height, is_made) = inside(ui, "values", right, Layout::default(), |ui| {
+        let is_made = fields(ui, cx, editor);
+        (ui.min_rect().height(), is_made)
+    });
+    if known.is_none_or(|known| (known - height).abs() > 0.5) {
+        ui.ctx().data_mut(|data| data.insert_temp(id, height));
+        ui.ctx().request_repaint();
+    }
+    ui.allocate_exact_size(vec2(whole.width(), height), Sense::hover());
+    stays && !is_made
+}
+
+/// Returns whether the rule has been created.
+fn fields(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
+    let store = cx.store;
+    let today = cx.now.date_naive();
+    stock(ui, store, editor);
+    if ai::is_on(store) {
+        wish(ui, cx, editor);
+    }
+    values(ui, store, editor, today);
+    let draft = editor.draft(store, today);
+    preview(ui, store, editor, draft.as_ref().map_err(|e| *e));
+    let is_live = store.mode == TradeMode::Live;
+    let (text, emphasis) = match is_live {
+        true => ("다음: 실거래 규칙 확인", Emphasis::Normal),
+        false => ("모의 규칙 만들기", Emphasis::Primary),
     };
     let button = Button::new(text)
         .emphasis(emphasis)
         .enabled(draft.is_ok())
         .large()
         .width(ui.available_width());
-    if let (true, Ok(draft)) = (button.show(ui).clicked(), draft) {
-        if !is_live {
-            cx.send(Command::CreateRule(draft));
-            return false;
-        }
+    let (true, Ok(draft)) = (button.show(ui).clicked(), draft) else {
+        return false;
+    };
+    if is_live {
         editor.is_confirming = true;
+        return false;
     }
-    stays
+    cx.send(Command::CreateRule(draft));
+    true
+}
+
+/// A sentence that the assistant turns into values of the form below. It creates nothing.
+fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
+    const BUTTON: f32 = 104.0;
+    let store = cx.store;
+    let size = vec2(ui.available_width(), 38.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let job = editor.wish.asked.as_ref();
+    let job = job.and_then(|task| ai::find(store, task));
+    let passed = job.map(|job| ai::duration(ai::seconds(ui.ctx(), cx.now, job)));
+    let place = rect.with_max_x(rect.right() - BUTTON - 8.0);
+    let field = Field {
+        hint: match editor.currency() {
+            Currency::Usd => "말로 적기: 150달러까지 떨어지면 10주 매수",
+            Currency::Krw => "말로 적기: 7만원까지 떨어지면 10주 매수",
+        },
+        unit: passed.as_deref().unwrap_or_default(),
+        inset: [38.0, 12.0],
+        ..Field::new("규칙을 말로 적기", place.width())
+    };
+    let response = field.put(ui, Id::new("rule wish"), place, &mut editor.wish.text);
+    let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let at = pos2(place.left() + 20.0, place.center().y);
+    let color = match job {
+        Some(_) => theme::TEXT,
+        None => theme::MUTED,
+    };
+    paint_icon(ui.painter(), at, 16.0, Icon::Focus, color);
+    let text = editor.wish.text.trim().to_owned();
+    let is_ready = job.is_some() || !text.is_empty();
+    let place = rect.with_min_x(rect.right() - BUTTON);
+    let place = Align2::CENTER_CENTER.align_size_within_rect(vec2(BUTTON, 34.0), place);
+    let is_clicked = inside(ui, "fill in", place, Layout::default(), |ui| {
+        let (text, name) = match job {
+            Some(_) => ("취소", "양식 채우기 취소"),
+            None => ("양식 채우기", "AI로 양식 채우기"),
+        };
+        let button = Button::new(text).named(name).width(BUTTON);
+        button.enabled(is_ready).show(ui).clicked()
+    });
+    match job {
+        Some(_) if is_clicked => editor.cancel(cx),
+        None if is_ready && (is_clicked || is_entered) => {
+            let task = AiTask::Rule(editor.symbol.clone(), text);
+            cx.act(Act::Explain(task.clone()));
+            editor.wish = Wish {
+                text: std::mem::take(&mut editor.wish.text),
+                asked: Some(task),
+                ..Wish::default()
+            };
+        }
+        _ => {}
+    }
+    if let Some(problem) = &editor.wish.problem {
+        note(ui, problem, Note::Problem);
+    } else if let Some(tool) = editor.wish.filled_by {
+        let text = format!(
+            "AI({})가 아래 양식을 채웠습니다. 값이 맞는지 확인한 뒤 만들어 주세요.",
+            tool.name()
+        );
+        point(ui, Icon::Check, &text);
+    }
 }
 
 /// What a rule for real money means, and the slide that creates it.
 fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
     let store = cx.store;
     let stays = !head(ui, "실거래 규칙 확인");
-    chrome::mode_band(ui, true);
     let Ok(draft) = editor.draft(store, cx.now.date_naive()) else {
         editor.is_confirming = false;
         return stays;
@@ -440,6 +573,12 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
             ),
         ] {
             point(ui, icon, &text);
+        }
+        // The broker waits for the price at any time, but not with this kind of order.
+        let is_american = draft.symbol.country() == Country::Us;
+        if is_american && !draft.trigger.is_daily() && draft.price == OrderPrice::Market {
+            let text = "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.";
+            point(ui, Icon::Info, text);
         }
     });
     let text = format!(
@@ -530,30 +669,35 @@ fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
             let is_chosen = *symbol == editor.symbol;
             if menus::choice(ui, store.name(symbol), note, is_chosen).clicked() && !is_chosen {
                 let template = editor.template;
+                let text = std::mem::take(&mut editor.wish.text);
                 *editor = Editor::new(store, symbol);
                 editor.choose(template);
+                editor.wish.text = text;
             }
         }
     });
 }
 
-fn templates(ui: &mut Ui, editor: &mut Editor) {
-    const CARD: f32 = 74.0;
-    const SPACE: f32 = 8.0;
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 2.0 * CARD + SPACE),
-        Sense::hover(),
-    );
-    for (row, list) in [&BY_PRICE[..], &DAILY[..]].into_iter().enumerate() {
-        let count = list.len() as f32;
-        let width = (rect.width() - (count - 1.0) * SPACE) / count;
-        for (i, template) in list.iter().enumerate() {
-            let at = vec2(i as f32 * (width + SPACE), row as f32 * (CARD + SPACE));
-            let place = Rect::from_min_size(rect.min + at, vec2(width, CARD));
+/// The width of the list of templates.
+const TEMPLATES: f32 = 268.0;
+
+/// Those that follow the price, and below them those that are checked once a day.
+fn templates(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
+    const SPACE: f32 = 6.0;
+    const BETWEEN: f32 = 14.0;
+    let count = (BY_PRICE.len() + DAILY.len()) as f32;
+    let height = (rect.height() - (count - 2.0) * SPACE - BETWEEN) / count;
+    let mut top = rect.top();
+    for list in [&BY_PRICE[..], &DAILY[..]] {
+        for template in list {
+            let size = vec2(rect.width(), height.max(1.0));
+            let place = Rect::from_min_size(pos2(rect.left(), top), size);
             if card(ui, place, *template, editor.template == *template) {
                 editor.choose(*template);
             }
+            top += height + SPACE;
         }
+        top += BETWEEN - SPACE;
     }
 }
 
@@ -568,22 +712,25 @@ fn card(ui: &mut Ui, rect: Rect, template: Template, is_chosen: bool) -> bool {
     let on = motion::on(ui.ctx(), id.with("on"), is_chosen, Spring::QUICK);
     let round = CornerRadius::from(14.0);
     let painter = ui.painter();
-    painter.rect_filled(rect, round, touch.fill());
-    let wash = theme::ACCENT.gamma_multiply(0.13 * on.clamp(0.0, 1.0));
-    painter.rect_filled(rect, round, wash);
-    let line = Stroke::new(1.5, theme::ACCENT.gamma_multiply(on.clamp(0.0, 1.0)));
-    painter.rect_stroke(rect, round, line, StrokeKind::Inside);
-    let inner = rect.shrink2(vec2(12.0, 10.0));
-    let sketch = Rect::from_min_size(inner.min, vec2(46.0, 26.0));
-    let color = theme::MUTED.lerp_to_gamma(theme::ACCENT, on);
+    // The chosen one is pressed in and stays there.
+    let on = on.clamp(0.0, 1.0);
+    let fill = touch.fill().lerp_to_gamma(theme::WELL, on);
+    painter.rect_filled(rect, round, fill);
+    let at = rect.left_center() + vec2(14.0, 0.0);
+    let sketch = Align2::LEFT_CENTER.anchor_size(at, vec2(46.0, 27.0));
+    let color = theme::QUIET.lerp_to_gamma(theme::TEXT, on);
     self::sketch(ui, sketch, template, color);
-    let at = pos2(sketch.right() + 10.0, sketch.center().y);
-    let room = inner.right() - at.x;
+    let at = pos2(rect.right() - 20.0, rect.center().y);
+    let color = theme::TEXT.gamma_multiply(on);
+    paint_icon(ui.painter(), at, 14.0, Icon::Check, color);
+    let left = sketch.right() + 14.0;
+    let room = at.x - 14.0 - left;
+    let at = pos2(left, rect.center().y - 9.0);
     let font = theme::semibold(13.5);
     text::paint_elided(ui, at, room, template.title(), font, theme::TEXT);
-    let at = pos2(inner.left(), rect.bottom() - 17.0);
+    let at = pos2(left, rect.center().y + 9.5);
     let font = theme::regular(12.5);
-    text::paint_elided(ui, at, inner.width(), template.about(), font, theme::MUTED);
+    text::paint_elided(ui, at, room, template.about(), font, theme::MUTED);
     focus_ring(ui, &response, rect, 14.0);
     let is_clicked = response.clicked();
     response.on_hover_cursor(CursorIcon::PointingHand);
@@ -894,7 +1041,7 @@ fn ending(ui: &mut Ui, editor: &mut Editor, today: NaiveDate) {
     labeled(
         ui,
         &[&term, "이름 (비워 두면 자동)"],
-        &[1.5, 1.0],
+        &[1.9, 1.0],
         |ui, i, rect| {
             if i == 1 {
                 let field = Field::new("규칙 이름", rect.width());
@@ -907,7 +1054,8 @@ fn ending(ui: &mut Ui, editor: &mut Editor, today: NaiveDate) {
                     .into();
             let text;
             if let Until::Day(day) = editor.until {
-                text = format::short_day(day);
+                // The whole date is in the label above.
+                text = format!("{}.{}까지", day.month(), day.day());
                 choices.push(Choice::new(editor.until, &text));
             }
             put_segmented(ui, rect, &mut editor.until, &choices);
@@ -920,7 +1068,7 @@ fn preview(ui: &mut Ui, store: &Store, editor: &Editor, draft: Result<&RuleDraft
         Ok(draft) => {
             well(ui, &sentence(draft, store.name(&editor.symbol)), 14.5);
         }
-        Err(missing) => super::ticket::note(ui, missing, false),
+        Err(missing) => note(ui, missing, Note::Hint),
     }
 }
 

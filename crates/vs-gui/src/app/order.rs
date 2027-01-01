@@ -1,9 +1,11 @@
 //! The panel that makes orders: the book, whether to buy or sell, and how much. It only
 //! asks for a check. The order itself leaves from the ticket.
 
+use std::ops::RangeInclusive;
+
 use eframe::egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Modifiers, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{
     Country, Currency, Decimal, Holding, Level, OrderBook, OrderDraft, OrderPrice, OrderSize,
@@ -17,7 +19,7 @@ use crate::ui::chrome;
 use crate::ui::glass::{self, Look};
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
-use crate::ui::motion::{self, Spring};
+
 use crate::ui::page;
 use crate::ui::text;
 use crate::ui::widgets::{
@@ -239,19 +241,18 @@ pub(super) fn panel(
 ) {
     let is_live = cx.store.mode == TradeMode::Live;
     let id = Id::new("order panel");
+    let rect = rect.with_max_y(rect.bottom().min(rect.top() + tallest(has_header)));
     glass::capture(ui.painter());
     glass::panel(ui.painter(), rect, Look::PANEL);
-    let live = motion::on(ui.ctx(), id.with("live"), is_live, Spring::SMOOTH).clamp(0.0, 1.0);
-    if live > 0.0 {
-        let round = CornerRadius::from(Look::PANEL.radius);
-        let line = Stroke::new(1.5, theme::LIVE.gamma_multiply(live));
-        ui.painter()
-            .rect_stroke(rect, round, line, StrokeKind::Inside);
-    }
     let inner = rect.shrink(INSET);
     inside(ui, id, inner, Layout::default(), |ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        chrome::mode_band(ui, is_live);
+        let about = if is_live {
+            "실제 돈으로 주문합니다"
+        } else {
+            "실제 주문이 아닙니다"
+        };
+        chrome::mode_line(ui, is_live, about);
         let Some(symbol) = symbol else {
             let text = "주문할 종목을 먼저 골라 주세요.";
             let room = inner.bottom() - ui.cursor().top();
@@ -272,6 +273,13 @@ pub(super) fn panel(
     });
 }
 
+const HEADER: f32 = 42.0;
+/// As many prices as the broker sends for each side.
+const LEVELS: usize = 10;
+/// The most and the least that a row of the book is high.
+const ROW: RangeInclusive<f32> = 18.5..=30.0;
+/// Between the two sides of the book.
+const MIDDLE: f32 = 9.0;
 const SIDE: f32 = 36.0;
 const KIND: f32 = 32.0;
 const QUICK: f32 = 28.0;
@@ -282,9 +290,16 @@ const fn form_height() -> f32 {
     SIDE + KIND + 2.0 * SLOT + QUICK + SUMMARY + BUTTON + 6.0 * GAP
 }
 
+/// More room than that would only take the form away from the book.
+fn tallest(has_header: bool) -> f32 {
+    let header = if has_header { HEADER + GAP } else { 0.0 };
+    let book = 2.0 * LEVELS as f32 * ROW.end() + MIDDLE;
+    2.0 * INSET + chrome::MODE_LINE + GAP + header + book + GAP + form_height()
+}
+
 /// The stock, which a click changes.
 fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
-    let size = vec2(ui.available_width(), 42.0);
+    let size = vec2(ui.available_width(), HEADER);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let name = subject.store.name(subject.symbol);
     response.widget_info(|| {
@@ -293,7 +308,9 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
     });
     let touch = Touch::of(ui, &response);
     let round = CornerRadius::from(theme::RADIUS);
-    ui.painter().rect_filled(rect, round, touch.fill());
+    // The colors of the market are too dark for something that is raised.
+    ui.painter().rect_filled(rect, round, theme::WELL);
+    ui.painter().rect_filled(rect, round, touch.shade());
     let inner = rect.shrink2(vec2(12.0, 0.0));
     let (first, second) = (rect.center().y - 9.0, rect.center().y + 9.0);
     let width = inner.width() * 0.5;
@@ -336,8 +353,6 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
 
 /// Both sides with the best prices in the middle. A click takes the price over.
 fn book(ui: &mut Ui, state: &mut State, subject: &Subject, rect: Rect) {
-    const LEAST: f32 = 18.5;
-    const MIDDLE: f32 = 9.0;
     let known = subject.store.books.get(subject.symbol);
     let Some(book) = known.filter(|b| !(b.asks.is_empty() && b.bids.is_empty())) else {
         let text = match known {
@@ -350,8 +365,8 @@ fn book(ui: &mut Ui, state: &mut State, subject: &Subject, rect: Rect) {
         return;
     };
     let half = (rect.height() - MIDDLE) / 2.0;
-    let count = ((half / LEAST) as usize).clamp(1, 10);
-    let row = (half / count as f32).min(25.0);
+    let count = ((half / ROW.start()) as usize).clamp(1, LEVELS);
+    let row = (half / count as f32).min(*ROW.end());
     let most = book
         .asks
         .iter()
@@ -399,6 +414,11 @@ fn level(
     let painter = ui.painter();
     let inner = rect.shrink2(vec2(0.0, 1.0));
     let round = CornerRadius::from(6.0);
+    // The price that somebody has paid last.
+    let is_current = subject.price == Some(level.price);
+    if is_current {
+        painter.rect_filled(inner, round, theme::WELL);
+    }
     painter.rect_filled(inner, round, touch.shade());
     let share = level.volume.checked_div(most).map_or(0.0, format::float) as f32;
     let length = (rect.width() * 0.52 * share).max(2.0);
@@ -407,7 +427,7 @@ fn level(
         Side::Buy => theme::UP_MARK,
     };
     let bar = inner.with_min_x(inner.right() - length);
-    painter.rect_filled(bar, round, color.gamma_multiply(0.24));
+    painter.rect_filled(bar, round, color.gamma_multiply(0.13));
     let base = subject
         .store
         .quotes
@@ -416,24 +436,31 @@ fn level(
     let rate = base
         .filter(|b| !b.is_zero())
         .and_then(|b| (level.price - b).checked_div(b));
-    let trend = rate.map_or(Trend::Flat, |r| Trend::of(r.round_dp(4)));
     let y = rect.center().y;
-    let at = pos2(rect.left() + 8.0, y);
-    let font = theme::semibold(13.5);
-    let end = text::paint_number(ui, at, Align2::LEFT_CENTER, &price, font, trend.text());
+    let inset = rect.shrink2(vec2(8.0, 0.0));
+    let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
+    let room = inset.width() * 0.5;
+    let galley = text::fitted_number(ui, &price, theme::semibold, 13.5, 9.0, room);
+    let at = pos2(inset.left(), y);
+    // The sign of the rate says whether it is above the last close. In their colors twenty
+    // prices would be louder than everything else.
+    let price = text::put(ui.painter(), at, left, galley, theme::TEXT);
+    let room = inset.right() - price.right() - 10.0;
+    let galley = text::fitted_number(ui, &volume, theme::regular, 12.5, 9.0, room);
+    let at = pos2(inset.right(), y);
+    let volume = text::put(ui.painter(), at, right, galley, theme::MUTED);
     if let Some(rate) = rate {
-        let at = pos2(end.right().max(rect.left() + 74.0) + 8.0, y);
-        let text = format::signed_percent(rate);
-        let font = theme::regular(12.0);
-        text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::QUIET);
+        let galley = text::number(ui, &format::signed_percent(rate), theme::regular(12.0));
+        let at = pos2(price.right().max(rect.left() + 74.0) + 8.0, y);
+        // The price and how much there is of it are more important.
+        if at.x + galley.size().x + 8.0 < volume.left() {
+            text::put(ui.painter(), at, left, galley, theme::QUIET);
+        }
     }
-    let at = pos2(rect.right() - 8.0, y);
-    let font = theme::regular(12.5);
-    text::paint_number(ui, at, Align2::RIGHT_CENTER, &volume, font, theme::MUTED);
-    if subject.price == Some(level.price) {
-        let line = Stroke::new(1.0, Color32::from_white_alpha(0x66));
-        ui.painter()
-            .rect_stroke(inner, round, line, StrokeKind::Inside);
+    if is_current {
+        let size = vec2(3.0, inner.height() - 6.0);
+        let mark = Align2::LEFT_CENTER.anchor_size(inner.left_center(), size);
+        ui.painter().rect_filled(mark, 1.5, theme::TEXT);
     }
     focus_ring(ui, &response, inner.shrink(1.0), 5.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -453,8 +480,8 @@ fn balance(ui: &mut Ui, book: &OrderBook, rect: Rect, y: f32) {
     let round = CornerRadius::from(1.5);
     let left = line.with_max_x((split - 1.0).max(line.left()));
     let right = line.with_min_x((split + 1.0).min(line.right()));
-    painter.rect_filled(left, round, theme::DOWN_MARK.gamma_multiply(0.8));
-    painter.rect_filled(right, round, theme::UP_MARK.gamma_multiply(0.8));
+    painter.rect_filled(left, round, theme::DOWN_MARK.gamma_multiply(0.45));
+    painter.rect_filled(right, round, theme::UP_MARK.gamma_multiply(0.45));
     let id = ui.id().with("balance");
     let response = ui.interact(line.expand(3.0), id, Sense::hover());
     response.on_hover_text(format!(

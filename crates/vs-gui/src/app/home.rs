@@ -2,12 +2,12 @@
 //! everywhere, as they are what the user trades most.
 
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2,
-    vec2,
+    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType,
+    pos2, vec2,
 };
 use vs_core::{
     Command, Country, Currency, Decimal, Holding, Indicator, Interval, Link, Money, News, Notable,
-    Origin, Portfolio, ReasonKind, Session, Source, Store, Symbol, Topic, TradeMode,
+    Origin, Portfolio, Session, Source, Store, Symbol, Topic, TradeMode,
 };
 
 use super::{Act, Cx, Page, news, stock};
@@ -19,7 +19,7 @@ use crate::ui::inside;
 use crate::ui::page::{self, GAP, INSET};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Emphasis, Trend, change_pill, icon_button, paint_change, pill_width, put_tag,
+    Button, Choice, Emphasis, Trend, icon_button, named_value, named_width, paint_change, put_tag,
     sample_tag, segmented, skeleton, tag, tag_width, whole_on_hover,
 };
 
@@ -33,7 +33,7 @@ pub(super) struct State {
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     let area = window.shrink2(vec2(page::EDGE, 0.0));
-    page::scroll(ui, "home", area, 1560.0, |ui| {
+    page::scroll(ui, "home", area, page::centered(area, 1560.0), |ui| {
         let width = ui.available_width();
         let side = (width * 0.335).clamp(376.0, 500.0).round();
         page::columns(ui, &[width - side - GAP, side], |columns| {
@@ -117,17 +117,19 @@ fn trend_of(portfolio: &Portfolio, money: Money) -> Trend {
     }
 }
 
-/// Lies on the canvas itself, as it is what the page is about.
+/// What the page is about.
 fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    const HEIGHT: f32 = 132.0;
+    const HEIGHT: f32 = 142.0;
     let store = cx.store;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    let (tray, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    ui.painter().add(page::tray_shape(tray));
+    let rect = tray.shrink2(vec2(INSET, 7.0));
     let Some(portfolio) = store.portfolio() else {
         no_assets(ui, cx, rect);
         return;
     };
-    let left = rect.left() + 4.0;
-    let top = rect.with_max_y(rect.top() + 34.0).with_min_x(left);
+    let left = rect.left();
+    let top = rect.with_max_y(rect.top() + 34.0);
     let layout = Layout::left_to_right(Align::Center);
     inside(ui, "assets", top, layout, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -138,7 +140,7 @@ fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         if portfolio.origin == Origin::Sample {
             sample_tag(ui);
         } else if portfolio.mode == TradeMode::Paper {
-            tag(ui, "모의투자", theme::MUTED, false);
+            tag(ui, "모의투자", theme::MUTED);
         }
         if let Some(at) = portfolio.at {
             let text = format!("{} 기준", format::ago(cx.now, at));
@@ -178,17 +180,17 @@ fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             segmented(ui, &mut state.in_dollars, &choices, 30.0, None);
         });
     }
-    let below = rect.with_min_y(rect.bottom() - 30.0).with_min_x(left);
-    let taken = pills(ui, portfolio, currency, below);
+    let below = rect.with_min_y(rect.bottom() - 30.0);
+    let taken = changes(ui, portfolio, currency, below);
     let place = Rect::from_min_max(
         pos2(rect.right() - bar, rect.top() + 44.0),
-        pos2(rect.right() - 4.0, rect.top() + 96.0),
+        pos2(rect.right(), rect.top() + 96.0),
     );
     parts(ui, portfolio, place);
     if let Some(rate) = portfolio.usd_krw {
         let text = format!("1달러 {}원", format::index(rate));
         let galley = text::number(ui, &text, theme::semibold(13.0));
-        let at = pos2(rect.right() - 4.0, rect.bottom() - 17.0);
+        let at = pos2(rect.right(), rect.bottom() - 18.0);
         // The market beside it names it, too.
         if taken + 16.0 < at.x - galley.size().x {
             text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::TEXT);
@@ -198,8 +200,8 @@ fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
 /// What to do as long as nothing is known about the money of the user.
 fn no_assets(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
-    let left = rect.left() + 4.0;
-    let width = (rect.width() - 8.0).min(640.0);
+    let left = rect.left();
+    let width = rect.width().min(640.0);
     let (title, text, action) = match cx.store.link(Source::Toss) {
         Link::Missing => (
             "내 토스증권을 연결해 주세요",
@@ -220,9 +222,9 @@ fn no_assets(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
             let font = theme::regular(12.5);
             text::paint(ui, at, Align2::LEFT_CENTER, text, font, theme::MUTED);
             skeleton(ui, pos2(left, rect.top() + 65.0), 280.0, 30.0);
-            let y = rect.bottom() - 17.0;
-            skeleton(ui, pos2(left, y), 170.0, 26.0);
-            skeleton(ui, pos2(left + 178.0, y), 210.0, 26.0);
+            let y = rect.bottom() - 18.0;
+            skeleton(ui, pos2(left, y), 160.0, 16.0);
+            skeleton(ui, pos2(left + 182.0, y), 200.0, 16.0);
             return;
         }
     };
@@ -244,8 +246,8 @@ fn no_assets(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
 
 /// How the value changes, and what can be spent, as long as there is room. Returns where
 /// they end.
-fn pills(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> f32 {
-    const SPACE: f32 = 8.0;
+fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> f32 {
+    const SPACE: f32 = 22.0;
     type Show = fn(Currency, Decimal) -> String;
     let texts = |ui: &Ui, signed: Show, plain: Show| {
         let change = |name: &'static str, change: Money| {
@@ -253,7 +255,7 @@ fn pills(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> 
             if let Some(rate) = rate(portfolio, change, portfolio.value) {
                 text += &format!(" ({})", format::signed_percent(rate));
             }
-            (name, text, trend_of(portfolio, change))
+            (name, text, Some(trend_of(portfolio, change)))
         };
         let mut all = vec![
             change("오늘", portfolio.day_profit),
@@ -261,9 +263,11 @@ fn pills(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> 
         ];
         if !is_zero(portfolio.cash) {
             let text = worth(portfolio, portfolio.cash, currency, plain);
-            all.push(("주문 가능", text, Trend::Flat));
+            all.push(("주문 가능", text, None));
         }
-        let widths = all.iter().map(|(n, t, trend)| pill_width(ui, n, t, *trend));
+        let widths = all
+            .iter()
+            .map(|(n, t, trend)| named_width(ui, n, t, *trend));
         let width = widths.sum::<f32>() + SPACE * (all.len() - 1) as f32;
         (all, width)
     };
@@ -272,14 +276,14 @@ fn pills(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> 
         (all, _) = texts(ui, format::signed_amount, format::amount);
     }
     let layout = Layout::left_to_right(Align::Min);
-    inside(ui, "pills", rect, layout, |ui| {
+    inside(ui, "changes", rect, layout, |ui| {
         ui.spacing_mut().item_spacing.x = SPACE;
         let mut end = rect.left();
         for (name, text, trend) in all {
-            if end + SPACE + pill_width(ui, name, &text, trend) > rect.right() {
+            if end + named_width(ui, name, &text, trend) > rect.right() {
                 break;
             }
-            end = change_pill(ui, name, &text, trend).rect.right();
+            end = named_value(ui, name, &text, trend).rect.right() + SPACE;
         }
         end
     })
@@ -288,10 +292,10 @@ fn pills(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> 
 /// How the assets are spread, as one tube with a legend below it.
 fn parts(ui: &mut Ui, portfolio: &Portfolio, rect: Rect) {
     const COLORS: [Color32; 4] = [
-        theme::ACCENT,
-        Color32::from_rgb(0x6c, 0xb4, 0xb0),
-        Color32::from_rgb(0xc4, 0xcd, 0xd3),
-        Color32::from_rgb(0x93, 0x9f, 0xa8),
+        Color32::from_rgb(0xe2, 0xe9, 0xed),
+        Color32::from_rgb(0xab, 0xb7, 0xbf),
+        Color32::from_rgb(0x80, 0x8d, 0x97),
+        Color32::from_rgb(0x62, 0x6f, 0x79),
     ];
     let none = Decimal::ZERO;
     let won = |krw, usd| in_krw(portfolio, Money { krw, usd });
@@ -677,12 +681,16 @@ fn sessions(ui: &mut Ui, cx: &Cx) {
     let y = rect.top() + 9.0;
     for (name, hours) in known {
         let Some(hours) = hours else { continue };
-        let color = match hours.session {
-            Session::Regular => theme::ACCENT,
-            Session::Closed => theme::FAINT,
-            Session::Day | Session::Pre | Session::After => theme::CAUTION,
+        // Full while the exchange is open, a ring while only the trade around it goes on.
+        let dot = pos2(x + 3.5, y);
+        match hours.session {
+            Session::Regular => ui.painter().circle_filled(dot, 3.5, theme::TEXT),
+            Session::Closed => ui.painter().circle_filled(dot, 3.0, theme::FAINT),
+            Session::Day | Session::Pre | Session::After => {
+                let line = Stroke::new(1.5, theme::TEXT);
+                ui.painter().circle_stroke(dot, 3.0, line)
+            }
         };
-        ui.painter().circle_filled(pos2(x + 3.5, y), 3.5, color);
         let text = format!("{name} {}", stock::session_text(hours, cx.now));
         let at = pos2(x + 13.0, y);
         let room = rect.right() - INSET - at.x;
@@ -799,18 +807,6 @@ fn notable(ui: &mut Ui, cx: &mut Cx) {
     });
 }
 
-fn reason_color(kind: ReasonKind) -> Color32 {
-    match kind {
-        ReasonKind::Gain => theme::UP,
-        ReasonKind::Loss => theme::DOWN,
-        ReasonKind::Filing => theme::CAUTION,
-        ReasonKind::Turnover
-        | ReasonKind::ForeignBuying
-        | ReasonKind::InstitutionBuying
-        | ReasonKind::News => theme::MUTED,
-    }
-}
-
 fn notable_row(ui: &mut Ui, rect: Rect, notable: &Notable) {
     let (first, second) = (rect.center().y - 9.5, rect.center().y + 9.5);
     let name_width = rect.width() * 0.25;
@@ -862,7 +858,7 @@ fn notable_row(ui: &mut Ui, rect: Rect, notable: &Notable) {
             break;
         }
         let at = pos2(x, rect.center().y);
-        x = put_tag(ui, at, &reason.text, reason_color(reason.kind), true) + 6.0;
+        x = put_tag(ui, at, &reason.text) + 6.0;
     }
 }
 

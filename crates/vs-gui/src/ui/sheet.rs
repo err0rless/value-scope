@@ -1,12 +1,26 @@
 //! Sheets of glass in front of the page, one at a time.
 
+use std::hash::Hash;
+
+use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    Align2, Color32, Context, Frame, Id, Key, LayerId, Margin, Modal, Order, Rect, Ui, vec2,
+    Align2, Color32, Context, Frame, Id, Key, LayerId, Layout, Margin, Modal, Order, Rect, Sense,
+    Ui, vec2,
 };
 
 use super::clicks;
 use super::glass::Look;
 use super::motion::{self, Spring};
+use super::{inside, scrolling};
+
+/// Between the edge of a sheet and its contents.
+const MARGIN: f32 = 24.0;
+/// The least room between a sheet and the edges of the window.
+const EDGE: f32 = 12.0;
+/// The most that the contents of a sheet can be as high as in this window.
+pub fn room(ctx: &Context) -> f32 {
+    ctx.content_rect().height() - 2.0 * (EDGE + MARGIN)
+}
 
 /// Darkens everything behind a sheet.
 pub fn dim(ctx: &Context, is_open: bool) {
@@ -64,7 +78,13 @@ pub fn show<R>(
     let (align, shift) = match sheet.top {
         Some(top) => (Align2::CENTER_TOP, vec2(0.0, top)),
         // A little higher than the middle, as the bar at the bottom belongs to the page.
-        None => (Align2::CENTER_CENTER, vec2(0.0, down - 22.0)),
+        None => {
+            let window = ctx.content_rect().height();
+            let free = heights.map_or(window, |heights| window - heights.now) / 2.0 - EDGE;
+            let free = free.max(0.0);
+            let shift = (down - 22.0).clamp(-free, free);
+            (Align2::CENTER_CENTER, vec2(0.0, shift))
+        }
     };
     let area = Modal::default_area(id)
         .anchor(align, shift)
@@ -78,9 +98,10 @@ pub fn show<R>(
             clicks::ignore_late(ui);
             motion::emerge(ui, id.with("glass"), sheet.from, Look::SHEET, |ui| {
                 Frame::NONE
-                    .inner_margin(Margin::same(24))
+                    .inner_margin(Margin::same(MARGIN as i8))
                     .show(ui, |ui| {
-                        ui.set_width(sheet.width.min(ctx.content_rect().width() - 88.0));
+                        let room = ctx.content_rect().width() - 88.0;
+                        ui.set_width(sheet.width.min(room).max(0.0));
                         add(ui)
                     })
                     .inner
@@ -99,6 +120,47 @@ pub fn show<R>(
         inner: modal.inner,
         is_left: (beside || escaped) && !modal.any_popup_open,
     }
+}
+
+/// The lower part of a sheet, as high as its contents, but at most that high. What does not
+/// fit scrolls and runs on below the edge of the glass, so no line ends in the middle of it.
+pub fn scroll<R>(ui: &mut Ui, salt: impl Hash, most: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.id().with(salt);
+    // From the last frame. The first one is only measured anyway.
+    let known: Option<f32> = ui.ctx().data(|data| data.get_temp(id));
+    let height = known.unwrap_or(most).min(most);
+    let size = vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let is_cut = known.is_some_and(|known| known > most);
+    // A scroll area shows a little more than its place.
+    let below = if is_cut { MARGIN - 4.0 } else { 0.0 };
+    // The bar that shows where it is stands beside the contents.
+    let place = Rect::from_min_max(rect.min, rect.max + vec2(16.0, below));
+    // Contents that fit can still be a fraction of a point too high for the scroll area.
+    let bar = match is_cut {
+        true => ScrollBarVisibility::VisibleWhenNeeded,
+        false => ScrollBarVisibility::AlwaysHidden,
+    };
+    inside(ui, id, place, Layout::default(), |ui| {
+        let scrolled = scrolling(ui, id)
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(bar)
+            // It must not get into the round corner of the glass.
+            .scroll_bar_rect(place.with_max_y(rect.bottom()))
+            .show(ui, |ui| {
+                ui.set_max_width(rect.width());
+                let result = add(ui);
+                let height = ui.min_rect().height().ceil();
+                ui.add_space(below);
+                (result, height)
+            });
+        let (result, height) = scrolled.inner;
+        if known.is_none_or(|known| (known - height).abs() > 0.5) {
+            ui.ctx().data_mut(|data| data.insert_temp(id, height));
+            ui.ctx().request_repaint();
+        }
+        result
+    })
 }
 
 /// To be called when a sheet is no longer shown. It shrinks back from then on.

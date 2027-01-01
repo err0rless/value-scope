@@ -1,0 +1,157 @@
+//! What moves comes to rest soon, and is in nobody's way until then.
+
+use super::tour::tour;
+use super::*;
+use crate::ui::motion;
+
+/// What asks for a frame earlier than that still moves. The clock of a ticket and a cursor
+/// that blinks wait longer.
+const SOON: Duration = Duration::from_millis(30);
+
+impl Hand {
+    /// Waits until nothing moves, and returns how many seconds that takes.
+    fn settle(&mut self, what: &str) -> f32 {
+        let mut frames = 0;
+        while self.pause() < SOON {
+            assert!(frames < 2 * SECOND, "{what} still moves after 2 seconds");
+            self.steps(1);
+            frames += 1;
+        }
+        frames as f32 / SECOND as f32
+    }
+}
+
+#[test]
+fn everything_comes_to_rest() {
+    tour(crate::LEAST, false, |hand, _| {
+        let pause = hand.pause();
+        let moves = pause < SOON;
+        moves
+            .then(|| format!("asks for the next frame after {pause:?}"))
+            .into_iter()
+            .collect()
+    });
+}
+
+#[test]
+fn nothing_keeps_the_user_waiting() {
+    /// Seconds. Pages and sheets of Apple take about half a second.
+    const MOST: f32 = 0.75;
+    let mut hand = Hand::new(World::Live);
+    hand.settle("the start");
+    let mut check = |what: &str, act: &dyn Fn(&mut Hand)| {
+        act(&mut hand);
+        assert_eq!(hand.pause(), Duration::ZERO, "{what} comes without moving");
+        let seconds = hand.settle(what);
+        assert!(seconds < MOST, "{what} takes {seconds} seconds");
+    };
+    for (.., name) in [PAGES[1], PAGES[4], PAGES[2], PAGES[3], PAGES[0]] {
+        check(name, &|hand| hand.click(name));
+    }
+    check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
+    check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("a question", &|hand| hand.key(Modifiers::COMMAND, Key::J));
+    check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("a dialog", &|hand| hand.click("거래 방식: 실거래"));
+    check("another kind of money", &|hand| {
+        hand.click("모의투자로 돌아가기")
+    });
+    check("a message", &|hand| {
+        hand.play("say 주문했습니다/엔비디아 1주 매수");
+        hand.steps(1);
+    });
+}
+
+#[test]
+fn a_message_goes_away_by_itself() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("say 주문했습니다/엔비디아 1주 매수; rest");
+    assert!(hand.has("알림: 주문했습니다"));
+    hand.steps(SECOND * 5);
+    assert!(!hand.has("알림: 주문했습니다"));
+    hand.settle("the end of a message");
+}
+
+#[test]
+fn a_message_waits_for_somebody_to_read_it() {
+    let mut hand = Hand::new(World::Sample);
+    hand.harness.input_mut().focused = false;
+    hand.play("say 주문했습니다/엔비디아 1주 매수; rest");
+    hand.steps(SECOND * 20);
+    assert!(hand.has("알림: 주문했습니다"));
+    hand.harness.input_mut().focused = true;
+    hand.steps(SECOND * 6);
+    assert!(!hand.has("알림: 주문했습니다"));
+}
+
+#[test]
+fn without_animations_everything_is_there_at_once() {
+    let mut hand = Hand::new(World::Sample);
+    hand.app().still = Some(true);
+    // The cursor in a field blinks nevertheless.
+    let ctx = hand.harness.ctx.clone();
+    ctx.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
+    hand.rest();
+    let mut check = |what: &str, act: &dyn Fn(&mut Hand)| {
+        act(&mut hand);
+        // A sheet is laid out before it is shown, and egui paints twice after every input.
+        hand.steps(4);
+        let first = hand.painted();
+        assert!(hand.pause() >= SOON, "{what} asks for more frames");
+        hand.steps(12);
+        assert!(hand.painted() == first, "{what} moves");
+    };
+    for (.., name) in [PAGES[1], PAGES[4], PAGES[2], PAGES[3], PAGES[0]] {
+        check(name, &|hand| hand.click(name));
+    }
+    check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
+    check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("a dialog", &|hand| hand.click("거래 방식: 모의투자"));
+    check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("a form", &|hand| hand.play("page 매매; enter 규칙 만들기"));
+}
+
+#[test]
+fn the_wish_for_no_animations_is_followed_while_running() {
+    let mut hand = Hand::new(World::Sample);
+    for is_still in [true, false, true] {
+        hand.app().still = Some(is_still);
+        hand.steps(2);
+        let ctx = &hand.harness.ctx;
+        assert_eq!(motion::is_still(ctx), is_still);
+        assert_eq!(ctx.style().animation_time == 0.0, is_still);
+    }
+}
+
+#[test]
+fn a_page_can_be_used_before_it_has_arrived() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; page 홈");
+    hand.click("종목");
+    hand.steps(1);
+    hand.engine.forget();
+    hand.click("관심 종목에서 빼기");
+    let symbol = Symbol::new("NVDA");
+    assert!(hand.sent().contains(&Command::Watch(symbol, false)));
+}
+
+#[test]
+fn what_fades_away_is_in_nobodys_way() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 홈; key ctrl+K; rest");
+    hand.key(Modifiers::NONE, Key::Escape);
+    assert!(hand.app().search.is_none());
+    // It can still be seen, but neither read aloud nor clicked.
+    hand.steps(1);
+    assert!(
+        hand.texts()
+            .iter()
+            .any(|text| text == "최근에 본 종목" || text == "보유 종목")
+    );
+    assert!(!hand.has("애플 AAPL"));
+    hand.click("뉴스");
+    assert_eq!(hand.app().page, Page::News);
+    // The same goes for the page before.
+    hand.steps(1);
+    assert!(!hand.has("달러로 보기"));
+}

@@ -1,16 +1,26 @@
 //! The whole screen with made-up data and without a window.
 
-#![allow(dead_code)]
-
+mod assistant;
+mod contrast;
+mod glass;
+mod orders;
+mod pages;
 mod pictures;
+mod rest;
 mod screen;
+mod script;
+mod tour;
 mod world;
 
+use std::time::Duration;
+
+use eframe::egui::accesskit::{Action, Role};
 use eframe::egui::{
-    Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2, ViewportId,
+    Color32, Event, Key, Modifiers, MouseWheelUnit, OutputCommand, PointerButton, Pos2, Rect,
+    Shape, Vec2, ViewportId,
 };
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::{AccessKitNode, NodeT as _, Queryable as _};
 use vs_core::Command;
 
 use super::*;
@@ -19,6 +29,12 @@ use screen::Screen;
 use world::{Engine, World};
 
 const SECOND: usize = 60;
+
+/// What screen readers say. Plain text has its words as a value.
+fn name_of(node: &AccessKitNode) -> Option<String> {
+    let name = node.label();
+    name.or_else(|| (node.role() == Role::Label).then(|| node.value())?)
+}
 
 /// The app in a window that nobody sees, and who uses it.
 struct Hand {
@@ -88,10 +104,9 @@ impl Hand {
     fn places(&self, label: &str) -> Vec<Rect> {
         let scale = self.harness.ctx.pixels_per_point();
         let of = |is_wanted: &dyn Fn(&str) -> bool| -> Vec<Rect> {
-            let nodes = self.harness.query_all_by(|node| {
-                let label: Option<String> = node.label();
-                label.is_some_and(|label| is_wanted(&label))
-            });
+            let nodes = self
+                .harness
+                .query_all_by(|node| name_of(node).is_some_and(|name| is_wanted(&name)));
             nodes.map(|node| node.rect() / scale).collect()
         };
         let same = of(&|name| name == label);
@@ -100,6 +115,67 @@ impl Hand {
         } else {
             same
         }
+    }
+
+    /// The places of everything that is a button or the like.
+    fn controls(&self) -> Vec<Rect> {
+        let scale = self.harness.ctx.pixels_per_point();
+        let is_control = |role| matches!(role, Role::Button | Role::CheckBox | Role::RadioButton);
+        let nodes = self.harness.query_all_by(|n| is_control(n.role()));
+        nodes.map(|node| node.rect() / scale).collect()
+    }
+
+    /// The names of everything that is clicked or pulled.
+    fn names(&self) -> Vec<String> {
+        let is_control = |role| matches!(role, Role::Button | Role::Slider);
+        let nodes = self.harness.query_all_by(|n| is_control(n.role()));
+        nodes
+            .filter_map(|node| node.accesskit_node().label())
+            .collect()
+    }
+
+    /// Whether there is a control whose name contains that. Plain text doesn't count.
+    fn has_control(&self, name: &str) -> bool {
+        self.names().iter().any(|other| other.contains(name))
+    }
+
+    /// The addresses that the last frame has opened in the browser.
+    fn opened(&self) -> Vec<String> {
+        let commands = self.harness.output().platform_output.commands.iter();
+        commands
+            .filter_map(|command| match command {
+                OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Where the keyboard goes without hearing what is there.
+    fn unnamed(&self) -> Vec<Rect> {
+        let scale = self.harness.ctx.pixels_per_point();
+        let nodes = self.harness.query_all_by(|node| {
+            let is_named = name_of(node).is_some_and(|name| !name.trim().is_empty());
+            node.data().supports_action(Action::Focus) && !is_named
+        });
+        nodes.map(|node| node.rect() / scale).collect()
+    }
+
+    /// Every text that was painted in the last frame.
+    fn texts(&self) -> Vec<String> {
+        fn find(shape: &Shape, clip: Rect, found: &mut Vec<String>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|shape| find(shape, clip, found)),
+                Shape::Text(text) if text.visual_bounding_rect().intersects(clip) => {
+                    found.push(text.galley.text().to_owned());
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &self.harness.output().shapes {
+            find(&clipped.shape, clipped.clip_rect, &mut found);
+        }
+        found
     }
 
     fn has(&self, label: &str) -> bool {

@@ -1,14 +1,15 @@
 //! Menus and explanations of glass that grow out of what they belong to.
 
 use eframe::egui::{
-    Align2, CornerRadius, Frame, Margin, Popup, Rect, RectAlign, Response, ScrollArea, Sense,
-    Tooltip, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, CornerRadius, Frame, Margin, Popup, Rect, RectAlign, Response, Sense, Tooltip, Ui,
+    Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use super::clicks;
 use super::glass::Look;
 use super::icons::{Icon, paint_icon};
 use super::motion;
+use super::scrolling;
 use super::text;
 use super::widgets::{Touch, focus_ring, whole_on_hover};
 use crate::theme;
@@ -29,7 +30,7 @@ pub fn menu(button: &Response, place: RectAlign, add: impl FnOnce(&mut Ui)) {
             Frame::NONE.inner_margin(MARGIN).show(ui, |ui| {
                 ui.set_max_height(room);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ScrollArea::vertical().max_height(room).show(ui, add);
+                scrolling(ui, "choices").max_height(room).show(ui, add);
             });
         });
     });
@@ -62,7 +63,7 @@ pub fn choice(ui: &mut Ui, name: &str, note: &str, is_chosen: bool) -> Response 
     let left = rect.left() + PADDING;
     if is_chosen {
         let at = pos2(left + 5.0, rect.center().y);
-        paint_icon(painter, at, 13.0, Icon::Check, theme::ACCENT);
+        paint_icon(painter, at, 13.0, Icon::Check, theme::TEXT);
     }
     let at = pos2(left + MARK, rect.center().y);
     text::put(painter, at, Align2::LEFT_CENTER, galley, theme::TEXT);

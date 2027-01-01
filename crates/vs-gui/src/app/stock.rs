@@ -1,16 +1,19 @@
 //! Everything about one stock, understandable at a glance: what it costs, how it got there,
 //! what the company earns, what it has announced, and the panel that makes orders.
 
+use std::collections::HashMap;
+
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Ui, UiBuilder, WidgetInfo,
+    Align, Align2, Color32, CornerRadius, Layout, Rangef, Rect, Sense, Ui, UiBuilder, WidgetInfo,
     WidgetType, pos2, vec2,
 };
 use vs_core::chrono::Datelike;
 use vs_core::{
-    Command, Country, Currency, Decimal, Figures, Flow, Interval, MarketHours, News, OrderPrice,
-    Origin, Quote, RuleState, Session, Side, Store, Symbol, TradeMode, Trigger,
+    AiJob, AiTask, Command, Country, Currency, Decimal, Figures, Flow, Interval, MarketHours, News,
+    OrderPrice, Origin, Quote, RuleState, Session, Side, Store, Symbol, TradeMode, Trigger,
 };
 
+use super::ai::{self, Ask, Place};
 use super::order::{self, session_name};
 use super::{Act, Cx, figures, news, timeline};
 use crate::chart::bars::{self, Figure};
@@ -23,8 +26,8 @@ use crate::ui::inside;
 use crate::ui::page::{self, GAP, INSET};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Emphasis, Trend, change_pill, icon_button, paint_change, paint_fitted_change,
-    sample_tag, segmented, tinted_icon_button, toggle, whole_on_hover,
+    Button, Choice, Emphasis, Trend, icon_button, paint_change, paint_fitted_change, sample_tag,
+    segmented, tinted_icon_button, toggle, whole_on_hover,
 };
 
 const HEADER: f32 = 84.0;
@@ -38,6 +41,10 @@ enum By {
 
 #[derive(Default)]
 pub(super) struct State {
+    /// What the user reads about a stock in the place of its filings.
+    reading: HashMap<Symbol, AiTask>,
+    /// Something to read that has just been opened, and may be out of sight.
+    is_opened: bool,
     chart: Chart,
     /// The chart takes the whole page.
     is_large: bool,
@@ -53,15 +60,55 @@ impl State {
         self.timeline = timeline::Shown::default();
         self.asked = None;
     }
+
+    pub fn read(&mut self, symbol: Symbol, task: AiTask) {
+        self.reading.insert(symbol, task);
+        self.is_opened = true;
+    }
+
+    pub fn reads(&self, symbol: &Symbol, task: &AiTask) -> bool {
+        self.reading.get(symbol) == Some(task)
+    }
+
+    /// The answer that is shown. If it was canceled the filings are back.
+    fn answer<'a>(&self, store: &'a Store, symbol: &Symbol) -> Option<&'a AiJob> {
+        let task = self.reading.get(symbol).filter(|_| ai::is_on(store))?;
+        ai::find(store, task)
+    }
 }
 
-/// The place of the order panel, which is the same on every page that has it.
-pub(super) fn order_place(window: Rect) -> Rect {
-    let right = window.right() - chrome::GAP;
-    Rect::from_min_max(
-        pos2(right - order::WIDTH, window.top() + 16.0),
-        pos2(right, window.bottom() - chrome::COVERED),
-    )
+/// Where a page and the order panel next to it are.
+pub(super) struct Places {
+    /// Where the page scrolls.
+    pub area: Rect,
+    /// The left and right edge of its contents.
+    pub column: Rangef,
+    pub panel: Rect,
+}
+
+/// The same for every page with the panel. In very wide windows both stay together in the
+/// middle, so the panel is never far away from what it is about.
+pub(super) fn places(window: Rect) -> Places {
+    const WIDEST: f32 = 1680.0;
+    let room = window.width() - page::EDGE - GAP - order::WIDTH - chrome::GAP;
+    let width = room.min(WIDEST);
+    let left = window.left() + page::EDGE + ((room - width) / 2.0).round();
+    let column = Rangef::new(left, left + width);
+    let panel = Rect::from_min_max(
+        pos2(column.max + GAP, window.top() + 16.0),
+        pos2(
+            column.max + GAP + order::WIDTH,
+            window.bottom() - chrome::COVERED,
+        ),
+    );
+    let area = window
+        .with_min_x(window.left() + page::EDGE)
+        .with_max_x(column.max);
+    Places {
+        area,
+        column,
+        panel,
+    }
 }
 
 pub(super) fn show(
@@ -83,11 +130,12 @@ pub(super) fn show(
         });
         return;
     };
-    let panel = order_place(window);
-    let area = window
-        .with_min_x(window.left() + page::EDGE)
-        .with_max_x(panel.left() - GAP);
-    page::scroll(ui, ("stock", symbol), area, 1680.0, |ui| {
+    let Places {
+        area,
+        column,
+        panel,
+    } = places(window);
+    page::scroll(ui, ("stock", symbol), area, column, |ui| {
         contents(ui, cx, state, symbol, window);
     });
     order::panel(ui, cx, order, Some(symbol), panel, false);
@@ -104,7 +152,7 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, window
     let today = cx.now.date_naive();
     if state.is_large {
         chart(ui, cx, state, symbol, room.max(300.0));
-        figures_tray(ui, cx, symbol);
+        figures_tray(ui, cx, state, symbol);
     } else {
         let height = (room - GAP - figures::HEIGHT).clamp(272.0, 620.0).round();
         if is_wide {
@@ -112,18 +160,18 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, window
             page::columns(ui, &[width - side - GAP, side], |columns| {
                 let [main, side] = columns else { return };
                 chart(main, cx, state, symbol, height);
-                figures_tray(main, cx, symbol);
+                figures_tray(main, cx, state, symbol);
                 let whole = height + GAP + figures::HEIGHT;
-                timeline::show(side, cx, symbol, &mut state.timeline, whole);
+                filings(side, cx, state, symbol, whole);
             });
         } else {
             timeline::alert(ui, cx.store, symbol, today);
             chart(ui, cx, state, symbol, height);
-            figures_tray(ui, cx, symbol);
+            figures_tray(ui, cx, state, symbol);
         }
     }
     if !is_wide {
-        timeline::show(ui, cx, symbol, &mut state.timeline, 420.0);
+        filings(ui, cx, state, symbol, 420.0);
     }
     results(ui, cx, state, symbol);
     // Only Korea tells who buys. The news take the room otherwise.
@@ -145,24 +193,90 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, window
     }
 }
 
-fn figures_tray(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol) {
-    figures::show(ui, symbol, cx.store.fundamentals.get(symbol), |_| {});
+fn figures_tray(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
+    let store = cx.store;
+    figures::show(ui, symbol, store.fundamentals.get(symbol), |ui| {
+        if !ai::is_on(store) {
+            return;
+        }
+        let task = AiTask::Company(symbol.clone());
+        let is_open = state.reads(symbol, &task) && state.answer(store, symbol).is_some();
+        let ask = Ask {
+            text: "AI 정리",
+            name: "AI로 이 회사 정리",
+            task: task.clone(),
+            is_open,
+            is_plain: false,
+        };
+        if !ask.show(ui, cx) {
+            return;
+        }
+        if is_open {
+            state.reading.remove(symbol);
+        } else {
+            state.read(symbol.clone(), task);
+        }
+    });
+}
+
+/// The filings, or what the assistant has written about one of them or about the company.
+fn filings(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, height: f32) {
+    let Some(job) = state.answer(cx.store, symbol) else {
+        if let Some(task) = timeline::show(ui, cx, symbol, &mut state.timeline, height) {
+            state.read(symbol.clone(), task);
+        }
+        return;
+    };
+    let top = ui.cursor().min;
+    if std::mem::take(&mut state.is_opened) {
+        // All of it, above the bar at the bottom of the window.
+        let size = vec2(ui.available_width(), height + chrome::COVERED);
+        ui.scroll_to_rect(Rect::from_min_size(top, size), None);
+    }
+    let is_left = match &job.task {
+        AiTask::Filing(_, id) => timeline::summary(ui, cx, symbol, id, job, height),
+        _ => {
+            let figures = cx.store.fundamentals.get(symbol);
+            let is_sample =
+                figures.is_some_and(|f| matches!(f, Ok(f) if f.origin == Origin::Sample));
+            let place = Place {
+                title: "AI 정리",
+                leave: "정리 닫고 공시 보기",
+                is_sample,
+                height: Some(height),
+                ..Place::default()
+            };
+            ai::tray(ui, cx, job, &place)
+        }
+    };
+    if is_left {
+        state.reading.remove(symbol);
+    }
 }
 
 // --- What it costs ------------------------------------------------------------
 
+/// One tray, with the price on the left and what else matters about it on the right.
 fn header(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol) {
     let store = cx.store;
     let size = vec2(ui.available_width(), HEADER);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().add(page::tray_shape(rect));
     let facts = (rect.width() * 0.52).clamp(304.0, 560.0);
-    let left = rect.with_max_x(rect.right() - facts - GAP);
-    name(ui, cx, symbol, left.with_max_y(left.top() + 36.0));
+    let left = rect.with_max_x(rect.right() - facts - INSET);
+    // The star itself stands in line with the price, not the surface around it.
+    let first = left
+        .with_min_x(left.left() + INSET - 8.0)
+        .with_max_y(left.top() + 46.0);
+    name(ui, cx, symbol, first);
+    let second = left
+        .with_min_x(left.left() + INSET)
+        .with_min_y(left.top() + 38.0);
     price(
         ui,
         store,
         symbol,
-        left.with_min_y(left.top() + 40.0),
+        second.with_max_y(second.top() + 42.0),
         cx.now,
     );
     self::facts(ui, store, symbol, rect.with_min_x(rect.right() - facts));
@@ -175,7 +289,7 @@ fn name(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, rect: Rect) {
         ui.spacing_mut().item_spacing.x = 8.0;
         let is_watched = store.is_watched(symbol);
         let (icon, label, color) = if is_watched {
-            (Icon::StarFilled, "관심 종목에서 빼기", theme::ACCENT)
+            (Icon::StarFilled, "관심 종목에서 빼기", theme::TEXT)
         } else {
             (Icon::Star, "관심 종목에 넣기", theme::MUTED)
         };
@@ -210,37 +324,43 @@ fn name(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, rect: Rect) {
 
 fn price(ui: &mut Ui, store: &Store, symbol: &Symbol, rect: Rect, now: vs_core::Time) {
     let currency = symbol.country().currency();
-    let left = rect.left() + 4.0;
-    let middle = rect.top() + 20.0;
+    let left = Align2::LEFT_CENTER;
+    let middle = rect.center().y;
     let Some(quote) = store.quotes.get(symbol) else {
         let text = "시세를 기다리고 있습니다.";
         let font = theme::regular(14.0);
-        let at = pos2(left, middle);
-        text::paint(ui, at, Align2::LEFT_CENTER, text, font, theme::MUTED);
+        text::paint(ui, rect.left_center(), left, text, font, theme::MUTED);
         return;
     };
     let text = format::money(currency, quote.price);
     let room = rect.width() * 0.5;
     let number = text::fitted_number(ui, &text, theme::semibold, 31.0, 17.0, room);
-    let at = pos2(left, middle);
-    let end = text::put(ui.painter(), at, Align2::LEFT_CENTER, number, theme::TEXT);
-    let place = Rect::from_min_max(pos2(end.right() + 12.0, rect.top()), rect.max);
-    inside(ui, "change", place, Layout::default(), |ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-        ui.add_space(-2.0);
-        if let Some((change, rate)) = quote.change().zip(quote.change_rate()) {
-            let text = format!(
-                "{} ({})",
-                format::signed_money(currency, change),
-                format::signed_percent(rate)
-            );
-            change_pill(ui, "", &text, Trend::of(rate.round_dp(4)));
+    let end = text::put(ui.painter(), rect.left_center(), left, number, theme::TEXT);
+    let x = end.right() + 14.0;
+    let room = rect.right() - x;
+    let change = quote.change().zip(quote.change_rate());
+    let change = change.map(|(change, rate)| {
+        let change = format::change(currency, change, quote.price);
+        let text = format!("{change} ({})", format::signed_percent(rate));
+        (text, Trend::of(rate.round_dp(4)))
+    });
+    // Alone the time stands in the middle next to the price.
+    let second = match &change {
+        Some((text, trend)) => {
+            let at = pos2(x, middle - 9.0);
+            paint_fitted_change(ui, at, left, text, *trend, [14.5, 10.0], room);
+            middle + 10.5
         }
-        let text = when(store, symbol, quote, now);
-        let galley = text::elided(ui, &text, theme::regular(12.5), ui.available_width());
-        let (place, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-        let at = place.min + vec2(3.0, 0.0);
-        ui.painter().galley(at, galley, theme::MUTED);
+        None => middle,
+    };
+    let when = when(store, symbol, quote, now);
+    let font = theme::regular(12.5);
+    text::paint_elided(ui, pos2(x, second), room, &when, font, theme::MUTED);
+    let response = ui.interact(rect, ui.id().with("price"), Sense::hover());
+    response.widget_info(|| {
+        let change = change.as_ref();
+        let change = change.map_or(String::new(), |(text, _)| format!(", {text}"));
+        WidgetInfo::labeled(WidgetType::Label, true, format!("현재가 {text}{change}"))
     });
 }
 
@@ -285,7 +405,6 @@ pub(super) fn session_text(hours: &MarketHours, now: vs_core::Time) -> String {
 
 /// What the user owns of it, where the price is in its range, and how much is traded.
 fn facts(ui: &mut Ui, store: &Store, symbol: &Symbol, rect: Rect) {
-    ui.painter().add(page::tray_shape(rect));
     let currency = symbol.country().currency();
     let inner = rect.shrink2(vec2(INSET, 0.0));
     let held = store
@@ -300,7 +419,7 @@ fn facts(ui: &mut Ui, store: &Store, symbol: &Symbol, rect: Rect) {
         let left = inner.left() + i as f32 * (width + 26.0);
         Rect::from_x_y_ranges(left..=left + width, inner.y_range())
     };
-    for i in 1..count {
+    for i in 0..count {
         let x = cell(i).left() - 13.0;
         let line = Rect::from_x_y_ranges(x..=x + 1.0, inner.top() + 16.0..=inner.bottom() - 16.0);
         ui.painter().rect_filled(line, 0.0, theme::LINE);
@@ -407,10 +526,10 @@ fn range(ui: &Ui, store: &Store, symbol: &Symbol, rect: Rect) {
     if let Some(share) = share {
         let x = line.left() + 4.0 + (line.width() - 8.0) * share;
         let filled = line.with_max_x(x);
-        let color = theme::ACCENT.gamma_multiply(0.45);
+        let color = theme::DATA.gamma_multiply(0.45);
         painter.rect_filled(filled, CornerRadius::from(2.0), color);
         painter.circle_filled(pos2(x, line.center().y), 6.0, theme::TRAY);
-        painter.circle_filled(pos2(x, line.center().y), 4.5, theme::ACCENT);
+        painter.circle_filled(pos2(x, line.center().y), 4.5, theme::KNOB);
     }
     let small = |value| {
         let text = format::money(currency, value);
@@ -465,7 +584,7 @@ fn chart(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, height: f
             for (i, length) in candles::AVERAGES.into_iter().enumerate() {
                 let is_on = state.chart.averages[i];
                 let name = format!("{length}{unit} 이동평균선");
-                let mark = Some(theme::AVERAGES[i]);
+                let mark = Some(theme::AVERAGES[i].0);
                 if toggle(ui, &length.to_string(), &name, is_on, mark).clicked() {
                     state.chart.averages[i] = !is_on;
                 }
@@ -544,7 +663,7 @@ fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
         .portfolio()
         .and_then(|p| p.holdings.iter().find(|h| h.symbol == *symbol));
     if let Some(held) = held {
-        add(held.average_price, "내 평균", theme::ACCENT);
+        add(held.average_price, "내 평균", theme::TEXT);
     }
     let is_ours = |mode: TradeMode, other: &Symbol| mode == store.mode && other == symbol;
     for order in &store.orders {

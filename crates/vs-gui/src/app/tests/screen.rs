@@ -7,6 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use eframe::egui::epaint::ClippedShape;
 use eframe::egui::{Context, FullOutput, TexturesDelta};
 use eframe::egui_glow::Painter;
 use eframe::glow::{self, HasContext, PixelPackData};
@@ -134,13 +135,17 @@ impl Screen {
 
     /// Draws a frame, returns rows of RGBA from top to bottom.
     pub fn draw(&self, ctx: &Context, output: &FullOutput) -> Vec<u8> {
+        self.draw_shapes(ctx, output.shapes.clone(), output.pixels_per_point)
+    }
+
+    /// Draws a part of a frame, or something that was changed in it.
+    pub fn draw_shapes(&self, ctx: &Context, shapes: Vec<ClippedShape>, scale: f32) -> Vec<u8> {
         let State {
             painter,
             size,
             textures,
         } = &mut *self.0.borrow_mut();
-        let scale = output.pixels_per_point;
-        let shapes = ctx.tessellate(output.shapes.clone(), scale);
+        let shapes = ctx.tessellate(shapes, scale);
         painter.clear(*size, [0.0, 0.0, 0.0, 1.0]);
         let mut delta = TexturesDelta::default();
         for next in textures.drain(..) {
@@ -163,6 +168,13 @@ impl Screen {
             );
         }
         pixels.chunks_exact(row).rev().flatten().copied().collect()
+    }
+
+    /// What happens in a window without a size.
+    pub fn draw_minimized(&self, ctx: &Context, output: &FullOutput) {
+        let shapes = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        let painter = &mut self.0.borrow_mut().painter;
+        painter.paint_primitives([0, 0], output.pixels_per_point, &shapes);
     }
 
     pub fn save(&self, ctx: &Context, output: &FullOutput, path: &Path) {

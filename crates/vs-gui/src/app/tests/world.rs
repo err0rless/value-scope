@@ -1,7 +1,7 @@
 //! Engines for the tests: with samples, with nothing at all, with the strangest data, and
 //! with a real account that isn't one.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use vs_core::chrono::Duration;
@@ -32,6 +32,9 @@ struct State {
     pushed: RefCell<Vec<Event>>,
     sent: RefCell<Vec<Command>>,
     tickets: RefCell<u64>,
+    change: Cell<Option<fn(&mut Ticket)>>,
+    /// Those of [`World::Live`].
+    rules: RefCell<Vec<Rule>>,
 }
 
 impl Engine {
@@ -42,6 +45,8 @@ impl Engine {
             pushed: RefCell::default(),
             sent: RefCell::default(),
             tickets: RefCell::new(1000),
+            change: Cell::default(),
+            rules: RefCell::new(rules()),
         }));
         match world {
             World::Empty => drop(engine.0.sample.poll()),
@@ -68,8 +73,19 @@ impl Engine {
         self.0.sent.borrow_mut().clear();
     }
 
+    /// From now on tickets come like that, for example with a block.
+    pub fn change_tickets(&self, change: fn(&mut Ticket)) {
+        self.0.change.set(Some(change));
+    }
+
+    fn change_rules(&self, change: impl FnOnce(&mut Vec<Rule>)) {
+        let mut rules = self.0.rules.borrow_mut();
+        change(&mut rules);
+        self.push(Event::Rules(rules.clone()));
+    }
+
     /// A ticket for real money. Nothing here can spend any.
-    fn live_ticket(&self, draft: &OrderDraft) -> Ticket {
+    pub fn live_ticket(&self, draft: &OrderDraft) -> Ticket {
         let mut id = self.0.tickets.borrow_mut();
         *id += 1;
         let stock = sample::stock(&draft.symbol).unwrap();
@@ -101,8 +117,36 @@ impl Service for Engine {
     fn send(&self, command: Command) {
         self.0.sent.borrow_mut().push(command.clone());
         match (self.0.world, &command) {
+            (World::Broken, Command::SetAi(settings)) => self.push(Event::AiSettings(*settings)),
             (World::Empty | World::Broken, _) => {}
+            (World::Extreme, Command::Open(_)) => {
+                // What is strange comes after what the sample says.
+                self.0.sample.send(command);
+                extreme().into_iter().for_each(|event| self.push(event));
+            }
             (World::Live, Command::SetMode(mode)) => self.push(Event::Mode(*mode)),
+            (World::Live, Command::CreateRule(draft)) => self.change_rules(|rules| {
+                let rule = Rule {
+                    id: format!("l-{}", rules.len()),
+                    mode: TradeMode::Live,
+                    draft: draft.clone(),
+                    state: RuleState::Watching,
+                    created: sample::now(),
+                    history: Vec::new(),
+                };
+                rules.push(rule);
+            }),
+            (World::Live, Command::SetRuleActive(id, is_active)) => self.change_rules(|rules| {
+                if let Some(rule) = rules.iter_mut().find(|r| r.id == *id) {
+                    rule.state = match is_active {
+                        true => RuleState::Watching,
+                        false => RuleState::Paused,
+                    };
+                }
+            }),
+            (World::Live, Command::DeleteRule(id)) => {
+                self.change_rules(|rules| rules.retain(|r| r.id != *id));
+            }
             (World::Live, Command::CheckOrder(draft)) => {
                 let is_live = !self.0.sent.borrow().contains(&Command::StopAll);
                 if is_live {
@@ -118,6 +162,13 @@ impl Service for Engine {
     fn poll(&self) -> Vec<Event> {
         let mut events = self.0.sample.poll();
         events.append(&mut self.0.pushed.borrow_mut());
+        if let Some(change) = self.0.change.get() {
+            for event in &mut events {
+                if let Event::Ticket(ticket) = event {
+                    change(ticket);
+                }
+            }
+        }
         events
     }
 }
@@ -136,6 +187,31 @@ fn hours() -> Vec<MarketHours> {
             until: Some(now + Duration::hours(14)),
         },
     ]
+}
+
+/// One of them trades with real money.
+fn rules() -> Vec<Rule> {
+    let mut rules = sample::rules();
+    rules.push(Rule {
+        id: "l-r".into(),
+        mode: TradeMode::Live,
+        draft: RuleDraft {
+            name: "애플 손절·익절".into(),
+            symbol: Symbol::new("AAPL"),
+            trigger: Trigger::Bracket {
+                stop_loss: dec!(210),
+                take_profit: dec!(260),
+            },
+            side: Side::Sell,
+            quantity: dec!(12),
+            price: OrderPrice::Market,
+            until: sample::now().date_naive() + Duration::days(80),
+        },
+        state: RuleState::Watching,
+        created: sample::now() - Duration::days(2),
+        history: Vec::new(),
+    });
+    rules
 }
 
 /// What the app gets with keys. The numbers are samples with another origin.
@@ -198,26 +274,6 @@ fn live() -> Vec<Event> {
             note: None,
         },
     );
-    let mut rules = sample::rules();
-    rules.push(Rule {
-        id: "l-r".into(),
-        mode: TradeMode::Live,
-        draft: RuleDraft {
-            name: "애플 손절·익절".into(),
-            symbol: Symbol::new("AAPL"),
-            trigger: Trigger::Bracket {
-                stop_loss: dec!(210),
-                take_profit: dec!(260),
-            },
-            side: Side::Sell,
-            quantity: dec!(12),
-            price: OrderPrice::Market,
-            until: sample::now().date_naive() + Duration::days(80),
-        },
-        state: RuleState::Watching,
-        created: sample::now() - Duration::days(2),
-        history: Vec::new(),
-    });
     let mut events = vec![
         Event::Link(Source::Toss, Link::Connected),
         Event::Link(Source::Dart, Link::Connected),
@@ -233,7 +289,7 @@ fn live() -> Vec<Event> {
         Event::Portfolio(paper),
         Event::Portfolio(real),
         Event::Orders(orders),
-        Event::Rules(rules),
+        Event::Rules(rules()),
         Event::Hours(hours()),
         Event::Mode(TradeMode::Live),
     ];
@@ -259,6 +315,137 @@ fn broken() -> Vec<Event> {
         Link::Failed("로그인이 필요합니다. 터미널에서 codex login을 실행해 주세요.".into()),
     ));
     events
+}
+
+pub const REFUSED: &str = "Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요.";
+
+/// Limits and money that don't suffice.
+pub fn block(ticket: &mut Ticket) {
+    ticket.blocks = vec![
+        "주문 한 건의 한도 100,000원을 넘습니다. 한도는 설정에서 바꿀 수 있습니다.".into(),
+        "주문 가능 금액이 부족합니다.".into(),
+    ];
+}
+
+/// As if the user had waited for too long.
+pub fn expire(ticket: &mut Ticket) {
+    ticket.expires = sample::now() - Duration::seconds(1);
+}
+
+/// As long as one about a company usually is, with a point that nothing backs.
+pub fn long_answer() -> AiAnswer {
+    let point = |text: &str, sources: &[usize]| AiPoint {
+        text: text.into(),
+        sources: sources.into(),
+    };
+    let section = |title: &str, points: Vec<AiPoint>| AiSection {
+        title: title.into(),
+        points,
+    };
+    let source = |title: &str, url: Option<&str>| AiSource {
+        title: title.into(),
+        url: url.map(Into::into),
+    };
+    AiAnswer {
+        tool: AiTool::Claude,
+        summary: "데이터센터용 GPU가 매출의 대부분을 만들고 있으며, 최근 4분기 매출과 이익이 모두 크게 늘었습니다. 고객이 몇 곳에 몰려 있는 점은 확인이 필요합니다.".into(),
+        sections: vec![
+            section(
+                "무엇으로 돈을 버는 회사인가",
+                vec![
+                    point("AI 학습과 추론에 쓰는 데이터센터용 GPU와 네트워크 장비를 팝니다.", &[0, 3]),
+                    point("게임용 그래픽카드, 전문가용 시각화, 자동차용 칩도 있지만 비중은 작습니다.", &[3]),
+                ],
+            ),
+            section(
+                "최근 실적의 변화와 원인",
+                vec![
+                    point("최근 4분기 매출이 직전 사업연도보다 57% 늘었고, 회사는 데이터센터 수요를 주된 이유로 들었습니다.", &[0, 1, 2]),
+                    point("영업이익률은 60%를 넘습니다. 매출이 비용보다 빠르게 늘었기 때문입니다.", &[0]),
+                    point("잉여현금흐름도 함께 늘어 이익이 실제 현금으로 이어지고 있습니다.", &[0]),
+                ],
+            ),
+            section(
+                "좋게 볼 점",
+                vec![
+                    point("현금이 차입금보다 많아 금리 변화에 덜 민감합니다.", &[0]),
+                    point("소프트웨어 생태계 때문에 고객이 다른 칩으로 옮기기 어렵다는 평가가 많습니다.", &[]),
+                ],
+            ),
+            section(
+                "조심할 점",
+                vec![
+                    point("매출의 상당 부분이 소수의 대형 클라우드 회사에서 나옵니다. 이들이 투자를 줄이면 실적이 크게 흔들릴 수 있습니다.", &[1]),
+                    point("중국 수출 규제가 강해지면 일부 제품을 팔지 못할 수 있습니다.", &[2, 4]),
+                ],
+            ),
+            section(
+                "다음에 확인할 것",
+                vec![
+                    point("다음 분기 데이터센터 매출과 회사의 매출 전망", &[1]),
+                    point("대형 클라우드 회사의 설비투자 계획", &[4, 5, 6]),
+                ],
+            ),
+        ],
+        sources: vec![
+            source("재무제표 (SEC 10-Q, 2026-10-26 기준)", None),
+            source("Quarterly report 10-Q (2026-11-19)", Some("https://www.sec.gov/a")),
+            source("Current report: results of operations 8-K (2026-11-19)", Some("https://www.sec.gov/b")),
+            source("Annual report 10-K (2026-02-25)", Some("https://www.sec.gov/c")),
+            source("엔비디아, 중국 수출 규제 완화 기대에도 주문은 신중 (로이터)", Some("https://example.com/d")),
+            source("빅테크 4사, 내년 설비투자 계획 발표 (블룸버그)", Some("https://example.com/e")),
+            source("AI 데이터센터 전력 수요 전망 (월스트리트저널)", Some("https://example.com/f")),
+            source("쓰이지 않은 자료", None),
+        ],
+        rule: None,
+        at: sample::now() - Duration::minutes(3),
+    }
+}
+
+/// The most that the engine lets through.
+pub fn endless_answer() -> AiAnswer {
+    let text = |length: usize| LONG.chars().cycle().take(length).collect::<String>();
+    let point = |i: usize| AiPoint {
+        text: text(if i.is_multiple_of(5) { 800 } else { 40 + i * 9 }),
+        sources: (0..i % 9).map(|n| n * 5).collect(),
+    };
+    AiAnswer {
+        tool: AiTool::Codex,
+        summary: text(800),
+        sections: (0..10)
+            .map(|i| AiSection {
+                title: text(if i == 3 { 0 } else { 60 }),
+                points: (0..15).map(point).collect(),
+            })
+            .collect(),
+        sources: (0..51)
+            .map(|i| AiSource {
+                title: format!("{LONG} {i}"),
+                url: (i % 2 == 0).then(|| "https://example.com".into()),
+            })
+            .collect(),
+        rule: None,
+        at: sample::now() - Duration::days(3),
+    }
+}
+
+/// One without any source, as for a question that the figures don't cover.
+pub fn bare_answer() -> AiAnswer {
+    let point = AiPoint {
+        text: "전달된 자료에서는 이 내용을 확인할 수 없습니다.".into(),
+        sources: Vec::new(),
+    };
+    AiAnswer {
+        tool: AiTool::Codex,
+        summary: "자료에 답이 없습니다.".into(),
+        sections: vec![AiSection {
+            title: "확인한 것".into(),
+            points: vec![point],
+        }],
+        sources: Vec::new(),
+        rule: None,
+        at: sample::now(),
+    }
 }
 
 const LONG: &str = "아주 긴 이름을 가진 글로벌 인프라스트럭처 반도체 소재 부품 장비 액티브 상장지수펀드 (합성 H) 제2호 우선주";

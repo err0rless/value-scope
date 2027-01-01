@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eframe::egui::{epaint::Primitive, pos2};
+use eframe::egui::epaint::Primitive;
 
 use super::*;
 
@@ -23,92 +23,29 @@ fn world(name: &str) -> World {
     }
 }
 
-impl Hand {
-    /// Runs commands that are separated by `;`.
-    fn play(&mut self, script: &str, screen: &Screen, folder: &Path) {
-        for command in script.split(';').map(str::trim).filter(|c| !c.is_empty()) {
-            let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
-            let rest = rest.trim();
-            let numbers: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
-            let at = |i: usize| pos2(numbers[i], numbers[i + 1]);
-            match name {
-                "page" => {
-                    let page = PAGES.iter().find(|(.., name)| *name == rest);
-                    let page = page.expect("a page").0;
-                    self.app().go(page);
-                    self.rest();
-                }
-                "open" => {
-                    self.app().choose(Symbol::new(rest));
-                    self.app().page = Page::Stock;
-                    self.rest();
-                }
-                "choose" => {
-                    self.app().choose(Symbol::new(rest));
-                    self.rest();
-                }
-                "click" => self.click(rest),
-                "hover" => {
-                    let at = self.place(rest).center();
-                    self.point(at);
-                }
-                "focus" => {
-                    self.harness.get_by_label(rest).focus();
-                    self.steps(2);
-                }
-                "move" => self.point(at(0)),
-                "press" => {
-                    self.point(at(0));
-                    self.button(at(0), true);
-                }
-                "release" => self.button(at(0), false),
-                "drag" => self.drag(at(0), at(2) - at(0)),
-                "wheel" => self.wheel(numbers[0]),
-                "text" => self.write(rest),
-                "key" => {
-                    let (modifiers, key) = match rest.strip_prefix("ctrl+") {
-                        Some(key) => (Modifiers::COMMAND | Modifiers::CTRL, key),
-                        None => (Modifiers::NONE, rest),
-                    };
-                    self.key(modifiers, Key::from_name(key).expect("a key"));
-                }
-                "gone" => self.event(Event::PointerGone),
-                "say" => {
-                    let ctx = self.harness.ctx.clone();
-                    let (title, detail) = rest.split_once('/').unwrap_or((rest, ""));
-                    let (tone, title) = match title.strip_prefix('!') {
-                        Some(title) => (Tone::Problem, title),
-                        None => (Tone::Done, title),
-                    };
-                    let notices = &mut self.app().notices;
-                    notices.add(&ctx, tone, title.into(), detail.into());
-                }
-                "run" => self.steps(numbers[0] as usize),
-                "rest" => self.rest(),
-                "labels" => {
-                    for node in self.harness.query_all_by(|n| n.label().is_some()) {
-                        let scale = self.harness.ctx.pixels_per_point();
-                        let label = node.accesskit_node().label();
-                        println!("{:?} {}", node.rect() / scale, label.unwrap_or_default());
-                    }
-                }
-                "shot" => {
-                    let path = folder.join(format!("{rest}.png"));
-                    screen.save(&self.harness.ctx, self.harness.output(), &path);
-                }
-                // Name, left, top, width, height in points, and how much larger.
-                "part" => {
-                    let (name, _) = rest.split_once(' ').expect("a name and its place");
-                    let path = folder.join(format!("{name}.png"));
-                    let scale = self.harness.ctx.pixels_per_point();
-                    let zoom = numbers.get(4).copied().unwrap_or(1.0) as u32;
-                    let [x, y, w, h] = [0, 1, 2, 3].map(|i| (numbers[i] * scale) as u32);
-                    let place = [x, y, w, h, zoom];
-                    screen.save_part(&self.harness.ctx, self.harness.output(), &path, place);
-                }
-                other => panic!("unknown command: {other}"),
+/// The commands that draw, for [`Hand::play_with`].
+fn draw(hand: &mut Hand, screen: &Screen, folder: &Path, name: &str, rest: &str) {
+    let numbers: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
+    let (ctx, output) = (&hand.harness.ctx, hand.harness.output());
+    let scale = ctx.pixels_per_point();
+    match name {
+        "labels" => {
+            for node in hand.harness.query_all_by(|n| name_of(n).is_some()) {
+                let (place, node) = (node.rect() / scale, node.accesskit_node());
+                let name = name_of(&node).unwrap_or_default();
+                println!("{place:?} {:?}: {name}", node.role());
             }
         }
+        "shot" => screen.save(ctx, output, &folder.join(format!("{rest}.png"))),
+        // Name, left, top, width, height in points, and how much larger.
+        "part" => {
+            let (name, _) = rest.split_once(' ').expect("a name and its place");
+            let path = folder.join(format!("{name}.png"));
+            let zoom = numbers.get(4).copied().unwrap_or(1.0) as u32;
+            let [x, y, w, h] = [0, 1, 2, 3].map(|i| (numbers[i] * scale) as u32);
+            screen.save_part(ctx, output, &path, [x, y, w, h, zoom]);
+        }
+        other => panic!("unknown command: {other}"),
     }
 }
 
@@ -128,7 +65,9 @@ fn pictures() {
     let screen = Screen::new(pixels).expect("no EGL");
     let mut hand = Hand::with(world, size, scale, Some(&screen));
     hand.rest();
-    hand.play(&script, &screen, &folder);
+    hand.play_with(&script, |hand, name, rest| {
+        draw(hand, &screen, &folder, name, rest)
+    });
     assert!(hand.glass.unwrap().works());
 }
 

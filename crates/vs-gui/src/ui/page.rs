@@ -4,16 +4,16 @@ use std::hash::Hash;
 use std::ops::Range;
 
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Id, Layout, Mesh, Painter, Pos2, Rect,
-    Response, ScrollArea, Sense, Shape, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Id, Layout, Mesh, Painter, Pos2, Rangef,
+    Rect, Response, Sense, Shape, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use super::chrome;
 use super::clicks;
 use super::icons::{Icon, paint_icon};
-use super::inside;
 use super::text;
 use super::widgets::{Button, Touch, focus_ring, sample_tag};
+use super::{inside, scrolling};
 use crate::theme;
 
 /// Between the page and the edges of the window.
@@ -57,13 +57,20 @@ fn canvas_at(window: Rect, y: f32) -> Color32 {
     }
 }
 
-/// Something that scrolls below the bar at the bottom. It gets the room for its contents
-/// and has its own position for each `salt`.
+/// The left and right edge of a page that doesn't get wider than that.
+pub fn centered(area: Rect, widest: f32) -> Rangef {
+    let width = area.width().min(widest);
+    let left = (area.center().x - width / 2.0).round();
+    Rangef::new(left, left + width)
+}
+
+/// Something that scrolls below the bar at the bottom, with its contents in the column. It
+/// has its own position for each `salt`.
 pub fn scroll<R>(
     ui: &mut Ui,
     salt: impl Hash,
     area: Rect,
-    widest: f32,
+    column: Rangef,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     const FADE: f32 = 26.0;
@@ -73,15 +80,11 @@ pub fn scroll<R>(
     let whole = area.with_max_x(area.right() + BAR);
     let builder = UiBuilder::new().id_salt("scrolling").max_rect(whole);
     ui.scope_builder(builder, |ui| {
-        let scrolled = ScrollArea::vertical()
-            .id_salt(salt)
+        let scrolled = scrolling(ui, salt)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let room = ui.available_rect_before_wrap();
-                let room = room.with_max_x(room.right() - BAR);
-                let width = room.width().min(widest);
-                let left = (room.center().x - width / 2.0).round();
-                let column = Rect::from_min_size(pos2(left, room.top()), vec2(width, 0.0));
+                let top = ui.available_rect_before_wrap().top();
+                let column = Rect::from_x_y_ranges(column, top..=top);
                 let builder = UiBuilder::new().max_rect(column);
                 ui.scope_builder(builder, |ui| {
                     ui.spacing_mut().item_spacing = vec2(GAP, GAP);
@@ -109,19 +112,50 @@ fn fade_out(painter: &Painter, window: Rect, rect: Rect, cover: [f32; 2]) {
     if cover[0].max(cover[1]) <= 0.0 {
         return;
     }
-    let mut mesh = Mesh::default();
     let color = |y: f32, share: f32| canvas_at(window, y).gamma_multiply(share);
+    let ends = [color(rect.top(), cover[0]), color(rect.bottom(), cover[1])];
+    veil(painter, rect, ends);
+}
+
+/// Goes from the color at the upper edge to the one at the lower edge.
+fn veil(painter: &Painter, rect: Rect, [above, below]: [Color32; 2]) {
+    let mut mesh = Mesh::default();
     for (at, color) in [
-        (rect.left_top(), color(rect.top(), cover[0])),
-        (rect.right_top(), color(rect.top(), cover[0])),
-        (rect.left_bottom(), color(rect.bottom(), cover[1])),
-        (rect.right_bottom(), color(rect.bottom(), cover[1])),
+        (rect.left_top(), above),
+        (rect.right_top(), above),
+        (rect.left_bottom(), below),
+        (rect.right_bottom(), below),
     ] {
         mesh.colored_vertex(at, color);
     }
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 2, 3);
     painter.add(Shape::mesh(mesh));
+}
+
+/// The lower part of a tray, which scrolls by itself. The last line that can be seen fades
+/// out as long as there is more below it.
+pub fn list<R>(ui: &mut Ui, salt: impl Hash, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    const FADE: f32 = 30.0;
+    let size = vec2(ui.available_width(), height);
+    let area = Rect::from_min_size(ui.cursor().min, size);
+    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+        let scrolled = scrolling(ui, salt)
+            .auto_shrink([false, false])
+            .show(ui, add);
+        let rest = scrolled.content_size.y - scrolled.state.offset.y - area.height();
+        let strength = (rest / FADE).clamp(0.0, 1.0);
+        if strength > 0.0 {
+            // Not over the round corners of the tray.
+            let place = area
+                .with_min_y(area.bottom() - FADE)
+                .shrink2(vec2(6.0, 0.0));
+            let solid = theme::TRAY.gamma_multiply(0.96 * strength);
+            veil(ui.painter(), place, [Color32::TRANSPARENT, solid]);
+        }
+        scrolled.inner
+    })
+    .inner
 }
 
 /// Pressed into the canvas: shade at the upper edge, light on the lower one.
@@ -176,8 +210,17 @@ pub fn heading(ui: &mut Ui, title: &str, is_sample: bool, controls: impl FnOnce(
     });
 }
 
+/// Words that end a heading stand in line with what is below it. Only buttons reach a
+/// little farther.
+pub fn end_with_words(ui: &mut Ui) {
+    if ui.min_rect().width() < 1.0 {
+        ui.add_space(6.0);
+    }
+}
+
 /// A quiet line at the end of a heading.
 pub fn aside(ui: &mut Ui, text: &str) -> Response {
+    end_with_words(ui);
     let galley = text::line(ui, text, theme::regular(12.5));
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));

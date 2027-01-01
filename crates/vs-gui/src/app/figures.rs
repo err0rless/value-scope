@@ -368,10 +368,10 @@ pub(super) fn show(
         let figures = known.and_then(|known| known.as_ref().ok());
         let is_sample = figures.is_some_and(|f| f.origin == Origin::Sample);
         page::heading(ui, "주요 지표", is_sample, |ui| {
+            controls(ui);
             if let Some(f) = figures {
                 source(ui, f);
             }
-            controls(ui);
         });
         let room = HEIGHT - page::HEADING;
         match known {
@@ -418,7 +418,7 @@ fn table(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) {
     for ((title, kinds), place) in GROUPS.iter().zip(places) {
         let at = pos2(place.left(), place.top() + 9.0);
         let font = theme::semibold(12.5);
-        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::ACCENT);
+        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::QUIET);
         for (i, kind) in kinds.iter().enumerate() {
             let top = place.top() + GROUP + i as f32 * ROW;
             let cell = Rect::from_min_size(pos2(place.left(), top), vec2(place.width(), ROW));
@@ -431,11 +431,10 @@ fn cell(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals, kind: Kind, rect: Rect) 
     let id = ui.id().with(("figure", symbol, kind));
     let response = ui.interact(rect, id, Sense::focusable_noninteractive() | Sense::hover());
     let value = kind.value(f);
-    let is_bad = |v: &Decimal| *v < Decimal::ZERO && kind != Growth;
+    // A loss is a word, or a number with a sign.
     let (text, color) = match &value {
-        Value::Known(value) if is_bad(value) => (kind.text(f.currency, *value), theme::CAUTION),
         Value::Known(value) => (kind.text(f.currency, *value), theme::TEXT),
-        Value::Loss(word) => ((*word).into(), theme::CAUTION),
+        Value::Loss(word) => ((*word).into(), theme::TEXT),
         Value::Unknown => (format::UNKNOWN.into(), theme::QUIET),
     };
     response.widget_info(|| {
@@ -487,12 +486,12 @@ fn scale(ui: &Ui, line: Rect, kind: Kind, [low, high]: [i64; 2], value: Option<D
         let x = line.left() + line.width() * share.clamp(0.0, 1.0);
         let bar = Rect::from_x_y_ranges(middle.min(x)..=middle.max(x), line.y_range());
         ui.painter()
-            .rect_filled(bar, round, theme::ACCENT.gamma_multiply(0.8));
+            .rect_filled(bar, round, theme::DATA.gamma_multiply(0.8));
         let zero = Rect::from_center_size(pos2(middle, line.center().y), vec2(1.5, 7.0));
         ui.painter().rect_filled(zero, 0.0, theme::FAINT);
         return;
     }
-    bars::place_on_scale(ui, line, share, theme::ACCENT);
+    bars::place_on_scale(ui, line, share);
 }
 
 fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color32) {
@@ -508,15 +507,15 @@ fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color3
     match kind.value(f) {
         Value::Loss("자본잠식") => {
             let text = "부채가 자산보다 많아 자본이 0보다 작습니다. 그래서 계산하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::CAUTION);
+            text::paragraph(ui, text, 13.0, theme::TEXT);
         }
         Value::Loss(_) => {
             let text = "최근 4분기가 적자라서 계산하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::CAUTION);
+            text::paragraph(ui, text, 13.0, theme::TEXT);
         }
         Value::Unknown => {
             let why = why_unknown(f, &about);
-            text::paragraph(ui, &why, 13.0, theme::CAUTION);
+            text::paragraph(ui, &why, 13.0, theme::TEXT);
         }
         Value::Known(_) => {}
     }

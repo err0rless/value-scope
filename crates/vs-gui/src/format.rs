@@ -77,24 +77,27 @@ fn places(currency: Currency, value: Decimal) -> u32 {
     }
 }
 
-fn unsigned(currency: Currency, value: Decimal) -> String {
-    let places = places(currency, value);
+fn unsigned(currency: Currency, value: Decimal, places: u32) -> String {
+    let number = grouped(value, places, true);
     match currency {
-        Currency::Krw => format!("{}원", grouped(value, places, true)),
-        Currency::Usd => format!("${}", grouped(value, places, true)),
+        Currency::Krw => format!("{number}원"),
+        Currency::Usd => format!("${number}"),
     }
 }
 
 /// A price, `84,300원` or `$231.42`. Very low ones have more places.
 pub fn money(currency: Currency, value: Decimal) -> String {
     let places = places(currency, value);
-    format!("{}{}", sign(value, places), unsigned(currency, value))
+    let number = unsigned(currency, value, places);
+    format!("{}{number}", sign(value, places))
 }
 
-/// `+12,000원`. Zero has no sign.
-pub fn signed_money(currency: Currency, value: Decimal) -> String {
-    let places = places(currency, value);
-    format!("{}{}", plus(value, places), unsigned(currency, value))
+/// By how much a price has changed, `+1,200원`. It has the places of the price, as a change
+/// of 44 cents is no reason for more of them. Zero has no sign.
+pub fn change(currency: Currency, change: Decimal, price: Decimal) -> String {
+    let places = places(currency, price);
+    let number = unsigned(currency, change, places);
+    format!("{}{number}", plus(change, places))
 }
 
 /// The places of a sum, which never has parts of a cent.
@@ -105,24 +108,18 @@ fn sum_places(currency: Currency) -> u32 {
     }
 }
 
-fn unsigned_sum(currency: Currency, value: Decimal) -> String {
-    let number = grouped(value, sum_places(currency), true);
-    match currency {
-        Currency::Krw => format!("{number}원"),
-        Currency::Usd => format!("${number}"),
-    }
-}
-
 /// A value, a fee or cash: `12,000원` or `$0.10`.
 pub fn sum(currency: Currency, value: Decimal) -> String {
-    let sign = sign(value, sum_places(currency));
-    format!("{sign}{}", unsigned_sum(currency, value))
+    let places = sum_places(currency);
+    let number = unsigned(currency, value, places);
+    format!("{}{number}", sign(value, places))
 }
 
 /// The same for a profit. Zero has no sign.
 pub fn signed_sum(currency: Currency, value: Decimal) -> String {
-    let sign = plus(value, sum_places(currency));
-    format!("{sign}{}", unsigned_sum(currency, value))
+    let places = sum_places(currency);
+    let number = unsigned(currency, value, places);
+    format!("{}{number}", plus(value, places))
 }
 
 /// The number of a price without its currency, for a column of them.
@@ -385,8 +382,10 @@ mod tests {
         assert_eq!(money(Currency::Usd, dec!(0.000123)), "$0.000123");
         assert_eq!(sum(Currency::Usd, dec!(0.1)), "$0.10");
         assert_eq!(signed_sum(Currency::Usd, dec!(-0.004)), "$0.00");
-        assert_eq!(signed_money(Currency::Krw, dec!(0.2)), "0원");
-        assert_eq!(signed_money(Currency::Krw, dec!(1200)), "+1,200원");
+        assert_eq!(change(Currency::Krw, dec!(0.2), dec!(84300)), "0원");
+        assert_eq!(change(Currency::Krw, dec!(1200), dec!(84300)), "+1,200원");
+        assert_eq!(change(Currency::Usd, dec!(-0.44), dec!(172.35)), "−$0.44");
+        assert_eq!(change(Currency::Usd, dec!(-0.0012), dec!(0.31)), "−$0.0012");
         assert_eq!(signed_percent(dec!(-0.01234)), "−1.23%");
         assert_eq!(signed_percent(dec!(-0.000001)), "0.00%");
     }

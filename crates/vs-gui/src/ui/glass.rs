@@ -51,7 +51,7 @@ impl Look {
         radius: 22.0,
         tint: theme::GLASS,
         cover: 0.40,
-        limit: 0.335,
+        limit: 0.328,
         clear: 0.0,
         bend: 15.0,
         zoom: 1.0,

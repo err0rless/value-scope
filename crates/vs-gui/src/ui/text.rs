@@ -28,6 +28,21 @@ pub fn wrapped(ui: &Ui, text: &str, font: FontId, width: f32, rows: usize) -> Ar
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+/// Text that is read line by line, with more room between them.
+pub fn prose(ui: &Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
+    let height = leading(font.size);
+    let mut job = LayoutJob::simple(text.into(), font, Color32::PLACEHOLDER, width.max(1.0));
+    for section in &mut job.sections {
+        section.format.line_height = Some(height);
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// From one line of such a text to the next.
+pub fn leading(size: f32) -> f32 {
+    (size * 1.5).round()
+}
+
 /// The same around a middle. It is painted from there on to both sides.
 pub fn centered(ui: &Ui, text: &str, font: FontId, width: f32, rows: usize) -> Arc<Galley> {
     let mut job = LayoutJob::simple(text.into(), font, Color32::PLACEHOLDER, width.max(1.0));

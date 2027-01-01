@@ -6,7 +6,7 @@ use eframe::egui::{
     Align2, Area, Context, Id, Order, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType,
     emath::TSTransform, pos2, vec2,
 };
-use vs_core::Tone;
+use vs_core::{AiTask, Tone};
 
 use crate::theme;
 use crate::ui::clicks;
@@ -27,6 +27,8 @@ struct Notice {
     title: String,
     /// What it means. May be empty.
     detail: String,
+    /// The answer that it is about. A click leads there.
+    link: Option<AiTask>,
     /// Seconds that it can still be seen.
     left: f64,
     height: f32,
@@ -42,19 +44,44 @@ pub(super) struct Notices {
 
 impl Notices {
     pub fn add(&mut self, ctx: &Context, tone: Tone, title: String, detail: String) {
+        self.put(ctx, tone, title, detail, None);
+    }
+
+    pub fn add_link(
+        &mut self,
+        ctx: &Context,
+        tone: Tone,
+        title: String,
+        detail: String,
+        task: AiTask,
+    ) {
+        self.put(ctx, tone, title, detail, Some(task));
+    }
+
+    fn put(
+        &mut self,
+        ctx: &Context,
+        tone: Tone,
+        title: String,
+        detail: String,
+        link: Option<AiTask>,
+    ) {
         self.count += 1;
         // The same again only starts its time over.
         self.list.retain(|n| n.title != title || n.detail != detail);
-        let seconds = match tone {
+        let least = match tone {
             Tone::Done | Tone::Info => 5.0,
             Tone::Problem => 12.0,
         };
+        let letters = title.chars().count() + detail.chars().count();
         let notice = Notice {
             id: Id::new(("notice", self.count)),
             tone,
             title,
             detail,
-            left: seconds,
+            link,
+            // Long ones take time to read.
+            left: f64::max(least, letters as f64 * 0.2),
             height: 52.0,
         };
         self.list.insert(0, notice);
@@ -62,23 +89,29 @@ impl Notices {
         ctx.request_repaint();
     }
 
-    pub fn show(&mut self, ctx: &Context) {
-        let now = ctx.input(|i| i.time);
+    /// Returns what the user wants to read.
+    pub fn show(&mut self, ctx: &Context) -> Option<AiTask> {
+        let (now, is_looking) = ctx.input(|i| (i.time, i.focused));
         let passed = now - std::mem::replace(&mut self.last, now);
         let window = ctx.content_rect();
         let mut top = window.top() + TOP;
         let mut is_gone = false;
+        let mut wanted = None;
         self.list.retain_mut(|notice| {
             let at = pos2(window.center().x, top);
             let (is_closed, is_hovered) = show_one(ctx, notice, at);
+            if is_closed {
+                wanted = wanted.take().or(notice.link.take());
+            }
             top += notice.height + GAP;
-            // Nobody loses a message while reading it.
-            if !is_hovered {
+            // Nobody loses a message while reading it, or while working somewhere else.
+            let is_running = is_looking && !is_hovered;
+            if is_running {
                 notice.left -= passed.min(0.5);
             }
             let stays = !is_closed && notice.left > 0.0;
             is_gone |= !stays;
-            if stays && !is_hovered {
+            if stays && is_running {
                 let wait = Duration::from_secs_f64(notice.left.min(0.4));
                 ctx.request_repaint_after(wait);
             }
@@ -88,6 +121,7 @@ impl Notices {
             ctx.request_repaint();
             clicks::note_change(ctx);
         }
+        wanted
     }
 }
 
@@ -99,6 +133,7 @@ fn show_one(ctx: &Context, notice: &mut Notice, at: eframe::egui::Pos2) -> (bool
     let from = Rect::from_center_size(at + vec2(0.0, 6.0), vec2(80.0, 12.0));
     let shown = Area::new(id)
         .order(Order::Tooltip)
+        .sense(Sense::hover())
         .fade_in(false)
         .pivot(Align2::CENTER_TOP)
         .fixed_pos(at)
@@ -131,20 +166,23 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
         .map_or(Vec2::ZERO, |d| d.size() + vec2(0.0, 2.0));
     let words = vec2(title.size().x.max(below.x), title.size().y + below.y);
     let size = vec2(left + words.x + END, (words.y + 2.0 * SPACE).max(50.0)).ceil();
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if detail.as_ref().is_some_and(|d| d.elided) {
+        response = response.on_hover_text(&notice.detail);
+    }
     response.widget_info(|| {
         let text = format!("알림: {} {}", notice.title, notice.detail);
         WidgetInfo::labeled(WidgetType::Button, true, text.trim_end())
     });
     let touch = Touch::of(ui, &response);
-    let (fill, color, icon) = match notice.tone {
-        Tone::Done => (theme::ACCENT, theme::ON_ACCENT, Icon::Check),
-        Tone::Info => (theme::FILL_PRESSED, theme::TEXT, Icon::Info),
-        Tone::Problem => (theme::CAUTION, theme::ON_LIVE, Icon::Warning),
+    let (color, icon) = match notice.tone {
+        Tone::Done => (theme::TEXT, Icon::Check),
+        Tone::Info => (theme::TEXT, Icon::Info),
+        Tone::Problem => (theme::CAUTION, Icon::Warning),
     };
     let painter = ui.painter();
     let center = pos2(rect.left() + 10.0 + ICON / 2.0, rect.center().y);
-    painter.circle_filled(center, ICON / 2.0, fill);
+    painter.circle_filled(center, ICON / 2.0, theme::WELL);
     paint_icon(painter, center, 17.0, icon, color);
     let at = pos2(rect.left() + left, rect.center().y - words.y / 2.0);
     let next = at + vec2(0.0, title.size().y + 2.0);
@@ -155,7 +193,12 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
     let at = pos2(rect.right() - 20.0, rect.center().y);
     let color = theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover);
     painter.circle_filled(at, 11.0, touch.veil());
-    paint_icon(painter, at, 10.0, Icon::Close, color);
+    // One that leads somewhere goes away by itself.
+    let icon = match notice.link {
+        Some(_) => Icon::Forward,
+        None => Icon::Close,
+    };
+    paint_icon(painter, at, 10.0, icon, color);
     focus_ring(ui, &response, rect.shrink(3.0), 21.0);
     (response.clicked(), response.hovered())
 }

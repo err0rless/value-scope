@@ -1,0 +1,167 @@
+//! Short scripts that bring the screen into any state, for tests and for pictures.
+
+use eframe::egui::{epaint::Primitive, pos2};
+
+use super::*;
+
+/// `company NVDA`, `filing NVDA 3`, `briefing`, `ask NVDA what?`, `rule NVDA sentence`
+fn task(text: &str) -> AiTask {
+    let (kind, rest) = text.split_once(' ').unwrap_or((text, ""));
+    let (symbol, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let symbol = Symbol::new(symbol);
+    match kind {
+        "company" => AiTask::Company(symbol),
+        "filing" => {
+            let filings = vs_core::sample::filings(&symbol);
+            let index: usize = rest.parse().unwrap_or(0);
+            AiTask::Filing(symbol, filings[index].id.clone())
+        }
+        "briefing" => AiTask::Briefing,
+        "ask" => AiTask::Ask(Some(symbol), rest.into()),
+        "rule" => AiTask::Rule(symbol, rest.into()),
+        other => panic!("unknown task: {other}"),
+    }
+}
+
+impl Hand {
+    /// Runs commands that are separated by `;`.
+    pub fn play(&mut self, script: &str) {
+        self.play_with(script, |_, name, _| panic!("unknown command: {name}"));
+    }
+
+    /// The same with commands that only `other` knows.
+    pub fn play_with(&mut self, script: &str, mut other: impl FnMut(&mut Self, &str, &str)) {
+        for command in script.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+            let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
+            let rest = rest.trim();
+            let numbers: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
+            let at = |i: usize| pos2(numbers[i], numbers[i + 1]);
+            match name {
+                "page" => {
+                    let page = PAGES.iter().find(|(.., name)| *name == rest);
+                    let page = page.expect("a page").0;
+                    self.app().go(page);
+                    self.rest();
+                }
+                "open" => {
+                    self.app().choose(Symbol::new(rest));
+                    self.app().page = Page::Stock;
+                    self.rest();
+                }
+                "choose" => {
+                    self.app().choose(Symbol::new(rest));
+                    self.rest();
+                }
+                "click" => self.click(rest),
+                // The same by way of the keyboard, also for what has to be scrolled to.
+                "enter" => {
+                    self.focus(rest);
+                    self.key(Modifiers::NONE, Key::Enter);
+                }
+                "hover" => {
+                    let at = self.place(rest).center();
+                    self.point(at);
+                }
+                "focus" => self.focus(rest),
+                "move" => self.point(at(0)),
+                "press" => {
+                    self.point(at(0));
+                    self.button(at(0), true);
+                }
+                "release" => self.button(at(0), false),
+                "drag" => self.drag(at(0), at(2) - at(0)),
+                "wheel" => self.wheel(numbers[0]),
+                // The page, where there is nothing else that the wheel could scroll.
+                "scroll" => {
+                    let window = self.harness.ctx.content_rect();
+                    let x = match self.app().page {
+                        Page::Stock | Page::Trade => stock::places(window).area.right() + 4.0,
+                        _ => window.left() + 10.0,
+                    };
+                    self.point(pos2(x, window.center().y));
+                    self.wheel(numbers[0]);
+                    self.rest();
+                }
+                "text" => self.write(rest),
+                "key" => {
+                    let (modifiers, key) = match rest.strip_prefix("ctrl+") {
+                        Some(key) => (Modifiers::COMMAND | Modifiers::CTRL, key),
+                        None => (Modifiers::NONE, rest),
+                    };
+                    self.key(modifiers, Key::from_name(key).expect("a key"));
+                }
+                "gone" => self.event(Event::PointerGone),
+                // How the next tickets are.
+                "tickets" => self.engine.change_tickets(match rest {
+                    "blocked" => world::block,
+                    "over" => world::expire,
+                    other => panic!("unknown kind of ticket: {other}"),
+                }),
+                "say" => {
+                    let ctx = self.harness.ctx.clone();
+                    let (title, detail) = rest.split_once('/').unwrap_or((rest, ""));
+                    let (tone, title) = match title.strip_prefix('!') {
+                        Some(title) => (Tone::Problem, title),
+                        None => (Tone::Done, title),
+                    };
+                    let notices = &mut self.app().notices;
+                    notices.add(&ctx, tone, title.into(), detail.into());
+                }
+                // What the assistant does, after that many seconds: `working 12 company NVDA`.
+                "working" | "failed" | "answer" | "endless" | "bare" => {
+                    let (seconds, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let passed = vs_core::chrono::Duration::seconds(seconds.parse().unwrap());
+                    let task = task(rest);
+                    let state = match name {
+                        "working" => AiState::Working,
+                        "failed" => AiState::Failed(world::REFUSED.into()),
+                        "endless" => AiState::Done(Box::new(world::endless_answer())),
+                        "bare" => AiState::Done(Box::new(world::bare_answer())),
+                        _ => AiState::Done(Box::new(world::long_answer())),
+                    };
+                    self.app().asked += 1;
+                    let id = self.app().asked;
+                    let asked = crate::now() - passed;
+                    self.engine.push(vs_core::Event::Ai(AiJob {
+                        id,
+                        task,
+                        asked,
+                        state,
+                    }));
+                    self.steps(2);
+                }
+                "read" => {
+                    let task = task(rest);
+                    self.app().read(task);
+                    self.rest();
+                }
+                "run" => self.steps(numbers[0] as usize),
+                "rest" => self.rest(),
+                name => other(self, name, rest),
+            }
+        }
+    }
+
+    fn focus(&mut self, label: &str) {
+        self.harness.get_by_label(label).focus();
+        self.steps(2);
+    }
+
+    /// How long the app sleeps after the last frame.
+    pub fn pause(&self) -> Duration {
+        self.harness.output().viewport_output[&ViewportId::ROOT].repaint_delay
+    }
+
+    /// Everything that was painted in the last frame.
+    pub fn painted(&self) -> Vec<(Pos2, Color32)> {
+        let shapes = self.harness.output().shapes.clone();
+        let parts = self.harness.ctx.tessellate(shapes, 1.0).into_iter();
+        parts
+            .flat_map(|part| match part.primitive {
+                Primitive::Mesh(mesh) => mesh.vertices,
+                Primitive::Callback(_) => Vec::new(),
+            })
+            .map(|vertex| (vertex.pos, vertex.color))
+            .collect()
+    }
+}

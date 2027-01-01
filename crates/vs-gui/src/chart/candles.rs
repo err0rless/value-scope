@@ -1,9 +1,11 @@
 //! The chart of a stock: candles, averages and volume, which can be moved and zoomed.
 
+use std::sync::Arc;
+
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Key, Mesh, Painter, Pos2, Rect, Response, Sense,
-    Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Galley, Key, Mesh, Painter, Pos2, Rect, Response,
+    Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, NaiveDate, Timelike};
 use vs_core::{Candle, Currency, Decimal, Interval, Symbol, Time};
@@ -11,10 +13,10 @@ use vs_core::{Candle, Currency, Decimal, Interval, Symbol, Time};
 use super::step;
 use crate::format;
 use crate::theme;
-use crate::ui::glass;
 use crate::ui::motion::{self, Bob, Spring};
 use crate::ui::text;
 use crate::ui::widgets::{Trend, arrows, focus_ring, paint_change};
+use crate::ui::{glass, within};
 
 /// Over how many candles the averages go.
 pub const AVERAGES: [usize; 4] = [5, 20, 60, 120];
@@ -248,8 +250,9 @@ impl Chart {
             subject,
             interval: self.interval,
         };
-        let pointer = drawing.pointer_price(&response, is_held);
-        drawing.grid(pointer);
+        drawing.grid(drawing.pointer_price(&response, is_held));
+        let pointed = drawing.pointed(&response).filter(|_| !is_held);
+        drawing.dates(pointed.map(|index| drawing.date_label(index).0));
         drawing.candles();
         drawing.averages(self.averages);
         let price = subject.candles.last().map(|c| c.close);
@@ -427,6 +430,31 @@ impl Drawing<'_> {
         self.prices().contains(at).then_some(at.y)
     }
 
+    /// The candle at the pointer.
+    fn pointed(&self, response: &Response) -> Option<usize> {
+        let at = response.hover_pos()?;
+        let end = self.seen.end.min(self.series.bars.len());
+        let index = self.view.index(at.x).floor().max(0.0) as usize;
+        let is_inside = self.view.plot.contains(at) && self.seen.start < end;
+        is_inside.then(|| index.clamp(self.seen.start, end - 1))
+    }
+
+    /// Its day or minute below the chart.
+    fn date_label(&self, index: usize) -> (Rect, Arc<Galley>) {
+        let plot = self.view.plot;
+        let time = self.series.bars[index].at;
+        let text = match self.interval {
+            Interval::Day => format::short_day(time.date_naive()),
+            Interval::Minute => format!("{}.{} {}", time.month(), time.day(), format::clock(time)),
+        };
+        let galley = text::number(self.ui, &text, theme::semibold(12.0));
+        let size = vec2(galley.size().x + 14.0, 20.0);
+        let room = plot.x_range().shrink(size.x / 2.0);
+        let middle = within(self.view.x(index), room.min, room.max);
+        let at = pos2(middle, plot.bottom() + DATES / 2.0 + 2.0);
+        (Rect::from_center_size(at, size), galley)
+    }
+
     fn grid(&self, pointer: Option<f32>) {
         let (painter, plot) = (self.ui.painter(), self.view.plot);
         let area = self.prices();
@@ -457,11 +485,11 @@ impl Drawing<'_> {
             }
             price += step;
         }
-        self.dates();
     }
 
-    /// Names the days or the hours where a new month, day or hour starts.
-    fn dates(&self) {
+    /// Names the days or the hours where a new month, day or hour starts. The label of the
+    /// pointer would cover a part of those next to it.
+    fn dates(&self, pointer: Option<Rect>) {
         let (painter, plot) = (self.ui.painter(), self.view.plot);
         let bars = &self.series.bars;
         let mut last = f32::NEG_INFINITY;
@@ -482,13 +510,12 @@ impl Drawing<'_> {
             let line = Stroke::new(1.0, theme::LINE.gamma_multiply(0.7));
             let x_line = painter.round_to_pixel_center(x);
             painter.vline(x_line, plot.y_range(), line);
-            text::put(
-                painter,
-                pos2(x, y),
-                Align2::CENTER_CENTER,
-                galley,
-                theme::QUIET,
-            );
+            let is_covered =
+                |label: Rect| (label.center().x - x).abs() < label.width() / 2.0 + half;
+            if !pointer.is_some_and(is_covered) {
+                let at = pos2(x, y);
+                text::put(painter, at, Align2::CENTER_CENTER, galley, theme::QUIET);
+            }
         }
     }
 
@@ -555,7 +582,8 @@ impl Drawing<'_> {
                     left..=right,
                     round(plot.bottom() - height)..=plot.bottom(),
                 );
-                mesh.add_colored_rect(place, color.gamma_multiply(0.42));
+                // The candle above it says which way the price went.
+                mesh.add_colored_rect(place, theme::DATA.gamma_multiply(0.3));
             }
             let middle = (left + right) / 2.0;
             let thin = Rect::from_x_y_ranges(
@@ -587,8 +615,8 @@ impl Drawing<'_> {
                 .filter_map(|i| Some(pos2(self.view.x(i), self.y(average[i]?))))
                 .collect();
             if points.len() > 1 {
-                let line = Stroke::new(1.5, theme::AVERAGES[i].gamma_multiply(0.9));
-                painter.add(Shape::line(points, line));
+                let (color, width) = theme::AVERAGES[i];
+                painter.add(Shape::line(points, Stroke::new(width, color)));
             }
         }
     }
@@ -641,19 +669,10 @@ impl Drawing<'_> {
         if !area.y_range().contains(y) {
             return;
         }
-        let bars = &self.series.bars;
-        let before = bars
-            .len()
-            .checked_sub(2)
-            .map_or(bar.open, |i| bars[i].close);
-        let trend = match bar.close - before {
-            d if d > 0.0 => Trend::Up,
-            d if d < 0.0 => Trend::Down,
-            _ => Trend::Flat,
-        };
-        dashed(&painter, plot.x_range().into(), y, trend.mark());
+        let line = theme::TEXT.gamma_multiply(0.55);
+        dashed(&painter, plot.x_range().into(), y, line);
         let text = format::price(self.subject.currency, price);
-        self.axis_label(y, &text, trend.fill(), Color32::WHITE);
+        self.axis_label(y, &text, theme::CHIP, theme::TEXT);
     }
 
     /// A price on the scale.
@@ -674,24 +693,17 @@ impl Drawing<'_> {
         let ui = self.ui;
         let plot = self.view.plot;
         let id = response.id;
-        let at = response.hover_pos().filter(|at| plot.contains(*at));
-        let count = self.series.bars.len();
-        let index = at.map(|at| {
-            let index = self.view.index(at.x).floor().max(0.0) as usize;
-            index.clamp(self.seen.start, self.seen.end.min(count).saturating_sub(1))
-        });
+        let index = self.pointed(response);
         let strength = motion::on(
             ui.ctx(),
             id.with("ruler"),
             index.is_some() && !is_held,
             Spring::QUICK,
         );
-        let last: Option<(f32, f32)> = ui.data(|d| d.get_temp(id.with("last")));
-        let (x, y) = match (index, at) {
-            (Some(index), Some(at)) => (self.view.x(index), at.y),
-            _ => last?,
-        };
-        ui.data_mut(|d| d.insert_temp(id.with("last"), (x, y)));
+        // Where it was last, while it fades.
+        let last: Option<f32> = ui.data(|d| d.get_temp(id.with("last")));
+        let x = index.map(|index| self.view.x(index)).or(last)?;
+        ui.data_mut(|d| d.insert_temp(id.with("last"), x));
         if strength > 0.01 {
             // It slides from candle to candle, like a ruler on a table.
             let shown = motion::follow(ui.ctx(), id.with("slide"), x, Spring::QUICK);
@@ -712,15 +724,7 @@ impl Drawing<'_> {
             let text = self.label(self.price(y));
             self.axis_label(y, &text, theme::KNOB, theme::ON_ACCENT);
         }
-        let time = self.series.bars[index].at;
-        let text = match self.interval {
-            Interval::Day => format::short_day(time.date_naive()),
-            Interval::Minute => format!("{}.{} {}", time.month(), time.day(), format::clock(time)),
-        };
-        let galley = text::number(ui, &text, theme::semibold(12.0));
-        let size = vec2(galley.size().x + 14.0, 20.0);
-        let middle = x.clamp(plot.left() + size.x / 2.0, plot.right() - size.x / 2.0);
-        let place = Rect::from_center_size(pos2(middle, plot.bottom() + DATES / 2.0 + 2.0), size);
+        let (place, galley) = self.date_label(index);
         let painter = ui.painter();
         painter.rect_filled(place, CornerRadius::from(7.0), theme::KNOB);
         text::put(
@@ -752,13 +756,13 @@ impl Drawing<'_> {
                 continue;
             }
             let at = pos2(self.view.x(index), y);
-            let color = if mark.is_critical {
-                theme::CAUTION
+            let (size, color) = if mark.is_critical {
+                (4.0, theme::KNOB)
             } else {
-                theme::MUTED
+                (2.4, theme::FAINT)
             };
-            painter.circle_filled(at, 4.5, theme::TRAY);
-            painter.circle_filled(at, if mark.is_critical { 3.6 } else { 2.6 }, color);
+            painter.circle_filled(at, size + 1.5, theme::TRAY);
+            painter.circle_filled(at, size, color);
             if pointed == Some(index) {
                 texts.push(&mark.text);
             }

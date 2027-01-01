@@ -1,0 +1,201 @@
+//! Every page with every kind of data.
+
+use super::tour::tour;
+use super::*;
+
+/// What would advise somebody.
+const ADVICE: [&str; 12] = [
+    "추천",
+    "매수하세요",
+    "매도하세요",
+    "사세요",
+    "파세요",
+    "사야 합니다",
+    "팔아야 합니다",
+    "매수 의견",
+    "매도 의견",
+    "목표가",
+    "저평가",
+    "고평가",
+];
+
+/// The words that are on the screen are what matters here, so it also finds what no control
+/// of its own has, such as the labels of a chart.
+#[test]
+fn everything_can_be_shown_and_read_aloud() {
+    for size in [crate::LEAST, [1360.0, 860.0], [2560.0, 1440.0]] {
+        tour(size, false, |hand, _| {
+            let mut wrong: Vec<String> = Vec::new();
+            let unnamed = hand.unnamed().into_iter();
+            wrong.extend(unnamed.map(|place| format!("something at {place:?} has no name")));
+            for text in hand.texts() {
+                let advice = ADVICE.iter().find(|advice| text.contains(*advice));
+                wrong.extend(advice.map(|advice| format!("'{text}' advises: {advice}")));
+                for odd in ["NaN", "inf", "None", "Some("] {
+                    if text.contains(odd) {
+                        wrong.push(format!("'{text}' contains {odd}"));
+                    }
+                }
+            }
+            wrong
+        });
+    }
+}
+
+/// Windows may make it smaller than it wants to be, for example on a small screen.
+#[test]
+fn a_tiny_window_does_no_harm() {
+    for size in [[1.0, 1.0], [60.0, 500.0], [210.0, 210.0], [700.0, 300.0]] {
+        for world in [World::Sample, World::Extreme, World::Live, World::Empty] {
+            let mut hand = Hand::with(world, size, 1.0, None);
+            for (page, ..) in PAGES {
+                hand.app().go(page);
+                hand.steps(20);
+            }
+            hand.play("key ctrl+K; run 20; key Escape; key ctrl+J; run 20; key Escape");
+        }
+    }
+}
+
+#[test]
+fn samples_are_marked_everywhere() {
+    for page in ["page 홈", "open NVDA", "page 매매", "page 뉴스"] {
+        let mut hand = Hand::new(World::Sample);
+        hand.play(page);
+        let is_marked = hand.texts().iter().any(|text| text.contains("예시"));
+        assert!(is_marked, "{page} shows samples as if they were real");
+    }
+}
+
+#[test]
+fn what_is_unknown_is_not_a_number() {
+    let mut hand = Hand::new(World::Extreme);
+    hand.play("open NVDA");
+    for name in ["EBITDA", "EV/EBITDA"] {
+        let figure = format!("{name} 알 수 없음");
+        assert!(hand.has(&figure), "{name} is unknown");
+    }
+    // That there is none because of a loss is known.
+    assert!(hand.has("PER 적자"));
+}
+
+#[test]
+fn a_stock_is_found_with_the_keyboard_alone() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 홈; key ctrl+K; rest; text 테슬; rest; key Enter; rest");
+    assert_eq!(hand.app().page, Page::Stock);
+    assert_eq!(hand.app().symbol, Some(Symbol::new("TSLA")));
+    // The second one of the list, which begins with what was looked at last.
+    hand.play("page 홈; open NVDA; page 홈; key ctrl+K; rest; key ArrowDown; key Enter; rest");
+    assert_eq!(hand.app().symbol, Some(Symbol::new("TSLA")));
+    // Where orders are made only the stock changes.
+    hand.play("page 매매; key ctrl+K; rest; text aapl; rest; key Enter; rest");
+    assert_eq!(hand.app().page, Page::Trade);
+    assert_eq!(hand.app().symbol, Some(Symbol::new("AAPL")));
+}
+
+#[test]
+fn keys_open_every_page() {
+    let mut hand = Hand::new(World::Sample);
+    let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+    for (key, (page, ..)) in keys.into_iter().zip(PAGES).rev() {
+        hand.key(Modifiers::COMMAND, key);
+        assert_eq!(hand.app().page, page);
+    }
+    hand.key(Modifiers::COMMAND, Key::Tab);
+    assert_eq!(hand.app().page, Page::Stock);
+    hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
+    hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
+    assert_eq!(hand.app().page, Page::Settings);
+}
+
+/// With Tab from the first to the last, and back with Shift.
+#[test]
+fn the_keyboard_gets_everywhere() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open AAPL");
+    let focused = |hand: &Hand| {
+        let mut nodes = hand.harness.query_all_by(|node| node.is_focused());
+        let node = nodes.next()?;
+        name_of(&node.accesskit_node())
+    };
+    let mut names: Vec<String> = Vec::new();
+    loop {
+        hand.key(Modifiers::NONE, Key::Tab);
+        hand.steps(3);
+        let name = focused(&hand).expect("something that has the focus");
+        // After the last one the first one follows.
+        if names.first() == Some(&name) {
+            break;
+        }
+        names.push(name);
+        assert!(names.len() < 300, "it never ends: {names:?}");
+    }
+    for wanted in [
+        "관심 종목에 넣기",
+        "일봉",
+        "AAPL 차트",
+        "PER",
+        "AI로 이 회사 정리",
+        "매수 호가 231.42",
+        "매도",
+        "주문 수량",
+        "주문 가능 금액의 50%",
+        "홈",
+        "거래 방식: 모의투자",
+        "종목 검색",
+    ] {
+        let is_there = names.iter().any(|name| name.contains(wanted));
+        assert!(is_there, "{wanted} is not among {names:#?}");
+    }
+    let bar = |name: &String| name == "스크롤 막대";
+    assert!(!names.iter().any(bar), "the focus stops at a scroll bar");
+    hand.harness.input_mut().modifiers = Modifiers::SHIFT;
+    hand.harness.get_by_label("종목 검색").focus();
+    hand.steps(3);
+    let last = names.iter().position(|name| name == "종목 검색").unwrap();
+    for name in names[..last].iter().rev() {
+        hand.key(Modifiers::SHIFT, Key::Tab);
+        hand.steps(3);
+        assert_eq!(focused(&hand).as_ref(), Some(name));
+    }
+}
+
+#[test]
+fn news_open_in_the_browser_and_nothing_else_does() {
+    let mut hand = Hand::new(World::Sample);
+    let mut news = vs_core::sample::news();
+    for (i, news) in news.iter_mut().enumerate() {
+        news.url = format!("https://example.com/{i}");
+    }
+    hand.engine.push(vs_core::Event::News(news.clone()));
+    hand.play("page 뉴스");
+    hand.click(&news[0].title);
+    assert_eq!(hand.opened(), [news[0].url.clone()]);
+    // A feed that wants to start a program.
+    news.iter_mut()
+        .for_each(|n| n.url = "file:///C:/Windows/System32/calc.exe".into());
+    hand.engine.push(vs_core::Event::News(news.clone()));
+    hand.rest();
+    hand.click(&news[0].title);
+    assert!(hand.opened().is_empty());
+    hand.steps(2);
+    assert!(hand.has("알림: 브라우저에서 열 수 없음"));
+}
+
+#[test]
+fn keys_leave_the_screen_as_soon_as_they_are_sent() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 설정; focus 토스증권 client_id; text made-up-id");
+    hand.play("focus 토스증권 client_secret; text made-up-secret; rest");
+    let is_shown = |hand: &Hand| hand.texts().iter().any(|text| text.contains("made-up"));
+    assert!(!is_shown(&hand), "a secret can be read on the screen");
+    hand.play("key Enter; run 2");
+    let sent = hand.sent();
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, Command::SaveTossKeys { .. }))
+    );
+    // Not even what the command says about itself.
+    assert!(!format!("{sent:?}").contains("made-up"));
+}

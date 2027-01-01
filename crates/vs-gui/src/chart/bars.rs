@@ -74,12 +74,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                 let end = zero + if grown.abs() < 1.5 { least } else { grown };
                 let bar =
                     Rect::from_two_pos(pos2(x - width / 2.0, zero), pos2(x + width / 2.0, end));
-                let color = if *value < 0.0 {
-                    theme::CAUTION
-                } else {
-                    theme::ACCENT
-                };
-                let strength = 0.45 + 0.5 * on;
+                let color = theme::DATA.gamma_multiply(0.42 + 0.58 * on);
                 let r = (width * 0.28).min(5.0) as u8;
                 let round = if *value < 0.0 {
                     CornerRadius {
@@ -96,8 +91,14 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                         se: 0,
                     }
                 };
-                ui.painter()
-                    .rect_filled(bar, round, color.gamma_multiply(strength));
+                if *value < 0.0 {
+                    // A loss is hollow, and hangs below the line.
+                    let line = Stroke::new(1.5, color);
+                    ui.painter()
+                        .rect_stroke(bar, round, line, StrokeKind::Inside);
+                } else {
+                    ui.painter().rect_filled(bar, round, color);
+                }
             }
             None => {
                 let height = (plot.height() * 0.34).min(30.0);
@@ -123,7 +124,10 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         if (count - 1 - i).is_multiple_of(every) {
             let at = pos2(x, rect.bottom() - 7.0);
             let color = theme::QUIET.lerp_to_gamma(theme::TEXT, on);
-            let period = short(&figure.values[i].0, i < every);
+            // Two years next to each other would touch.
+            let next = figure.values.get(i + every);
+            let is_year_next = next.is_some_and(|(period, _)| period.ends_with(" Q1"));
+            let period = short(&figure.values[i].0, i < every && !is_year_next);
             text::paint_number(
                 ui,
                 at,
@@ -221,9 +225,9 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
         let bar = Rect::from_two_pos(pos2(x - width / 2.0, middle), pos2(x + width / 2.0, end));
         let color = Trend::of(*value).mark();
         let strength = match pointed {
-            None => 0.85,
+            None => 0.6,
             Some(_) if is_pointed => 1.0,
-            Some(_) => 0.45,
+            Some(_) => 0.35,
         };
         ui.painter()
             .rect_filled(bar, 1.5, color.gamma_multiply(strength));
@@ -236,11 +240,11 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
 
 /// Where a figure stands on a scale that is fixed for it, so stocks can be compared. What
 /// is beyond the scale is at its end.
-pub fn place_on_scale(ui: &Ui, rect: Rect, share: f32, color: Color32) {
+pub fn place_on_scale(ui: &Ui, rect: Rect, share: f32) {
     let painter = ui.painter();
     let round = CornerRadius::from(rect.height() / 2.0);
     painter.rect_filled(rect, round, Color32::from_white_alpha(0x16));
     let share = share.clamp(0.0, 1.0);
     let filled = rect.with_max_x(rect.left() + (rect.width() * share).max(rect.height()));
-    painter.rect_filled(filled, round, color.gamma_multiply(0.8));
+    painter.rect_filled(filled, round, theme::DATA.gamma_multiply(0.8));
 }

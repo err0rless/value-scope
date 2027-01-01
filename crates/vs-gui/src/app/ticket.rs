@@ -2,15 +2,13 @@
 
 use std::time::Duration;
 
-use eframe::egui::{
-    Align, Align2, Color32, Context, CornerRadius, Layout, Rect, Sense, Ui, pos2, vec2,
-};
+use eframe::egui::{Align, Align2, Context, CornerRadius, Layout, Rect, Sense, Ui, pos2, vec2};
 use vs_core::{Command, Currency, Decimal, OrderPrice, OrderSize, Side, Ticket, TradeMode};
 
 use super::{Act, Cx, order_name};
 use crate::format;
 use crate::theme;
-use crate::ui::chrome;
+
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
 use crate::ui::page;
@@ -65,16 +63,16 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, left: f32) -> bool {
     let ticket = &state.ticket;
     let is_live = ticket.mode == TradeMode::Live;
     ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+    // The title and the button name the kind of money, and real money has a slider.
     let title = format!("{} 주문", order_name(ticket.mode, ticket.draft.side));
     let mut stays = !head(ui, &title);
-    chrome::mode_band(ui, is_live);
     what(ui, ticket);
     facts(ui, cx, ticket);
     for text in &ticket.blocks {
-        note(ui, text, true);
+        note(ui, text, Note::Block);
     }
     for text in &ticket.warnings {
-        note(ui, text, false);
+        note(ui, text, Note::Warning);
     }
     let is_over = left <= 0.0;
     if !ticket.blocks.is_empty() {
@@ -139,7 +137,11 @@ fn paper_buttons(ui: &mut Ui, ticket: &Ticket, stays: &mut bool) -> bool {
 
 /// The title of a sheet and the button that closes it. Returns whether it was clicked.
 pub(super) fn head(ui: &mut Ui, title: &str) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let size = vec2(ui.available_width(), 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| {
+        eframe::egui::WidgetInfo::labeled(eframe::egui::WidgetType::Label, true, title)
+    });
     let at = rect.left_center();
     let font = theme::semibold(18.0);
     let galley = text::elided(ui, title, font, rect.width() - 40.0);
@@ -155,32 +157,31 @@ fn what(ui: &mut Ui, ticket: &Ticket) {
     let round = CornerRadius::from(16.0);
     ui.painter().rect_filled(rect, round, theme::WELL);
     let inner = rect.shrink2(vec2(16.0, 0.0));
-    let fill = match ticket.draft.side {
-        Side::Buy => theme::UP_FILL,
-        Side::Sell => theme::DOWN_FILL,
-    };
-    let (first, second) = (rect.top() + 26.0, rect.top() + 57.0);
-    let pill = Rect::from_min_size(pos2(inner.left(), first - 12.0), vec2(46.0, 24.0));
-    ui.painter()
-        .rect_filled(pill, CornerRadius::from(12.0), fill);
-    let side = format::side(ticket.draft.side);
-    let center = Align2::CENTER_CENTER;
-    let font = theme::semibold(13.0);
-    text::paint(ui, pill.center(), center, side, font, Color32::WHITE);
-    let at = pos2(pill.right() + 10.0, first);
-    let text = format!("{}  {}", ticket.name, ticket.draft.symbol);
+    let (first, second) = (rect.top() + 26.0, rect.top() + 55.0);
+    let left = Align2::LEFT_CENTER;
+    let symbol = ticket.draft.symbol.as_str();
+    let symbol = text::line(ui, symbol, theme::regular(13.0));
+    let room = inner.width() - symbol.size().x - 8.0;
     let font = theme::semibold(15.0);
-    let room = inner.right() - at.x;
-    text::paint_elided(ui, at, room, &text, font, theme::TEXT);
+    let at = pos2(inner.left(), first);
+    let (name, _) = text::paint_elided(ui, at, room, &ticket.name, font, theme::TEXT);
+    let at = pos2(name.right() + 8.0, first);
+    text::put(ui.painter(), at, left, symbol, theme::MUTED);
+    let side = ticket.draft.side;
+    let font = theme::semibold(22.0);
+    let at = pos2(inner.left(), second);
+    let color = super::trade::side_color(side);
+    let side = text::paint(ui, at, left, format::side(side), font, color);
     let size = format::order_size(ticket.draft.size);
     let price = format::order_price(ticket.currency, ticket.draft.price);
-    let at = pos2(inner.left(), second);
     let text = match ticket.draft.price {
         OrderPrice::Limit(_) => format!("{size} · 지정가 {price}"),
         OrderPrice::Market => format!("{size} · {price}"),
     };
-    let galley = text::fitted_number(ui, &text, theme::semibold, 22.0, 13.0, inner.width());
-    text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::TEXT);
+    let at = pos2(side.right() + 9.0, second);
+    let room = inner.right() - at.x;
+    let galley = text::fitted_number(ui, &text, theme::semibold, 22.0, 12.0, room);
+    text::put(ui.painter(), at, left, galley, theme::TEXT);
 }
 
 fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
@@ -226,8 +227,21 @@ fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
     });
 }
 
-/// Something to know first, or why it can't be sent.
-pub(super) fn note(ui: &mut Ui, text: &str, is_block: bool) {
+/// What a few words in a well are about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Note {
+    /// What to do next.
+    Hint,
+    /// Something to know before going on.
+    Warning,
+    /// Something hasn't worked.
+    Problem,
+    /// Why it can't be done.
+    Block,
+}
+
+/// Only what has gone wrong has a color, and only in its icon.
+pub(super) fn note(ui: &mut Ui, text: &str, note: Note) {
     let width = ui.available_width();
     let galley = text::wrapped(ui, text, theme::regular(13.0), width - 52.0, 8);
     let size = vec2(width, galley.size().y + 20.0);
@@ -235,13 +249,17 @@ pub(super) fn note(ui: &mut Ui, text: &str, is_block: bool) {
     response.widget_info(|| {
         eframe::egui::WidgetInfo::labeled(eframe::egui::WidgetType::Label, true, text)
     });
-    let round = CornerRadius::from(theme::RADIUS + 1.0);
-    let strength = if is_block { 0.24 } else { 0.13 };
     let painter = ui.painter();
-    painter.rect_filled(rect, round, theme::CAUTION.gamma_multiply(strength));
-    let icon = if is_block { Icon::Stop } else { Icon::Warning };
+    let round = CornerRadius::from(theme::RADIUS + 1.0);
+    painter.rect_filled(rect, round, theme::WELL);
+    let (icon, color) = match note {
+        Note::Hint => (Icon::Info, theme::MUTED),
+        Note::Warning => (Icon::Warning, theme::TEXT),
+        Note::Problem => (Icon::Warning, theme::CAUTION),
+        Note::Block => (Icon::Blocked, theme::CAUTION),
+    };
     let at = pos2(rect.left() + 20.0, rect.top() + 19.0);
-    paint_icon(painter, at, 15.0, icon, theme::CAUTION);
+    paint_icon(painter, at, 15.0, icon, color);
     let at = pos2(rect.left() + 38.0, rect.top() + 10.0);
     painter.galley(at, galley, theme::TEXT);
 }
@@ -251,12 +269,7 @@ fn countdown(ui: &mut Ui, left: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let center = pos2(rect.left() + 12.0, rect.center().y);
     let is_over = left <= 0.0;
-    let color = if left < 6.0 {
-        theme::CAUTION
-    } else {
-        theme::ACCENT
-    };
-    ring(ui, center, 8.0, left.ceil() / SECONDS, color);
+    ring(ui, center, 8.0, left.ceil() / SECONDS, theme::MUTED);
     let text = if is_over {
         "시간이 지나 무효가 됐습니다. 가격을 다시 확인해 주세요.".into()
     } else {

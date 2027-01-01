@@ -1,0 +1,420 @@
+//! An order takes two steps, and one for real money has to be pulled. Nothing here can reach
+//! a broker.
+
+use vs_core::rust_decimal::dec;
+use vs_core::{OrderPrice, OrderSize, RuleState, Trigger};
+
+use super::tour::tour;
+use super::*;
+
+const CHECK: &str = "주문 확인";
+const SEND: &str = "모의 매수 주문 넣기";
+const PULL: &str = "밀어서 실제 매수";
+
+impl Hand {
+    /// Fills in the form and asks for the ticket, the first step.
+    fn with_ticket(world: World) -> Self {
+        let mut hand = Self::new(world);
+        hand.play("open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest");
+        hand
+    }
+
+    /// The orders that have been sent.
+    fn confirmed(&self) -> usize {
+        let sent = self.sent().into_iter();
+        sent.filter(|c| matches!(c, Command::ConfirmOrder(_)))
+            .count()
+    }
+
+    fn drafts(&self) -> Vec<OrderDraft> {
+        let sent = self.sent().into_iter();
+        sent.filter_map(|command| match command {
+            Command::CheckOrder(draft) => Some(draft),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Whether something was sent that trades, now or later.
+    fn has_traded(&self) -> bool {
+        let trades = |command: &Command| {
+            matches!(
+                command,
+                Command::ConfirmOrder(_)
+                    | Command::CreateRule(_)
+                    | Command::SetRuleActive(_, true)
+                    | Command::SetMode(TradeMode::Live)
+            )
+        };
+        self.sent().iter().any(trades)
+    }
+
+    /// Takes the knob of a slide and pulls it along a share of its way.
+    fn pull(&mut self, label: &str, share: f32) {
+        let track = self.place(label);
+        let knob = track.left_center() + Vec2::new(30.0, 0.0);
+        self.drag(knob, Vec2::new((track.width() - 62.0) * share, 0.0));
+    }
+
+    /// Everything that somebody might do with a slide, except for pulling it.
+    fn try_everything_but_pulling(&mut self, label: &str) {
+        let track = self.place(label);
+        for at in [
+            track.center(),
+            track.left_center() + Vec2::new(30.0, 0.0),
+            track.right_center() - Vec2::new(20.0, 0.0),
+        ] {
+            self.click_at(at);
+            self.click_at(at);
+            self.steps(SECOND);
+        }
+        self.harness.get_by_label(label).focus();
+        self.steps(2);
+        for key in [Key::Enter, Key::Space, Key::Enter] {
+            self.key(Modifiers::NONE, key);
+        }
+        // One press of an arrow is a mistake, too. It slides back when the focus leaves it.
+        self.key(Modifiers::NONE, Key::ArrowRight);
+        self.key(Modifiers::NONE, Key::Tab);
+        self.rest();
+        self.pull(label, 0.8);
+        // Further on than the knob there is nothing to take.
+        self.drag(track.center(), Vec2::new(track.width(), 0.0));
+        self.rest();
+    }
+}
+
+#[test]
+fn an_order_takes_two_steps() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; focus 주문 수량; text 3; rest; click 주문 확인; rest");
+    let draft = OrderDraft {
+        symbol: Symbol::new("NVDA"),
+        side: Side::Buy,
+        price: OrderPrice::Limit(dec!(172.35)),
+        size: OrderSize::Shares(dec!(3)),
+    };
+    assert_eq!(hand.drafts(), [draft]);
+    assert_eq!(hand.confirmed(), 0);
+    for text in ["모의 매수 주문", "3주 · 지정가 $172.35", "$517.05"] {
+        assert!(hand.texts().iter().any(|t| t == text), "{text} is missing");
+    }
+    hand.click(SEND);
+    assert_eq!(hand.confirmed(), 1);
+    // It is on its way. The form does not hold the same order again.
+    hand.rest();
+    assert!(!hand.has(SEND));
+    assert!(hand.texts().iter().any(|t| t == "수량을 입력해 주세요"));
+}
+
+#[test]
+fn a_double_click_confirms_nothing() {
+    for world in [World::Sample, World::Live] {
+        let mut hand = Hand::new(world);
+        hand.play("open NVDA; click 주문 가능 금액의 10%; rest");
+        let at = hand.place(CHECK).center();
+        for _ in 0..4 {
+            hand.click_at(at);
+            hand.steps(3);
+        }
+        hand.rest();
+        assert_eq!(hand.confirmed(), 0, "{world:?}");
+        assert_eq!(hand.drafts().len(), 1, "{world:?}");
+        // What sends the order is somewhere else.
+        let name = if world == World::Live { PULL } else { SEND };
+        assert!(!hand.place(name).expand(20.0).contains(at), "{world:?}");
+    }
+}
+
+/// Somebody who double clicks everything also does that where the button is about to be.
+#[test]
+fn a_ticket_is_read_before_it_can_be_sent() {
+    let mut hand = Hand::with_ticket(World::Sample);
+    let send = hand.place(SEND).center();
+    hand.key(Modifiers::NONE, Key::Escape);
+    hand.rest();
+    hand.click_at(send);
+    hand.harness.get_by_label(CHECK).focus();
+    hand.steps(1);
+    hand.key(Modifiers::NONE, Key::Enter);
+    hand.click_at(send);
+    hand.rest();
+    assert!(hand.has(SEND));
+    assert_eq!(hand.confirmed(), 0);
+}
+
+#[test]
+fn enter_only_goes_as_far_as_the_ticket() {
+    for world in [World::Sample, World::Live] {
+        let mut hand = Hand::new(world);
+        hand.play("open NVDA; focus 주문 수량; text 2; key Enter; key Enter; key Enter; rest");
+        hand.play("key Enter; key Space; rest");
+        assert!(matches!(hand.app().dialog, Some(Dialog::Ticket(_))));
+        assert_eq!(hand.confirmed(), 0, "{world:?}");
+    }
+}
+
+#[test]
+fn real_money_has_to_be_pulled() {
+    let mut hand = Hand::with_ticket(World::Live);
+    assert!(hand.has("실제 매수 주문"));
+    hand.try_everything_but_pulling(PULL);
+    assert_eq!(hand.confirmed(), 0);
+    hand.pull(PULL, 1.0);
+    assert_eq!(hand.confirmed(), 1);
+    hand.rest();
+    assert!(!hand.has(PULL));
+    assert_eq!(hand.confirmed(), 1);
+}
+
+#[test]
+fn the_keyboard_can_pull_as_well() {
+    let mut hand = Hand::with_ticket(World::Live);
+    hand.harness.get_by_label(PULL).focus();
+    hand.steps(2);
+    for press in 1..=5 {
+        assert_eq!(hand.confirmed(), 0, "after {press} presses");
+        hand.key(Modifiers::NONE, Key::ArrowRight);
+    }
+    assert_eq!(hand.confirmed(), 1);
+}
+
+#[test]
+fn leaving_a_ticket_sends_nothing() {
+    for way in [
+        "key Escape",
+        "click 취소",
+        "click 닫기",
+        "press 20 300; release 20 300",
+    ] {
+        let mut hand = Hand::with_ticket(World::Sample);
+        hand.play(way);
+        hand.rest();
+        assert!(hand.app().dialog.is_none(), "{way} leaves it open");
+        assert_eq!(hand.confirmed(), 0, "{way}");
+    }
+}
+
+#[test]
+fn what_is_blocked_can_not_be_sent() {
+    for world in [World::Sample, World::Live] {
+        let mut hand = Hand::new(world);
+        hand.play("open NVDA; tickets blocked; click 주문 가능 금액의 10%; rest");
+        hand.play("click 주문 확인; rest");
+        assert!(hand.has("주문 가능 금액이 부족합니다."));
+        assert!(!hand.has(SEND) && !hand.has(PULL));
+        hand.click("돌아가기");
+        assert!(hand.app().dialog.is_none());
+        assert_eq!(hand.confirmed(), 0);
+    }
+}
+
+#[test]
+fn what_is_over_has_to_be_checked_again() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("open NVDA; tickets over; click 주문 가능 금액의 10%; rest");
+    hand.play("click 주문 확인; rest");
+    assert!(!hand.has(PULL));
+    hand.engine.change_tickets(|_| {});
+    hand.click("다시 확인하기");
+    hand.rest();
+    let drafts = hand.drafts();
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(drafts[0], drafts[1]);
+    assert_eq!(hand.confirmed(), 0);
+    assert!(hand.has(PULL));
+}
+
+/// A ticket belongs to the kind of money that it was checked for.
+#[test]
+fn a_ticket_never_outlives_its_kind_of_money() {
+    let mut hand = Hand::with_ticket(World::Live);
+    hand.engine.push(vs_core::Event::Mode(TradeMode::Paper));
+    hand.rest();
+    assert!(hand.app().dialog.is_none());
+    // One that comes too late isn't shown either.
+    hand.play("click 주문 가능 금액의 10%; rest");
+    let ticket = hand.engine.live_ticket(&hand.drafts()[0]);
+    assert_eq!(ticket.mode, TradeMode::Live);
+    hand.engine.push(vs_core::Event::Ticket(Box::new(ticket)));
+    hand.rest();
+    assert!(hand.app().dialog.is_none());
+    assert_eq!(hand.confirmed(), 0);
+}
+
+#[test]
+fn a_price_of_the_book_is_taken_over() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; click 시장가; rest; click 매수 호가 172.33; rest");
+    hand.play("focus 주문 수량; text 1; click 주문 확인; rest");
+    assert_eq!(hand.drafts()[0].price, OrderPrice::Limit(dec!(172.33)));
+}
+
+#[test]
+fn american_stocks_are_bought_for_an_amount_of_dollars() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; click 금액으로 주문; rest; focus 주문 금액; text 50.5; rest");
+    hand.play("click 주문 확인; rest");
+    let drafts = hand.drafts();
+    assert_eq!(drafts[0].size, OrderSize::Amount(dec!(50.5)));
+    assert_eq!(drafts[0].price, OrderPrice::Market);
+    assert!(hand.texts().iter().any(|t| t.contains("$50.50")));
+    // There is no such thing in Korea.
+    hand.play("key Escape; rest; open 005930");
+    assert!(!hand.has("금액으로 주문"));
+}
+
+#[test]
+fn whatever_can_order_says_whose_money_it_is() {
+    tour(crate::LEAST, false, |hand, _| {
+        let is_live = hand.app().store.mode == TradeMode::Live;
+        let line = match is_live {
+            true => "실거래 · 실제 돈으로 주문합니다",
+            false => "모의투자 · 실제 주문이 아닙니다",
+        };
+        let mut wrong = Vec::new();
+        if hand.has_control(CHECK) && !hand.has(line) {
+            wrong.push(format!("nothing says '{line}'"));
+        }
+        for name in hand.names() {
+            let is_slider = name.starts_with("밀어서");
+            if is_slider && !["실제", "실거래"].iter().any(|w| name.contains(w)) {
+                wrong.push(format!("'{name}' moves real money and doesn't say so"));
+            }
+            // A click is never enough for it.
+            if is_live && name.contains("주문 넣기") {
+                wrong.push(format!("'{name}' is there while real money is used"));
+            }
+        }
+        wrong
+    });
+}
+
+// --- Real money ---------------------------------------------------------------
+
+#[test]
+fn switching_to_real_money_takes_a_pull() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("click 거래 방식: 실거래; rest; click 모의투자로 돌아가기; rest");
+    assert_eq!(hand.app().store.mode, TradeMode::Paper);
+    hand.engine.forget();
+    hand.play("click 거래 방식: 모의투자; rest");
+    hand.try_everything_but_pulling("밀어서 실거래 켜기");
+    assert!(!hand.has_traded());
+    hand.pull("밀어서 실거래 켜기", 1.0);
+    hand.rest();
+    assert!(hand.sent().contains(&Command::SetMode(TradeMode::Live)));
+    assert!(hand.has("거래 방식: 실거래"));
+}
+
+#[test]
+fn without_an_account_there_is_no_real_money() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("click 거래 방식: 모의투자; rest");
+    assert!(!hand.has("밀어서 실거래 켜기"));
+    hand.play("click 설정에서 연결하기; rest");
+    assert_eq!(hand.app().page, Page::Settings);
+    assert!(!hand.has_traded());
+}
+
+#[test]
+fn everything_can_be_stopped_from_everywhere() {
+    for script in [
+        "page 홈",
+        "open NVDA",
+        "page 매매",
+        "page 뉴스",
+        "page 설정",
+        "page 홈; key ctrl+K; rest",
+        "page 홈; key ctrl+J; rest",
+        "page 홈; click 거래 방식: 실거래; rest",
+        "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+        "page 매매; enter 규칙 만들기; rest",
+        "page 매매; enter 애플 손절·익절 삭제; rest",
+    ] {
+        let with_the_mouse: fn(&mut Hand) = |hand| {
+            // The one above a sheet is the last one.
+            let place = *hand.places("모두 중지").last().expect("a button");
+            hand.click_at(place.center());
+        };
+        let with_keys: fn(&mut Hand) =
+            |hand| hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+        for stop in [with_the_mouse, with_keys] {
+            let mut hand = Hand::new(World::Live);
+            hand.play(script);
+            stop(&mut hand);
+            let sent = hand.sent();
+            let stops = sent.iter().filter(|c| **c == Command::StopAll);
+            assert_eq!(stops.count(), 1, "{script}");
+            hand.rest();
+            assert!(!hand.app().is_covered(), "{script}");
+            assert_eq!(hand.app().store.mode, TradeMode::Paper, "{script}");
+            assert!(hand.app().stop_place.is_none(), "{script}");
+        }
+    }
+}
+
+// --- Rules ----------------------------------------------------------------------
+
+#[test]
+fn a_rule_for_real_money_is_explained_and_pulled() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest");
+    hand.click("다음: 실거래 규칙 확인");
+    hand.rest();
+    assert!(hand.has("앱을 닫거나 컴퓨터를 꺼도 계속 실행됩니다."));
+    assert!(hand.has("조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다."));
+    let slide = "밀어서 실제 매수 규칙 시작";
+    hand.try_everything_but_pulling(slide);
+    assert!(!hand.has_traded());
+    hand.pull(slide, 1.0);
+    hand.rest();
+    let sent = hand.sent();
+    let rules = sent.iter().filter(|c| matches!(c, Command::CreateRule(_)));
+    assert_eq!(rules.count(), 1);
+}
+
+#[test]
+fn a_rule_for_real_money_only_goes_on_after_a_pull() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("page 매매; enter 애플 손절·익절 일시 정지; rest");
+    let paused = Command::SetRuleActive("l-r".into(), false);
+    assert_eq!(hand.sent().last(), Some(&paused));
+    hand.play("enter 애플 손절·익절 다시 시작; rest");
+    hand.try_everything_but_pulling("밀어서 실거래 규칙 시작");
+    assert!(!hand.has_traded());
+    hand.pull("밀어서 실거래 규칙 시작", 1.0);
+    let active = Command::SetRuleActive("l-r".into(), true);
+    assert_eq!(hand.sent().last(), Some(&active));
+}
+
+#[test]
+fn a_rule_on_paper_is_created_from_the_form() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; click 모의 규칙 만들기; rest");
+    let sent = hand.sent();
+    let Some(Command::CreateRule(draft)) = sent.last() else {
+        panic!("no rule but {:?}", sent.last());
+    };
+    assert_eq!(draft.symbol, Symbol::new("NVDA"));
+    assert!(matches!(draft.trigger, Trigger::PriceAtMost(_)));
+    let rules = &hand.app().store.rules;
+    assert!(
+        rules
+            .iter()
+            .any(|r| r.draft == *draft && r.state == RuleState::Watching)
+    );
+    assert!(hand.app().dialog.is_none());
+}
+
+#[test]
+fn deleting_asks_first() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("page 매매; enter 애플 손절·익절 삭제; rest");
+    let delete = Command::DeleteRule("l-r".into());
+    assert!(!hand.sent().contains(&delete));
+    hand.play("click 취소; rest");
+    assert!(!hand.sent().contains(&delete));
+    hand.play("enter 애플 손절·익절 삭제; rest; click 삭제; rest");
+    assert!(hand.sent().contains(&delete));
+}

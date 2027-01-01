@@ -1,5 +1,7 @@
 //! The state of the app, and the order of what happens in a frame.
 
+mod ai;
+mod ask;
 mod figures;
 mod home;
 mod news;
@@ -18,12 +20,12 @@ mod trade;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, CentralPanel, Context, FocusDirection, Frame, Id, Key, Modifiers, Order, Popup, Rect, Ui,
-    emath::TSTransform, vec2,
+    self, CentralPanel, Context, FocusDirection, Frame, Id, Key, Modifiers, Order, Popup, Rect,
+    Sense, Ui, emath::TSTransform, vec2,
 };
 use vs_core::{
-    Command, Country, Event, Link, OrderDraft, Origin, Service, Side, Source, Store, Symbol, Time,
-    Tone, TradeMode,
+    AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Service,
+    Side, Source, Store, Symbol, Time, Tone, TradeMode,
 };
 
 use crate::theme;
@@ -70,6 +72,10 @@ pub(crate) enum Act {
     Search,
     /// Asks the engine to check an order. Its ticket opens a sheet.
     Check(OrderDraft),
+    /// Asks the assistant for something.
+    Explain(AiTask),
+    /// Goes to where its answer is shown.
+    Read(AiTask),
     Tell(Tone, String, String),
 }
 
@@ -127,13 +133,19 @@ pub struct App {
     news: news::State,
     settings: settings::State,
     search: Option<search::State>,
+    question: Option<ask::State>,
     dialog: Option<Dialog>,
     dialog_is_new: bool,
     /// The place of what has opened it.
     dialog_from: Option<Rect>,
     search_place: Rect,
+    question_place: Rect,
     stop_place: Option<Rect>,
     notices: notices::Notices,
+    /// How often the assistant was asked, which also numbers what it does.
+    asked: AiJobId,
+    /// Answers that nobody has looked at yet.
+    unread: Vec<AiJobId>,
     /// Missing when the graphics card cannot do it.
     glass: Option<Arc<Glass>>,
     /// When to ask again whether anything may move.
@@ -175,12 +187,16 @@ impl App {
             news: news::State::default(),
             settings: settings::State::default(),
             search: None,
+            question: None,
             dialog: None,
             dialog_is_new: false,
             dialog_from: None,
             search_place: Rect::NOTHING,
+            question_place: Rect::NOTHING,
             stop_place: None,
             notices: notices::Notices::default(),
+            asked: 0,
+            unread: Vec::new(),
             glass: None,
             animations_at: 0.0,
             still: None,
@@ -192,6 +208,9 @@ impl App {
     fn poll(&mut self, ctx: &Context) {
         for event in self.service.poll() {
             let mode = self.store.mode;
+            if let Event::Ai(job) = &event {
+                self.answered(ctx, job);
+            }
             match self.store.apply(event) {
                 Some(Event::Ticket(ticket)) => self.show_ticket(*ticket),
                 Some(Event::Message {
@@ -207,6 +226,34 @@ impl App {
             if self.store.mode != mode {
                 self.mode_changed();
             }
+        }
+    }
+
+    /// Says that an answer is there, if the user has gone somewhere else in the meantime.
+    fn answered(&mut self, ctx: &Context, job: &AiJob) {
+        let name = || ai::title(&self.store, &job.task);
+        let (tone, title, detail) = match &job.state {
+            _ if self.is_read(&job.task) => return,
+            AiState::Done(_) => (Tone::Done, "답변이 준비됐습니다", name()),
+            AiState::Failed(why) => (Tone::Problem, "답변을 받지 못했습니다", why.clone()),
+            AiState::Working | AiState::Canceled => return,
+        };
+        let task = job.task.clone();
+        self.notices.add_link(ctx, tone, title.into(), detail, task);
+        self.unread.push(job.id);
+    }
+
+    /// Whether the answer to this is on the screen, or right behind a sheet.
+    fn is_read(&self, task: &AiTask) -> bool {
+        match task {
+            AiTask::Company(symbol) | AiTask::Filing(symbol, _) => {
+                let is_there = self.page == Page::Stock && self.symbol.as_ref() == Some(symbol);
+                is_there && self.stock.reads(symbol, task)
+            }
+            AiTask::Briefing => self.page == Page::News && self.news.has_briefing(),
+            AiTask::Ask(..) => self.question.as_ref().is_some_and(|q| q.shows(task)),
+            // The form takes it over.
+            AiTask::Rule(..) => true,
         }
     }
 
@@ -240,6 +287,7 @@ impl App {
 
     fn open(&mut self, dialog: Dialog) {
         self.search = None;
+        self.question = None;
         self.dialog = Some(dialog);
         self.dialog_is_new = true;
         self.dialog_from = None;
@@ -278,7 +326,43 @@ impl App {
                 self.order.asked_at = ctx.input(|i| i.time);
                 self.service.send(Command::CheckOrder(draft));
             }
+            Act::Explain(task) => self.explain(task),
+            Act::Read(task) => self.read(task),
             Act::Tell(tone, title, detail) => self.notices.add(ctx, tone, title, detail),
+        }
+    }
+
+    fn explain(&mut self, task: AiTask) {
+        self.asked += 1;
+        let job = AiJob {
+            id: self.asked,
+            task: task.clone(),
+            asked: crate::now(),
+            state: AiState::Working,
+        };
+        // The engine says so, too, but the button has to answer at once.
+        self.store.apply(Event::Ai(job));
+        self.service.send(Command::AskAi(self.asked, task));
+    }
+
+    /// Shows what the assistant has answered, at the place that it is about.
+    fn read(&mut self, task: AiTask) {
+        match &task {
+            AiTask::Company(symbol) | AiTask::Filing(symbol, _) => {
+                let symbol = symbol.clone();
+                self.choose(symbol.clone());
+                self.go(Page::Stock);
+                self.stock.read(symbol, task);
+            }
+            AiTask::Briefing => {
+                self.go(Page::News);
+                self.news.brief();
+            }
+            AiTask::Ask(..) if self.dialog.is_none() => {
+                self.open_question();
+                self.question = self.question.take().map(|q| q.with(task));
+            }
+            AiTask::Ask(..) | AiTask::Rule(..) => {}
         }
     }
 
@@ -326,8 +410,21 @@ impl App {
         self.recent.truncate(MOST);
     }
 
+    fn open_question(&mut self) {
+        if ai::is_on(&self.store) && self.dialog.is_none() && self.question.is_none() {
+            self.search = None;
+            let is_there = matches!(self.page, Page::Stock | Page::Trade);
+            self.question = Some(ask::State::new(self.symbol.clone(), is_there));
+        }
+    }
+
+    /// Whether a sheet lies above the page.
+    fn is_covered(&self) -> bool {
+        self.dialog.is_some() || self.search.is_some() || self.question.is_some()
+    }
+
     fn open_search(&mut self) {
-        if self.dialog.is_none() && self.search.is_none() {
+        if !self.is_covered() {
             // Where orders are made only the stock changes, not the page.
             let is_for_order = self.page == Page::Trade;
             self.search = Some(search::State::new(self.recent.clone(), is_for_order));
@@ -339,10 +436,11 @@ impl App {
         self.service.send(Command::StopAll);
         self.dialog = None;
         self.search = None;
+        self.question = None;
     }
 
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
-    /// the previous one.
+    /// the previous one. Ctrl+K finds a stock, and Ctrl+J next to it asks a question.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
@@ -355,12 +453,24 @@ impl App {
             return;
         }
         if pressed(Modifiers::COMMAND, Key::K) {
-            match self.search.take() {
-                Some(_) => sheet::closed(ctx),
-                None => self.open_search(),
+            let was_open = self.search.take().is_some();
+            if self.question.take().is_some() || was_open {
+                sheet::closed(ctx);
+            }
+            if !was_open {
+                self.open_search();
             }
         }
-        if self.search.is_some() {
+        if pressed(Modifiers::COMMAND, Key::J) {
+            let was_open = self.question.take().is_some();
+            if self.search.take().is_some() || was_open {
+                sheet::closed(ctx);
+            }
+            if !was_open {
+                self.open_question();
+            }
+        }
+        if self.is_covered() {
             return;
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
@@ -385,8 +495,13 @@ impl App {
     // --- A frame --------------------------------------------------------------
 
     fn show(&mut self, ctx: &Context) {
+        /// Nothing fits into less, which would only give parts a negative size.
+        const LEAST: f32 = 200.0;
         self.watch_animations(ctx);
         self.poll(ctx);
+        if ctx.content_rect().size().min_elem() < LEAST {
+            return;
+        }
         clicks::begin(ctx);
         let before = self.page;
         self.keys(ctx);
@@ -400,8 +515,20 @@ impl App {
         }
         self.show_sheets(ctx);
         self.stop_above_sheets(ctx);
-        self.notices.show(ctx);
+        if let Some(task) = self.notices.show(ctx) {
+            self.read(task);
+        }
+        self.forget_read();
         motion::fade(ctx, Order::Foreground);
+    }
+
+    fn forget_read(&mut self) {
+        let mut unread = std::mem::take(&mut self.unread);
+        unread.retain(|id| {
+            let job = self.store.ai_jobs.iter().find(|job| job.id == *id);
+            job.is_some_and(|job| !self.is_read(&job.task))
+        });
+        self.unread = unread;
     }
 
     /// The page and what floats above it.
@@ -480,7 +607,18 @@ impl App {
         if response.clicked() {
             self.open_search();
         }
-        chrome::live_edge(ui, window, self.store.mode == TradeMode::Live);
+        if ai::is_on(&self.store) {
+            self.question_place = chrome::question_place(search);
+            let mut jobs = self.store.ai_jobs.iter();
+            let working = jobs.rfind(|job| job.state == AiState::Working);
+            let asking = chrome::Asking {
+                seconds: working.map(|job| ai::seconds(ui.ctx(), crate::now(), job)),
+                is_unread: !self.unread.is_empty(),
+            };
+            if chrome::question_end(ui, self.question_place, &asking).clicked() {
+                self.open_question();
+            }
+        }
     }
 
     fn mode(&mut self, ui: &mut Ui, place: Rect) {
@@ -529,15 +667,17 @@ impl App {
 
     /// The button that ends live trading stays in reach while a sheet covers the rest.
     fn stop_above_sheets(&mut self, ctx: &Context) {
-        let is_covered = self.dialog.is_some() || self.search.is_some();
+        let is_covered = self.is_covered();
         let Some(place) = self.stop_place.filter(|_| is_covered) else {
             return;
         };
         let shown = egui::Area::new(Id::new("stop above"))
             .order(Order::Tooltip)
+            // The button has the focus, not the place around it.
+            .sense(Sense::hover())
             .fixed_pos(place.min)
             .fade_in(false)
-            .show(ctx, |ui| chrome::stop_button().show(ui).clicked());
+            .show(ctx, |ui| chrome::stop_above(ui).clicked());
         if shown.inner {
             self.stop_all();
             sheet::closed(ctx);
@@ -545,8 +685,7 @@ impl App {
     }
 
     fn show_sheets(&mut self, ctx: &Context) {
-        let is_open = self.dialog.is_some() || self.search.is_some();
-        sheet::dim(ctx, is_open);
+        sheet::dim(ctx, self.is_covered());
         let mut cx = Cx {
             store: &self.store,
             now: crate::now(),
@@ -555,6 +694,13 @@ impl App {
         if let Some(mut state) = self.search.take() {
             if search::show(ctx, &mut cx, &mut state, self.search_place) {
                 self.search = Some(state);
+            } else {
+                sheet::closed(ctx);
+            }
+        }
+        if let Some(mut state) = self.question.take() {
+            if ask::show(ctx, &mut cx, &mut state, &self.unread, self.question_place) {
+                self.question = Some(state);
             } else {
                 sheet::closed(ctx);
             }

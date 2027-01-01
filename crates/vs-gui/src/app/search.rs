@@ -3,8 +3,7 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Context, Id, Key, Modifiers, Rect, ScrollArea, Sense, Ui, WidgetInfo, WidgetType, pos2,
-    vec2,
+    Align2, Context, Id, Key, Modifiers, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{Command, Country, Stock, Store, Symbol};
 
@@ -206,33 +205,29 @@ fn list(
         return false;
     }
     let mut is_opened = false;
-    ScrollArea::vertical()
-        .id_salt("found")
-        .max_height(height)
-        .min_scrolled_height(height)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut index = 0;
-            for line in lines {
-                match line {
-                    Line::Title(title) => {
-                        let size = vec2(ui.available_width(), 30.0);
-                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        let at = pos2(rect.left() + 10.0, rect.center().y + 2.0);
-                        let font = theme::semibold(12.5);
-                        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::MUTED);
+    sheet::scroll(ui, "found", height, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut index = 0;
+        for line in lines {
+            match line {
+                Line::Title(title) => {
+                    let size = vec2(ui.available_width(), 30.0);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let at = pos2(rect.left() + 10.0, rect.center().y + 2.0);
+                    let font = theme::semibold(12.5);
+                    text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::MUTED);
+                }
+                Line::Stock(symbol, stock) => {
+                    let is_chosen = index == state.chosen;
+                    if row(ui, cx, symbol, *stock, is_chosen, has_moved) {
+                        state.open(cx, symbol);
+                        is_opened = true;
                     }
-                    Line::Stock(symbol, stock) => {
-                        let is_chosen = index == state.chosen;
-                        if row(ui, cx, symbol, *stock, is_chosen, has_moved) {
-                            state.open(cx, symbol);
-                            is_opened = true;
-                        }
-                        index += 1;
-                    }
+                    index += 1;
                 }
             }
-        });
+        }
+    });
     is_opened
 }
 
@@ -256,12 +251,17 @@ fn row(
     let touch = Touch::of(ui, &response);
     let round = eframe::egui::CornerRadius::from(theme::RADIUS + 1.0);
     let fill = if is_chosen {
-        theme::FILL_HOVER
+        theme::TRACK
     } else {
-        touch.veil()
+        touch.shade()
     };
-    ui.painter()
-        .rect_filled(rect.shrink2(vec2(0.0, 1.0)), round, fill);
+    let painter = ui.painter();
+    painter.rect_filled(rect.shrink2(vec2(0.0, 1.0)), round, fill);
+    if is_chosen {
+        let at = rect.left_center() + vec2(7.0, 0.0);
+        let mark = Rect::from_center_size(at, vec2(3.0, 24.0));
+        painter.rect_filled(mark, 1.5, theme::TEXT);
+    }
     if is_chosen && has_moved {
         ui.scroll_to_rect(rect, None);
     }
@@ -302,7 +302,7 @@ fn row(
     }
     let is_watched = store.is_watched(symbol);
     let (icon, label, color) = if is_watched {
-        (Icon::StarFilled, format!("{name} 관심 해제"), theme::ACCENT)
+        (Icon::StarFilled, format!("{name} 관심 해제"), theme::TEXT)
     } else {
         (Icon::Star, format!("{name} 관심 등록"), theme::FAINT)
     };

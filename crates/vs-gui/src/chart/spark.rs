@@ -1,30 +1,21 @@
 //! Small lines that only show a direction.
 
-use std::cmp::Ordering;
-
 use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use crate::ui::widgets::Trend;
+use crate::theme;
 
-/// A line through the values, as high as the place, in the color of where they went. A
-/// faint line shows where they came from, as a change without it says little.
+/// A line through the values, as high as the place. A faint line shows where they came
+/// from, as a change without it says little. It has no color: the change next to it has one,
+/// and that may be about another time.
 pub fn line(painter: &Painter, rect: Rect, values: &[f32]) {
     let known = || values.iter().copied().filter(|v| v.is_finite());
     let (low, high) = known().fold((f32::MAX, f32::MIN), |(low, high), v| {
         (low.min(v), high.max(v))
     });
-    let Some((base, end)) = known().next().zip(known().next_back()) else {
+    let Some(base) = known().next().filter(|_| values.len() > 1) else {
         return;
     };
-    if values.len() < 2 {
-        return;
-    }
-    let trend = match end.total_cmp(&base) {
-        Ordering::Greater => Trend::Up,
-        Ordering::Less => Trend::Down,
-        Ordering::Equal => Trend::Flat,
-    };
-    let color = trend.mark();
+    let color = theme::DATA;
     let range = (high - low).max(high.abs() * 1e-5).max(f32::MIN_POSITIVE);
     let y = |v: f32| rect.bottom() - (v - low) / range * rect.height();
     let last = (values.len() - 1) as f32;
@@ -45,7 +36,7 @@ pub fn line(painter: &Painter, rect: Rect, values: &[f32]) {
     painter.add(area(
         &points,
         bottom,
-        [color.gamma_multiply(0.22), Color32::TRANSPARENT],
+        [color.gamma_multiply(0.14), Color32::TRANSPARENT],
     ));
     painter.add(Shape::line(points.clone(), Stroke::new(1.5, color)));
     if let Some(end) = points.last() {

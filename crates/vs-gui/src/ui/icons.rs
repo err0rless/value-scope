@@ -33,6 +33,8 @@ pub enum Icon {
     Play,
     Pause,
     Stop,
+    /// Something that can't be done.
+    Blocked,
     Trash,
     /// Trades by itself.
     Bolt,
@@ -49,6 +51,10 @@ pub enum Icon {
     Owner,
     Notice,
     Other,
+    /// Lines go through a lens and meet in one point: what an assistant does.
+    Focus,
+    /// Sends what was written.
+    Send,
 }
 
 /// Draws on a grid.
@@ -252,6 +258,10 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.block([9.4, 3.0, 12.2, 13.0], 1.0);
         }
         Icon::Stop => pen.block([3.4, 3.4, 12.6, 12.6], 2.0),
+        Icon::Blocked => {
+            pen.circle(8.0, 8.0, 6.0);
+            pen.line(&[(3.9, 12.1), (12.1, 3.9)]);
+        }
         Icon::Trash => {
             pen.line(&[(2.8, 4.4), (13.2, 4.4)]);
             pen.line(&[(6.1, 4.4), (6.1, 2.4), (9.9, 2.4), (9.9, 4.4)]);
@@ -343,6 +353,18 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             for x in [3.4, 8.0, 12.6] {
                 pen.dot(x, 8.0, 1.35);
             }
+        }
+        Icon::Focus => {
+            // Both sides of the lens are parts of circles around points far to the side.
+            pen.arc((-2.1, 8.0), 9.0, -44.0, 44.0);
+            pen.arc((10.9, 8.0), 9.0, 136.0, 224.0);
+            pen.line(&[(8.4, 4.4), (11.4, 6.5)]);
+            pen.line(&[(8.4, 11.6), (11.4, 9.5)]);
+            pen.dot(13.4, 8.0, 1.6);
+        }
+        Icon::Send => {
+            pen.line(&[(8.0, 13.2), (8.0, 3.0)]);
+            pen.line(&[(3.8, 7.2), (8.0, 3.0), (12.2, 7.2)]);
         }
     }
 }

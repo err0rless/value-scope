@@ -6,8 +6,9 @@ use eframe::egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Galley, Layout, Pos2, Rect, Response, Sense,
     Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{Link, News, Origin, Source, Store, Symbol, Topic};
+use vs_core::{AiJob, AiTask, Link, News, Origin, Source, Store, Symbol, Topic};
 
+use super::ai::{self, Ask, Place};
 use super::{Act, Cx};
 use crate::format;
 use crate::theme;
@@ -21,6 +22,18 @@ use crate::ui::widgets::{Choice, Touch, focus_ring, put_tag, sample_tag, segment
 pub(super) struct State {
     topic: Option<Topic>,
     order: By,
+    /// What the news mean for the stocks of the user stands above them.
+    is_briefed: bool,
+}
+
+impl State {
+    pub fn brief(&mut self) {
+        self.is_briefed = true;
+    }
+
+    pub fn has_briefing(&self) -> bool {
+        self.is_briefed
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -45,9 +58,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
         ui,
         ("news", state.topic.map(|t| t as u8)),
         area,
-        1180.0,
+        page::centered(area, 1180.0),
         |ui| {
             header(ui, cx, state);
+            briefing(ui, cx, state);
             let is_listed = |n: &&News| state.topic.is_none_or(|topic| n.topics.contains(&topic));
             let mut list: Vec<&News> = cx.store.news.iter().filter(is_listed).collect();
             if list.is_empty() {
@@ -83,7 +97,30 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     );
 }
 
-fn header(ui: &mut Ui, cx: &Cx, state: &mut State) {
+/// The answer, as long as it is on and hasn't been canceled.
+fn briefing_job<'a>(store: &'a Store, state: &State) -> Option<&'a AiJob> {
+    let job = ai::find(store, &AiTask::Briefing)?;
+    (ai::is_on(store) && state.is_briefed).then_some(job)
+}
+
+fn briefing(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let store = cx.store;
+    let Some(job) = briefing_job(store, state) else {
+        return;
+    };
+    let place = Place {
+        title: "내 종목 브리핑",
+        leave: "브리핑 닫기",
+        is_sample: store.news.iter().any(|n| n.origin == Origin::Sample),
+        is_wide: true,
+        ..Place::default()
+    };
+    if ai::tray(ui, cx, job, &place) {
+        state.is_briefed = false;
+    }
+}
+
+fn header(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let store = cx.store;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
     let at = pos2(rect.left() + 4.0, rect.center().y);
@@ -128,6 +165,19 @@ fn header(ui: &mut Ui, cx: &Cx, state: &mut State) {
         segmented(ui, &mut state.order, &orders, theme::CONTROL_HEIGHT, None);
         let height = theme::CONTROL_HEIGHT;
         segmented(ui, &mut state.topic, &choices, height, None);
+        if ai::is_on(store) {
+            let is_open = briefing_job(store, state).is_some();
+            let ask = Ask {
+                text: "내 종목 브리핑",
+                name: "AI로 내 종목 브리핑",
+                task: AiTask::Briefing,
+                is_open,
+                is_plain: false,
+            };
+            if ask.show(ui, cx) {
+                state.is_briefed = !is_open;
+            }
+        }
     });
 }
 
@@ -257,9 +307,9 @@ pub(super) fn paint_importance(ui: &Ui, left: Pos2, importance: u8) {
         let x = left.x + i as f32 * 4.6;
         let bar = Rect::from_min_max(pos2(x, left.y + 6.0 - height), pos2(x + 3.0, left.y + 6.0));
         let color = if i < lit {
-            theme::ACCENT
+            theme::DATA
         } else {
-            Color32::from_white_alpha(0x28)
+            Color32::from_white_alpha(0x1e)
         };
         ui.painter().rect_filled(bar, 1.0, color);
     }
@@ -272,7 +322,7 @@ fn tags(ui: &mut Ui, left: Pos2, end: f32, news: &News, from: f32) {
         if x + tag_width(ui, reason) > end {
             return;
         }
-        x = put_tag(ui, pos2(x, left.y), reason, theme::MUTED, true) + 6.0;
+        x = put_tag(ui, pos2(x, left.y), reason) + 6.0;
     }
 }
 

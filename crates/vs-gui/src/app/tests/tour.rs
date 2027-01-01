@@ -1,0 +1,249 @@
+//! Everything that can be on the screen, for what has to be true everywhere.
+
+use super::*;
+
+/// What it is, in which world, and how to get there.
+pub type Stop = (&'static str, World, &'static str);
+
+/// Made for the smallest window, where some of it has to be scrolled to.
+pub const TOUR: &[Stop] = &[
+    ("home", World::Sample, "page 홈"),
+    ("the end of home", World::Sample, "page 홈; scroll -99"),
+    (
+        "home in dollars",
+        World::Sample,
+        "page 홈; click 달러로 보기; rest",
+    ),
+    ("home with real money", World::Live, "page 홈"),
+    ("home without anything", World::Empty, "page 홈"),
+    ("home without a connection", World::Broken, "page 홈"),
+    ("home with everything", World::Extreme, "page 홈"),
+    ("a stock that is held", World::Sample, "open AAPL"),
+    ("its middle", World::Sample, "open AAPL; scroll -10"),
+    ("its end", World::Sample, "open AAPL; scroll -99"),
+    ("a stock that is not held", World::Sample, "open NVDA"),
+    ("a Korean stock", World::Sample, "open 005930; scroll -12"),
+    (
+        "the crosshair",
+        World::Sample,
+        "open NVDA; move 300 330; rest",
+    ),
+    (
+        "a figure and what it means",
+        World::Sample,
+        "open NVDA; move 120 540; rest; run 60",
+    ),
+    (
+        "a large chart",
+        World::Sample,
+        "open NVDA; click 차트 크게 보기; rest",
+    ),
+    ("a stock without anything", World::Empty, "open NVDA"),
+    ("a stock without a connection", World::Broken, "open NVDA"),
+    ("the strangest stock", World::Extreme, "open NVDA"),
+    ("its strange end", World::Extreme, "open NVDA; scroll -99"),
+    ("a stock for real money", World::Live, "open NVDA"),
+    ("orders", World::Sample, "page 매매"),
+    ("rules", World::Sample, "page 매매; scroll -10"),
+    (
+        "the end of the orders",
+        World::Sample,
+        "page 매매; scroll -99",
+    ),
+    ("orders for real money", World::Live, "page 매매"),
+    ("rules for real money", World::Live, "page 매매; scroll -10"),
+    ("orders without anything", World::Empty, "page 매매"),
+    ("endless orders", World::Extreme, "page 매매"),
+    ("news", World::Sample, "page 뉴스"),
+    (
+        "the end of the news",
+        World::Sample,
+        "page 뉴스; scroll -99",
+    ),
+    ("no news", World::Empty, "page 뉴스"),
+    ("no connection for news", World::Broken, "page 뉴스"),
+    ("endless news", World::Extreme, "page 뉴스"),
+    ("settings", World::Sample, "page 설정"),
+    (
+        "the middle of the settings",
+        World::Sample,
+        "page 설정; scroll -8",
+    ),
+    (
+        "the end of the settings",
+        World::Sample,
+        "page 설정; scroll -99",
+    ),
+    ("settings of an account", World::Live, "page 설정"),
+    ("settings with problems", World::Broken, "page 설정"),
+    (
+        "assistants with problems",
+        World::Broken,
+        "page 설정; enter Codex; scroll -99",
+    ),
+    ("the search", World::Sample, "page 홈; key ctrl+K; rest"),
+    (
+        "a stock that is searched for",
+        World::Sample,
+        "page 홈; key ctrl+K; rest; text 애플; rest",
+    ),
+    (
+        "a search without a result",
+        World::Sample,
+        "page 홈; key ctrl+K; rest; text qqqq; rest",
+    ),
+    (
+        "what paper trading is",
+        World::Sample,
+        "page 홈; click 거래 방식: 모의투자; rest",
+    ),
+    (
+        "what live trading is",
+        World::Live,
+        "page 홈; click 거래 방식: 실거래; rest",
+    ),
+    (
+        "a ticket",
+        World::Sample,
+        "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+    ),
+    (
+        "a ticket to sell",
+        World::Sample,
+        "open AAPL; click 매도; rest; click 보유 수량의 50%; rest; click 주문 확인; rest",
+    ),
+    (
+        "a ticket for real money",
+        World::Live,
+        "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+    ),
+    (
+        "a ticket that is blocked",
+        World::Live,
+        "open NVDA; tickets blocked; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+    ),
+    (
+        "a ticket that is over",
+        World::Live,
+        "open NVDA; tickets over; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+    ),
+    (
+        "an order for an amount",
+        World::Live,
+        "open NVDA; click 금액으로 주문; rest; click 주문 가능 금액의 25%; rest",
+    ),
+    (
+        "a new rule",
+        World::Sample,
+        "page 매매; enter 규칙 만들기; rest",
+    ),
+    (
+        "a new rule for real money",
+        World::Live,
+        "page 매매; enter 규칙 만들기; rest",
+    ),
+    (
+        "a rule to confirm",
+        World::Live,
+        "page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest",
+    ),
+    (
+        "a rule that goes on",
+        World::Live,
+        "page 매매; enter 애플 손절·익절 일시 정지; rest; enter 애플 손절·익절 다시 시작; rest",
+    ),
+    (
+        "the end of a rule",
+        World::Live,
+        "page 매매; enter 애플 손절·익절 삭제; rest",
+    ),
+    (
+        "an answer about a company",
+        World::Sample,
+        "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
+    ),
+    (
+        "the longest answer",
+        World::Sample,
+        "open NVDA; endless 9 company NVDA; read company NVDA; run 400",
+    ),
+    (
+        "the end of an answer",
+        World::Sample,
+        "open NVDA; answer 9 company NVDA; read company NVDA; move 300 400; wheel -4; rest",
+    ),
+    (
+        "a summary on its way",
+        World::Sample,
+        "open NVDA; working 9 filing NVDA 1; read filing NVDA 1",
+    ),
+    (
+        "a summary that failed",
+        World::Sample,
+        "open NVDA; failed 9 filing NVDA 1; read filing NVDA 1; run 400",
+    ),
+    (
+        "a briefing",
+        World::Sample,
+        "page 뉴스; answer 9 briefing; read briefing; run 400",
+    ),
+    (
+        "questions",
+        World::Sample,
+        "open NVDA; answer 9 company NVDA; key ctrl+J; rest",
+    ),
+    (
+        "a question on its way",
+        World::Sample,
+        "open NVDA; working 9 ask NVDA 이유?; read ask NVDA 이유?",
+    ),
+    (
+        "an answer to a question",
+        World::Sample,
+        "open NVDA; answer 9 ask NVDA 이유?; read ask NVDA 이유?; rest",
+    ),
+    (
+        "messages",
+        World::Sample,
+        "page 홈; say 주문했습니다/엔비디아 1주 매수; say !연결할 수 없습니다/잠시 뒤 다시 시도합니다.; rest",
+    ),
+    (
+        "an answer that is ready",
+        World::Sample,
+        "page 홈; answer 9 company NVDA; rest",
+    ),
+];
+
+/// Visits all of it, several at the same time. `look` is given the screen if the system can
+/// draw, and returns what is wrong.
+pub fn tour(
+    size: [f32; 2],
+    needs_screen: bool,
+    look: impl Fn(&mut Hand, Option<&Screen>) -> Vec<String> + Sync,
+) {
+    const THREADS: usize = 6;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                while let Some((name, world, script)) =
+                    TOUR.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let screen = match needs_screen {
+                        true => Screen::new(size.map(|n| n as u32)),
+                        false => None,
+                    };
+                    let mut hand = Hand::with(*world, size, 1.0, screen.as_ref());
+                    hand.play(script);
+                    let wrong = look(&mut hand, screen.as_ref());
+                    let wrong = wrong.into_iter().map(|text| format!("{name}: {text}"));
+                    found.lock().unwrap().extend(wrong);
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort();
+    assert!(found.is_empty(), "\n{}", found.join("\n"));
+}

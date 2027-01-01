@@ -61,6 +61,10 @@ pub fn sense(enabled: bool) -> Sense {
 
 /// Marks the keyboard focus.
 pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
+    ring_around(ui, response, rect, radius, Stroke::new(2.0, theme::TEXT));
+}
+
+fn ring_around(ui: &Ui, response: &Response, rect: Rect, radius: f32, line: Stroke) {
     /// Room for what floats above the page.
     const AROUND: f32 = 96.0;
     let has_pointer = |ui: &Ui| ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
@@ -68,12 +72,9 @@ pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
         ui.scroll_to_rect(rect.expand2(vec2(0.0, AROUND)), None);
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::from(radius + 2.0),
-            Stroke::new(2.0, theme::ACCENT),
-            StrokeKind::Outside,
-        );
+        let round = CornerRadius::from(radius + 2.0);
+        let painter = ui.painter();
+        painter.rect_stroke(rect.expand(2.0), round, line, StrokeKind::Outside);
     }
 }
 
@@ -119,14 +120,6 @@ impl Trend {
             Self::Flat => theme::FAINT,
         }
     }
-
-    pub fn fill(self) -> Color32 {
-        match self {
-            Self::Up => theme::UP_FILL,
-            Self::Down => theme::DOWN_FILL,
-            Self::Flat => theme::FILL_HOVER,
-        }
-    }
 }
 
 /// An arrow and what has changed, in the color of the direction.
@@ -138,7 +131,8 @@ pub fn paint_change(
     trend: Trend,
     size: f32,
 ) -> Rect {
-    change(ui, at, anchor, text, trend, size, trend.text())
+    let galley = text::number(ui, text, theme::semibold(size));
+    put_change(ui, at, anchor, galley, trend, size)
 }
 
 /// The same in the larger one of two sizes that fits, or cut off.
@@ -153,20 +147,7 @@ pub fn paint_fitted_change(
 ) -> Rect {
     let room = width - size * (ARROW + ARROW_GAP);
     let galley = text::fitted_number(ui, text, theme::semibold, size, least, room);
-    put_change(ui, at, anchor, galley, trend, size, trend.text())
-}
-
-fn change(
-    ui: &Ui,
-    at: Pos2,
-    anchor: Align2,
-    text: &str,
-    trend: Trend,
-    size: f32,
-    color: Color32,
-) -> Rect {
-    let galley = text::number(ui, text, theme::semibold(size));
-    put_change(ui, at, anchor, galley, trend, size, color)
+    put_change(ui, at, anchor, galley, trend, size)
 }
 
 /// The size of the arrow, and the space behind it, as parts of the size of the text.
@@ -180,8 +161,8 @@ fn put_change(
     galley: Arc<Galley>,
     trend: Trend,
     size: f32,
-    color: Color32,
 ) -> Rect {
+    let color = trend.text();
     let (arrow, gap) = if trend == Trend::Flat {
         (0.0, 0.0)
     } else {
@@ -198,37 +179,40 @@ fn put_change(
     rect
 }
 
-/// The same as white text on a round surface, for places without a tray below.
-pub fn change_pill(ui: &mut Ui, before: &str, text: &str, trend: Trend) -> Response {
-    const HEIGHT: f32 = 26.0;
-    let width = pill_width(ui, before, text, trend);
-    let front = text::line(ui, before, theme::regular(12.5));
-    let gap = if before.is_empty() { 0.0 } else { PILL_GAP };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+/// What something is called, and its value behind it. With a direction the value has an
+/// arrow and the color of it.
+pub fn named_value(ui: &mut Ui, name: &str, text: &str, trend: Option<Trend>) -> Response {
+    const HEIGHT: f32 = 24.0;
+    let size = vec2(named_width(ui, name, text, trend), HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| {
-        let text = format!("{before} {text}");
-        WidgetInfo::labeled(WidgetType::Label, true, text.trim())
+        let text = format!("{name} {text}");
+        WidgetInfo::labeled(WidgetType::Label, true, text)
     });
-    let round = CornerRadius::from(HEIGHT / 2.0);
-    ui.painter().rect_filled(rect, round, trend.fill());
-    let left = rect.left_center() + vec2(11.0, 0.0);
-    let white = Color32::WHITE;
-    let end = text::put(ui.painter(), left, Align2::LEFT_CENTER, front, white);
-    let at = pos2(end.right() + gap, rect.center().y);
-    change(ui, at, Align2::LEFT_CENTER, text, trend, PILL_TEXT, white);
+    let left = Align2::LEFT_CENTER;
+    let font = theme::regular(NAMED);
+    let end = text::paint(ui, rect.left_center(), left, name, font, theme::MUTED);
+    let at = pos2(end.right() + NAMED_GAP, rect.center().y);
+    let galley = text::number(ui, text, theme::semibold(NAMED));
+    match trend {
+        Some(trend) => put_change(ui, at, left, galley, trend, NAMED),
+        None => text::put(ui.painter(), at, left, galley, theme::TEXT),
+    };
     response
 }
 
-const PILL_TEXT: f32 = 13.0;
-const PILL_GAP: f32 = 7.0;
+const NAMED: f32 = 13.5;
+const NAMED_GAP: f32 = 7.0;
 
-/// The room that such a surface takes.
-pub fn pill_width(ui: &Ui, before: &str, text: &str, trend: Trend) -> f32 {
-    let front = text::line(ui, before, theme::regular(12.5)).size().x;
-    let number = text::number(ui, text, theme::semibold(PILL_TEXT)).size().x;
-    let arrow = if trend == Trend::Flat { 0.0 } else { 12.0 };
-    let gap = if before.is_empty() { 0.0 } else { PILL_GAP };
-    22.0 + front + gap + arrow + number
+/// The room that both take.
+pub fn named_width(ui: &Ui, name: &str, text: &str, trend: Option<Trend>) -> f32 {
+    let name = text::line(ui, name, theme::regular(NAMED)).size().x;
+    let number = text::number(ui, text, theme::semibold(NAMED)).size().x;
+    let arrow = match trend {
+        None | Some(Trend::Flat) => 0.0,
+        Some(_) => NAMED * (ARROW + ARROW_GAP),
+    };
+    name + NAMED_GAP + arrow + number
 }
 
 /// How much a button wants to be seen.
@@ -242,10 +226,6 @@ pub enum Emphasis {
     /// Buying and selling have the colors of the market.
     Buy,
     Sell,
-    /// About real money.
-    Live,
-    /// Takes something away.
-    Danger,
 }
 
 pub struct Button<'a> {
@@ -342,11 +322,9 @@ impl<'a> Button<'a> {
         }
         let touch = Touch::of(ui, &response);
         let color = match self.emphasis {
-            _ if !self.enabled => theme::QUIET.gamma_multiply(0.75),
+            _ if !self.enabled => theme::QUIET,
             Emphasis::Primary => theme::ON_ACCENT,
-            Emphasis::Live => theme::ON_LIVE,
             Emphasis::Buy | Emphasis::Sell => Color32::WHITE,
-            Emphasis::Danger => theme::UP,
             Emphasis::Quiet => theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover),
             Emphasis::Normal => theme::TEXT,
         };
@@ -370,17 +348,20 @@ impl<'a> Button<'a> {
     fn backdrop(&self, ui: &Ui, rect: Rect, touch: Touch) {
         let round = CornerRadius::from(rect.height() / 2.0);
         let solid = match self.emphasis {
-            _ if !self.enabled => None,
             Emphasis::Primary => Some(theme::ACCENT),
-            Emphasis::Live => Some(theme::LIVE),
             Emphasis::Buy => Some(theme::UP_FILL),
             Emphasis::Sell => Some(theme::DOWN_FILL),
-            Emphasis::Normal | Emphasis::Quiet | Emphasis::Danger => None,
+            Emphasis::Normal | Emphasis::Quiet => None,
         };
         let painter = ui.painter();
+        if !self.enabled {
+            // Pressed in, as only what can be clicked is raised. Its text may say what is
+            // missing, so it has to be readable.
+            painter.rect_filled(rect, round, theme::SUNK);
+            return;
+        }
         let Some(color) = solid else {
             let fill = match self.emphasis {
-                _ if !self.enabled => theme::FILL.gamma_multiply(0.7),
                 Emphasis::Quiet => touch.veil(),
                 _ => touch.fill(),
             };
@@ -473,7 +454,6 @@ fn knob(ui: &Ui, rect: Rect, held: f32, color: Color32) {
 }
 
 /// An on/off switch.
-#[allow(dead_code)]
 pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     const SIZE: Vec2 = vec2(46.0, 26.0);
     const KNOB: Vec2 = vec2(26.0, 20.0);
@@ -486,13 +466,15 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, label));
     let touch = Touch::of(ui, &response);
     let t = motion::on(ui.ctx(), response.id, *on, Spring::SNAPPY);
-    let track = theme::TRACK.lerp_to_gamma(theme::ACCENT, t.clamp(0.0, 1.0));
+    let track = theme::TRACK.lerp_to_gamma(theme::DATA, t.clamp(0.0, 1.0));
     ui.painter()
         .rect_filled(rect, CornerRadius::from(SIZE.y / 2.0), track);
     let edge = (SIZE.y - KNOB.y) / 2.0 + KNOB.x / 2.0;
     let x = lerp(rect.left() + edge..=rect.right() - edge, t);
     let place = Rect::from_center_size(pos2(x, rect.center().y), KNOB);
-    knob(ui, place, touch.press, theme::KNOB);
+    // Light on the dark track and dark on the light one.
+    let color = theme::KNOB.lerp_to_gamma(theme::TRAY_SHADE, t.clamp(0.0, 1.0));
+    knob(ui, place, touch.press, color);
     focus_ring(ui, &response, rect, SIZE.y / 2.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -647,9 +629,7 @@ pub fn toggle(ui: &mut Ui, text: &str, label: &str, on: bool, mark: Option<Color
     let touch = Touch::of(ui, &response);
     let t = motion::on(ui.ctx(), response.id, on, Spring::QUICK);
     let fill = touch.veil().lerp_to_gamma(theme::FILL_HOVER, t);
-    let color = theme::QUIET
-        .lerp_to_gamma(theme::TEXT, t.max(touch.hover))
-        .gamma_multiply(lerp(0.9..=1.0, t));
+    let color = theme::QUIET.lerp_to_gamma(theme::TEXT, t.max(touch.hover));
     motion::scaled(ui, rect.center(), 1.0 - 0.04 * touch.press, |ui| {
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::from(HEIGHT / 2.0), fill);
@@ -668,13 +648,14 @@ pub fn toggle(ui: &mut Ui, text: &str, label: &str, on: bool, mark: Option<Color
 }
 
 /// A word about something, which can't be clicked.
-pub fn tag(ui: &mut Ui, text: &str, color: Color32, is_filled: bool) -> Response {
-    let galley = text::line(ui, text, theme::regular(12.0));
-    let size = vec2(galley.size().x + 14.0, 20.0);
+pub fn tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let size = vec2(tag_width(ui, text), TAG_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    paint_tag(ui, rect, galley, color, is_filled);
+    paint_tag(ui, rect, text, color);
     response
 }
+
+const TAG_HEIGHT: f32 = 20.0;
 
 /// How wide such a word is.
 pub fn tag_width(ui: &Ui, text: &str) -> f32 {
@@ -682,29 +663,24 @@ pub fn tag_width(ui: &Ui, text: &str) -> f32 {
 }
 
 /// The same at a place. Returns its right end.
-pub fn put_tag(ui: &Ui, left: Pos2, text: &str, color: Color32, is_filled: bool) -> f32 {
-    let galley = text::line(ui, text, theme::regular(12.0));
-    let size = vec2(galley.size().x + 14.0, 20.0);
+pub fn put_tag(ui: &Ui, left: Pos2, text: &str) -> f32 {
+    let size = vec2(tag_width(ui, text), TAG_HEIGHT);
     let rect = Align2::LEFT_CENTER.anchor_size(left, size);
-    paint_tag(ui, rect, galley, color, is_filled);
+    paint_tag(ui, rect, text, theme::MUTED);
     rect.right()
 }
 
-fn paint_tag(ui: &Ui, rect: Rect, galley: Arc<Galley>, color: Color32, is_filled: bool) {
+fn paint_tag(ui: &Ui, rect: Rect, text: &str, color: Color32) {
+    // Deeper than what is around it, as only what can be clicked is raised.
     let round = CornerRadius::from(7.0);
-    let painter = ui.painter();
-    if is_filled {
-        painter.rect_filled(rect, round, theme::FILL);
-    } else {
-        let line = Stroke::new(1.0, color.gamma_multiply(0.55));
-        painter.rect_stroke(rect, round, line, StrokeKind::Inside);
-    }
-    text::put(painter, rect.center(), Align2::CENTER_CENTER, galley, color);
+    ui.painter().rect_filled(rect, round, theme::SUNK);
+    let font = theme::regular(12.0);
+    text::paint(ui, rect.center(), Align2::CENTER_CENTER, text, font, color);
 }
 
 /// What marks everything that is made up. Quiet, but always there.
 pub fn sample_tag(ui: &mut Ui) {
-    tag(ui, "예시", theme::QUIET, false)
+    tag(ui, "예시", theme::MUTED)
         .on_hover_text("화면을 보여 드리려고 만든 값입니다. 실제 시세나 계좌가 아닙니다.");
 }
 
@@ -721,7 +697,6 @@ pub struct Field<'a> {
     pub unit: &'a str,
     /// Room that something else in front of or behind the text takes.
     pub inset: [f32; 2],
-    pub is_wrong: bool,
 }
 
 impl<'a> Field<'a> {
@@ -735,7 +710,6 @@ impl<'a> Field<'a> {
             is_number: false,
             unit: "",
             inset: [12.0, 12.0],
-            is_wrong: false,
         }
     }
 
@@ -748,11 +722,7 @@ impl<'a> Field<'a> {
     pub fn put(self, ui: &mut Ui, id: Id, rect: Rect, text: &mut String) -> Response {
         let round = CornerRadius::from(theme::RADIUS);
         ui.painter().rect_filled(rect, round, theme::WELL);
-        if self.is_wrong {
-            let line = Stroke::new(1.0, theme::CAUTION);
-            ui.painter()
-                .rect_stroke(rect, round, line, StrokeKind::Inside);
-        }
+
         let mut inner = Rect::from_min_max(
             rect.min + vec2(self.inset[0], 0.0),
             rect.max - vec2(self.inset[1], 0.0),
@@ -792,14 +762,16 @@ impl<'a> Field<'a> {
             .font(font);
         let response = inside(ui, id, line, Layout::default(), |ui| ui.add(edit));
         // All of the field takes the click, not only the text.
-        let around = ui.interact(rect, id.with("around"), Sense::click());
+        let around = ui.interact(rect, id.with("around"), Sense::CLICK);
         if around.clicked() {
             response.request_focus();
         }
         around.on_hover_cursor(CursorIcon::Text);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label(self.name));
-        focus_ring(ui, &response, rect.shrink(1.0), theme::RADIUS - 1.0);
+        // The cursor already shows where one writes.
+        let line = Stroke::new(1.5, theme::DATA.gamma_multiply(0.6));
+        ring_around(ui, &response, rect.shrink(2.0), theme::RADIUS - 2.0, line);
         response
     }
 }

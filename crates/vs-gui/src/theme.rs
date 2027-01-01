@@ -3,6 +3,9 @@
 //! The surfaces are slate, between dark and light. On grays from 90 to 148 no color of text
 //! reaches a contrast of 7:1, so the brightest surface stays right below that gap, and what
 //! has to be read lies in trays that are a little deeper.
+//!
+//! Everything is neutral unless a color tells something: where a price goes, buying and
+//! selling, the open page and the main action of a place, real money, or a failure.
 
 use std::sync::Arc;
 
@@ -45,6 +48,8 @@ pub const SUNK: Color32 = black(0x22);
 pub const LINE: Color32 = white(0x12);
 pub const TRACK: Color32 = black(0x38);
 pub const KNOB: Color32 = Color32::from_rgb(0xf3, 0xf7, 0xf8);
+/// Behind a number on the scale of a chart.
+pub const CHIP: Color32 = Color32::from_rgb(0x2c, 0x36, 0x3e);
 
 /// Reads with 7:1 on everything.
 pub const TEXT: Color32 = Color32::from_rgb(0xfc, 0xfe, 0xfe);
@@ -55,32 +60,38 @@ pub const QUIET: Color32 = Color32::from_rgb(0xb4, 0xbf, 0xc7);
 /// Too dark for text that somebody has to read.
 pub const FAINT: Color32 = Color32::from_rgb(0x83, 0x8f, 0x98);
 
-/// Sea glass: what is chosen, and the one thing to do in a place.
+/// Bars, small lines and marks. They are as neutral as the text.
+pub const DATA: Color32 = Color32::from_rgb(0xbd, 0xc7, 0xce);
+
+/// Sea glass: the open page, and the main action of a place. Nothing else.
 pub const ACCENT: Color32 = Color32::from_rgb(0xa8, 0xe8, 0xd8);
 pub const ON_ACCENT: Color32 = Color32::from_rgb(0x10, 0x20, 0x1c);
 
-/// The colors of the Korean market. Text in trays and on glass.
+/// Where a price goes, and buying and selling, as everywhere in Korea. Text in trays and on
+/// glass.
 pub const UP: Color32 = Color32::from_rgb(0xff, 0xa8, 0x9f);
 pub const DOWN: Color32 = Color32::from_rgb(0x9f, 0xc6, 0xff);
-/// Candles, bars and lines.
-pub const UP_MARK: Color32 = Color32::from_rgb(0xf8, 0x79, 0x70);
-pub const DOWN_MARK: Color32 = Color32::from_rgb(0x6b, 0xa5, 0xfb);
+/// Candles and bars.
+pub const UP_MARK: Color32 = Color32::from_rgb(0xea, 0x7e, 0x75);
+pub const DOWN_MARK: Color32 = Color32::from_rgb(0x74, 0xa2, 0xe8);
 /// Surfaces with white text.
-pub const UP_FILL: Color32 = Color32::from_rgb(0xd2, 0x43, 0x3d);
-pub const DOWN_FILL: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xdd);
+pub const UP_FILL: Color32 = Color32::from_rgb(0xb5, 0x44, 0x3e);
+pub const DOWN_FILL: Color32 = Color32::from_rgb(0x37, 0x66, 0xb5);
 
-/// Real money. Nothing else has this color.
+/// Real money. Only the sign of the mode, the first line of the order panel and the slider
+/// that moves the money have it, so it is always noticed.
 pub const LIVE: Color32 = Color32::from_rgb(0xff, 0xb0, 0x4d);
 pub const ON_LIVE: Color32 = Color32::from_rgb(0x24, 0x15, 0x03);
-/// Worth a look first.
+/// Something has failed or can't be done. An icon or a word, never a surface.
 pub const CAUTION: Color32 = Color32::from_rgb(0xf3, 0xdc, 0x86);
 
-/// Averages over 5, 20, 60 and 120 candles.
-pub const AVERAGES: [Color32; 4] = [
-    Color32::from_rgb(0xf3, 0xdc, 0x8c),
-    Color32::from_rgb(0x9f, 0xe3, 0xd2),
-    Color32::from_rgb(0xcd, 0xb8, 0xff),
-    Color32::from_rgb(0xb5, 0xc0, 0xc8),
+/// Averages over 5, 20, 60 and 120 candles. Muted, so the candles stay what is seen first.
+/// The longer ones are thicker as well.
+pub const AVERAGES: [(Color32, f32); 4] = [
+    (Color32::from_rgb(0xd9, 0xd6, 0xc8), 1.2),
+    (Color32::from_rgb(0xc4, 0xb2, 0x8a), 1.5),
+    (Color32::from_rgb(0xa9, 0xa3, 0xc6), 1.8),
+    (Color32::from_rgb(0x8c, 0x9a, 0xa4), 2.1),
 ];
 
 pub const TRAY_RADIUS: f32 = 20.0;
@@ -194,7 +205,7 @@ fn visuals() -> Visuals {
     v.override_text_color = None;
     v.panel_fill = CANVAS;
     v.window_fill = GLASS_SHEET;
-    v.hyperlink_color = ACCENT;
+    v.hyperlink_color = TEXT;
     v.window_stroke = Stroke::new(1.0, RIM);
     v.window_corner_radius = round;
     v.menu_corner_radius = round;
@@ -207,10 +218,10 @@ fn visuals() -> Visuals {
     };
     v.extreme_bg_color = WELL;
     v.text_edit_bg_color = Some(WELL);
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.30);
+    v.selection.bg_fill = white(0x34);
     // For the selected letters only. What has the focus gets a ring.
     v.selection.stroke = Stroke::new(0.0, TEXT);
-    v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
+    v.text_cursor.stroke = Stroke::new(2.0, TEXT);
     v.widgets.noninteractive = widget(TRAY, TEXT);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     v.widgets.inactive = widget(FILL, TEXT);

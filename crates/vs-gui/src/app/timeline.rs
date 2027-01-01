@@ -1,12 +1,12 @@
 //! Filings of a company and announcements about its stock in one list.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo,
-    WidgetType, pos2, vec2,
+    Align2, Color32, CornerRadius, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{Country, Filing, FilingKind, Link, Origin, Source, Store, Symbol};
+use vs_core::{AiJob, AiTask, Country, Filing, FilingKind, Link, Origin, Source, Store, Symbol};
 
+use super::ai::{self, Ask, Place};
 use super::{Act, Cx};
 use crate::format;
 use crate::theme;
@@ -53,9 +53,17 @@ fn why_empty(store: &Store, symbol: &Symbol) -> String {
     }
 }
 
-/// `height` is the room it has. What does not fit scrolls.
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown, height: f32) {
+/// `height` is the room it has. What does not fit scrolls. Returns the summary that the user
+/// wants to read.
+pub(super) fn show(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    symbol: &Symbol,
+    shown: &mut Shown,
+    height: f32,
+) -> Option<AiTask> {
     let filings = cx.store.filings.get(symbol);
+    let mut wanted = None;
     page::tray(ui, height, |ui| {
         let all = filings.map_or(&[][..], |f| f);
         let is_sample = all.iter().any(|f| f.origin == Origin::Sample);
@@ -91,31 +99,75 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown,
             page::empty(ui, room, Icon::Report, &text, None);
             return;
         }
-        let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), room - 8.0));
-        let builder = UiBuilder::new().max_rect(area);
-        ui.scope_builder(builder, |ui| {
-            ScrollArea::vertical()
-                .id_salt(("timeline", symbol, *shown as u8))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    page::rows(ui, list.len(), ROW, |ui, i| {
-                        let before = i.checked_sub(1).map(|i| list[i]);
-                        row(ui, cx, list[i], before, i + 1 == list.len());
-                    });
-                });
+        let salt = ("timeline", symbol, *shown as u8);
+        page::list(ui, salt, room - 8.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            page::rows(ui, list.len(), ROW, |ui, i| {
+                let before = i.checked_sub(1).map(|i| list[i]);
+                if row(ui, cx, list[i], before, i + 1 == list.len()) {
+                    let id = list[i].id.clone();
+                    wanted = Some(AiTask::Filing(symbol.clone(), id));
+                }
+            });
         });
     });
+    wanted
+}
+
+/// When it was filed, what it is and by whom, as far as that is known.
+fn about(today: NaiveDate, filing: &Filing) -> String {
+    let day = if filing.date.year() == today.year() || (today - filing.date).num_days() < 300 {
+        format::day(today, filing.date)
+    } else {
+        format::short_day(filing.date)
+    };
+    let mut about = format!("{day} · {} · {}", kind(filing.kind).1, filing.source);
+    if let Some(form) = &filing.form {
+        about += &format!(" {form}");
+    }
+    if let Some(submitter) = &filing.submitter {
+        about += &format!(" · {submitter}");
+    }
+    about
+}
+
+/// A filing in short and in Korean. Returns whether the user wants the list back.
+pub(super) fn summary(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    symbol: &Symbol,
+    id: &str,
+    job: &AiJob,
+    height: f32,
+) -> bool {
+    let filings = cx.store.filings.get(symbol).into_iter().flatten();
+    let filing = filings.clone().find(|f| f.id == id);
+    let today = cx.now.date_naive();
+    let place = Place {
+        title: "공시 요약",
+        leave: "요약 닫고 공시 목록 보기",
+        is_sample: filing.is_some_and(|f| f.origin == Origin::Sample),
+        about: filing.map(|f| [f.title.clone(), about(today, f)]),
+        address: filing.and_then(|f| f.url.as_deref()),
+        height: Some(height),
+        ..Place::default()
+    };
+    ai::tray(ui, cx, job, &place)
 }
 
 const ROW: f32 = 54.0;
 
-fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_last: bool) {
+/// Returns whether the user wants to read its summary.
+fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_last: bool) -> bool {
     const TIME: f32 = 26.0;
     let (icon, kind_name) = kind(filing.kind);
     let name = format!("{kind_name}: {}", filing.title);
     let today = cx.now.date_naive();
     let mut is_cut = false;
+    let mut is_wanted = false;
+    // There is nothing to read behind an announcement without a document.
+    let is_readable = filing.url.is_some() || filing.origin == Origin::Sample;
+    let has_summary = ai::is_on(cx.store) && is_readable;
     let response = page::row(ui, &filing.id, ROW, &name, |ui, rect, _| {
         let center = pos2(rect.left() + TIME / 2.0 - 1.0, rect.center().y);
         let painter = ui.painter();
@@ -128,38 +180,38 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_la
         };
         let bottom = if is_last { center.y } else { rect.bottom() };
         painter.vline(center.x, top..=bottom, line);
-        let (fill, color) = if filing.is_critical {
-            (theme::CAUTION, theme::ON_LIVE)
-        } else {
-            (Color32::from_rgb(0x56, 0x61, 0x6a), theme::TEXT)
-        };
+        let (fill, color) = disc(filing.is_critical);
         painter.circle_filled(center, 14.5, theme::TRAY);
         painter.circle_filled(center, 12.5, fill);
         paint_icon(painter, center, 13.0, icon, color);
 
         let left = rect.left() + TIME + 12.0;
-        let end = rect.right() - if filing.url.is_some() { 20.0 } else { 0.0 };
+        let mut end = rect.right() - if filing.url.is_some() { 20.0 } else { 0.0 };
+        if has_summary {
+            let name = format!("{} 한국어 요약", filing.title);
+            let ask = Ask {
+                text: "요약",
+                name: &name,
+                task: AiTask::Filing(filing.symbol.clone(), filing.id.clone()),
+                is_open: false,
+                is_plain: true,
+            };
+            let id = ui.id().with(("summary", &filing.id));
+            let at = pos2(end, rect.center().y);
+            let width = ask.width(ui);
+            is_wanted = page::at_end(ui, id, at, width, |ui| ask.show(ui, cx));
+            end -= width + 10.0;
+        }
         let font = theme::semibold(13.5);
         let at = pos2(left, rect.center().y - 9.5);
         (_, is_cut) = text::paint_elided(ui, at, end - left, &filing.title, font, theme::TEXT);
-        let day = if filing.date.year() == today.year() || (today - filing.date).num_days() < 300 {
-            format::day(today, filing.date)
-        } else {
-            format::short_day(filing.date)
-        };
-        let mut about = format!("{day} · {kind_name} · {}", filing.source);
-        if let Some(form) = &filing.form {
-            about += &format!(" {form}");
-        }
-        if let Some(submitter) = &filing.submitter {
-            about += &format!(" · {submitter}");
-        }
+        let about = about(today, filing);
         let mut x = left;
         let y = rect.center().y + 10.0;
         if filing.is_critical {
             let font = theme::semibold(12.5);
             let at = pos2(x, y);
-            let end = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::CAUTION);
+            let end = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::TEXT);
             x = end.right() + 6.0;
         }
         let font = theme::regular(12.5);
@@ -172,6 +224,17 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_la
     let response = whole_on_hover(response, is_cut, &filing.title);
     if let Some(url) = filing.url.as_ref().filter(|_| response.clicked()) {
         cx.act(Act::Browse(url.clone()));
+    }
+    is_wanted
+}
+
+/// What lies behind the icon of a filing, and the icon. Critical ones are bright among
+/// dark ones, which is seen at once without a color.
+fn disc(is_critical: bool) -> (Color32, Color32) {
+    if is_critical {
+        (theme::KNOB, theme::ON_ACCENT)
+    } else {
+        (Color32::from_rgb(0x52, 0x5d, 0x66), theme::MUTED)
     }
 }
 
@@ -189,14 +252,15 @@ pub(super) fn alert(ui: &mut Ui, store: &Store, symbol: &Symbol, today: NaiveDat
         let text = format!("중요 공시: {}", filing.title);
         WidgetInfo::labeled(WidgetType::Label, true, text)
     });
-    let round = CornerRadius::from(17.0);
     let painter = ui.painter();
-    painter.rect_filled(rect, round, theme::CAUTION.gamma_multiply(0.14));
-    let at = pos2(rect.left() + 20.0, rect.center().y);
-    paint_icon(painter, at, 15.0, Icon::Warning, theme::CAUTION);
+    painter.rect_filled(rect, CornerRadius::from(17.0), theme::WELL);
+    let at = pos2(rect.left() + 18.0, rect.center().y);
+    let (fill, color) = disc(true);
+    painter.circle_filled(at, 11.0, fill);
+    paint_icon(painter, at, 12.0, kind(filing.kind).0, color);
     let text = format!("{} · {}", format::day(today, filing.date), filing.title);
-    let left = pos2(rect.left() + 36.0, rect.center().y);
+    let left = pos2(rect.left() + 38.0, rect.center().y);
     let font = theme::semibold(13.0);
-    let room = rect.width() - 36.0 - INSET;
+    let room = rect.width() - 38.0 - INSET;
     text::paint_elided(ui, left, room, &text, font, theme::TEXT);
 }
