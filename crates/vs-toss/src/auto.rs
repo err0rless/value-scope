@@ -33,6 +33,8 @@ const LEEWAY: Decimal = dec!(1.05);
 /// How much a dollar may cost more until a rule orders, for what the user is told. A rule can wait
 /// for a year.
 const RATE_ROOM: Decimal = dec!(1.1);
+/// How far a Korean price moves in a day at most.
+const RANGE: Decimal = dec!(0.3);
 /// An RSI needs five times as many days.
 const LONGEST_RSI: u16 = 200;
 
@@ -302,6 +304,65 @@ pub fn excess(draft: &RuleDraft, won: Decimal, most: Decimal) -> Option<String> 
         let side = side_word(draft.side);
         format!("{why} {side} 금액이 한도를 넘을 수 있습니다.")
     })
+}
+
+/// Limits that a Korean exchange may not take on the day on which the rule orders, as it only takes
+/// those near its last close. `range` has the highest and the lowest one of today, and `price` is
+/// the one of now.
+pub fn out_of_range(
+    draft: &RuleDraft,
+    price: Option<Decimal>,
+    (highest, lowest): (Option<Decimal>, Option<Decimal>),
+) -> Vec<String> {
+    let (Some(highest), Some(lowest)) = (highest, lowest) else {
+        return Vec::new();
+    };
+    let profit = limit_of(draft.profit_price());
+    let orders = match draft.trigger {
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
+            vec![("", Some(at), limit_of(draft.price))]
+        }
+        Trigger::Bracket {
+            stop_loss,
+            take_profit,
+        } => vec![
+            ("손절 ", Some(stop_loss), limit_of(draft.price)),
+            ("익절 ", Some(take_profit), profit),
+        ],
+        _ => vec![("", price, limit_of(draft.price))],
+    };
+    let check = |(what, start, limit): (&str, Option<Decimal>, Option<Decimal>)| {
+        let (start, limit) = (start?, limit?);
+        // If it can't order today, the day on which it does has another range, but the price that
+        // starts it is in there.
+        let bottom = match start >= lowest {
+            true => lowest,
+            false => start * (Decimal::ONE - RANGE),
+        };
+        let top = match start <= highest {
+            true => highest,
+            false => start.saturating_mul(Decimal::ONE + RANGE),
+        };
+        let (bound, word, than) = if limit < bottom {
+            (lowest, "하한가", "낮")
+        } else if limit > top {
+            (highest, "상한가", "높")
+        } else {
+            return None;
+        };
+        let currency = draft.symbol.country().currency();
+        let then = match draft.side {
+            Side::Buy => "사지",
+            Side::Sell => "팔지",
+        };
+        Some(format!(
+            "{what}주문 가격 {}이 오늘 {word} {}보다 {than}습니다. 조건이 맞는 날에도 그러면 거래소가 \
+             주문을 받지 않아 {then} 못합니다.",
+            money(limit, currency),
+            money(bound, currency)
+        ))
+    };
+    orders.into_iter().filter_map(check).collect()
 }
 
 fn limit_of(price: OrderPrice) -> Option<Decimal> {
@@ -1102,6 +1163,50 @@ mod tests {
         assert_eq!(most(rise, plenty, highest), Some(dec!(91_000)));
         let later = Trigger::PriceAtLeast(dec!(100_000));
         assert_eq!(most(later, plenty, highest), Some(dec!(105_000)));
+    }
+
+    #[test]
+    fn a_korean_limit_that_the_exchange_may_refuse_is_told() {
+        let range = (Some(dec!(91_000)), Some(dec!(49_000)));
+        let told = |rule: &RuleDraft| out_of_range(rule, Some(dec!(70_000)), range);
+        let rule = |trigger, side, price: i64| {
+            draft("005930", trigger, side, OrderPrice::Limit(price.into()))
+        };
+        let bracket = |stop_loss: i64, loss, profit: i64| {
+            let trigger = Trigger::Bracket {
+                stop_loss: stop_loss.into(),
+                take_profit: dec!(80_000),
+            };
+            let mut rule = rule(trigger, Side::Sell, loss);
+            rule.profit_limit = Some(profit.into());
+            rule
+        };
+        assert_eq!(
+            told(&bracket(65_000, 40_000, 80_000)),
+            [
+                "손절 주문 가격 40,000원이 오늘 하한가 49,000원보다 낮습니다. 조건이 맞는 날에도 \
+              그러면 거래소가 주문을 받지 않아 팔지 못합니다."
+            ]
+        );
+        assert_eq!(told(&bracket(65_000, 49_000, 80_000)), [""; 0]);
+        let fall = |at: i64| Trigger::PriceAtMost(at.into());
+        // That can't be today, and by then the range has moved with the price.
+        assert_eq!(told(&rule(fall(45_000), Side::Sell, 44_000)), [""; 0]);
+        for (rule, what) in [
+            (rule(fall(45_000), Side::Sell, 31_000), "하한가 49,000원"),
+            (rule(fall(60_000), Side::Buy, 95_000), "상한가 91,000원"),
+            (rule(GOLDEN, Side::Buy, 48_000), "하한가 49,000원"),
+            (rule(GOLDEN, Side::Sell, 92_000), "상한가 91,000원"),
+        ] {
+            let told = told(&rule);
+            assert!(
+                told.len() == 1 && told[0].contains(what),
+                "{rule:?}: {told:?}"
+            );
+        }
+        // There is no such range in America.
+        let rule = bracket(65_000, 40_000, 80_000);
+        assert_eq!(out_of_range(&rule, None, (None, None)), [""; 0]);
     }
 
     #[test]

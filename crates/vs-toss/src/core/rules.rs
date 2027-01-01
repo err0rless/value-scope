@@ -22,8 +22,8 @@ use super::trade::{ARRIVAL, new_key};
 use super::{Core, RULES, Task};
 use crate::auto::{
     Guard, Listed, Remote, Run, action, bad_rule, cap, excess, is_open_ended, is_over,
-    live_warnings, met, met_daily, needed, order_price, read_conditional, read_guard, read_runs,
-    read_strategy, registration, warnings, worth,
+    live_warnings, met, met_daily, needed, order_price, out_of_range, read_conditional, read_guard,
+    read_runs, read_strategy, registration, warnings, worth,
 };
 use crate::check::{noticed, over_limits};
 use crate::client::{Call, Client};
@@ -560,6 +560,7 @@ impl Core {
                     let (held, cap) = (terms.held, terms.cap);
                     let others = self.daily_rules(&draft.symbol).count();
                     notes = live_warnings(&draft, held, cap, others);
+                    notes.extend(out_of_range(&terms.draft, price, look.range));
                     notes.extend(excess(&draft, terms.won, terms.most));
                     sent = terms.draft;
                     let draft = draft.clone();

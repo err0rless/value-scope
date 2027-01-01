@@ -737,6 +737,7 @@ pub(super) fn resume(
             let about =
                 "앱을 닫아도 계속 실행되고, 조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.";
             point(ui, Icon::Bolt, about);
+            session_note(ui, &proposal.draft);
             if start(ui, cx, proposal, "밀어서 실거래 규칙 시작") {
                 cx.send(Command::SetRuleActive(id.to_owned(), true));
                 return false;

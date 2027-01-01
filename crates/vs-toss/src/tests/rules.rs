@@ -396,6 +396,29 @@ fn a_rule_that_may_still_go_beyond_the_limits_says_so() {
     }
 }
 
+/// Such an order would be refused, and then nothing stops the loss.
+#[test]
+fn a_limit_below_what_the_exchange_takes_is_told_before_the_rule_starts() {
+    let screen = Screen::connected_at(MORNING);
+    screen.go_live(50_000_000, 50_000_000, 50);
+    let trigger = Trigger::Bracket {
+        stop_loss: dec!(65_000),
+        take_profit: dec!(80_000),
+    };
+    let told = |price: i64| {
+        let draft = RuleDraft {
+            price: OrderPrice::Limit(price.into()),
+            profit_limit: Some(dec!(80_000)),
+            ..rule("지키기", "005930", trigger, Side::Sell, 20)
+        };
+        let ticket = screen.check_rule(draft);
+        assert_eq!(ticket.blocks, [""; 0]);
+        let text = "손절 주문 가격 48,900원이 오늘 하한가 49,000원보다 낮습니다";
+        ticket.warnings.iter().any(|w| w.contains(text))
+    };
+    assert!(told(48_900) && !told(49_000));
+}
+
 /// Sells ten shares of Apple below 180 or above 230 dollars, each at a price of its own.
 fn bracket(name: &str) -> RuleDraft {
     let trigger = Trigger::Bracket {

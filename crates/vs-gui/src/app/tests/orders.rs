@@ -580,6 +580,26 @@ fn a_rule_that_buys_at_the_market_price_is_confirmed_with_its_limit() {
     assert_eq!(hand.sent().last(), Some(&Command::CreateRule(expected)));
 }
 
+/// On the page of a new rule as well as on the one on which an old one starts again.
+#[test]
+fn an_american_sale_at_the_market_price_says_when_it_may_be_refused() {
+    const WHY: &str = "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.";
+    let mut hand = Hand::new(World::Live);
+    hand.play("open AAPL; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
+    assert!(!hand.has(WHY), "both orders of it have a limit");
+    hand.play("click 뒤로; rest; click 가격이 오르면; rest; click 다음: 실거래 규칙 확인; rest");
+    assert!(hand.has("밀어서 실제 매도 규칙 시작") && hand.has(WHY));
+    let mut rules = hand.app().store.rules.clone();
+    let rule = rules.iter_mut().find(|r| r.id == "l-r").unwrap();
+    rule.state = RuleState::Paused;
+    rule.is_registered = false;
+    rule.draft.trigger = Trigger::PriceAtLeast(dec!(260));
+    rule.draft.price = OrderPrice::Market;
+    hand.engine.push(vs_core::Event::Rules(rules));
+    hand.play("key Escape; rest; page 매매; enter 애플 손절·익절 다시 시작; rest");
+    assert!(hand.has("밀어서 실거래 규칙 시작") && hand.has(WHY));
+}
+
 #[test]
 fn a_rule_that_nobody_could_check_is_asked_about_again() {
     let mut hand = Hand::new(World::Live);
