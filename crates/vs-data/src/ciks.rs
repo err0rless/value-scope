@@ -1,87 +1,33 @@
-//! The numbers under which the SEC keeps well-known companies.
+//! The numbers under which the SEC keeps companies.
 //!
-//! The full list is on `www.sec.gov`, which wants a contact address. These were checked
-//! one by one against `data.sec.gov`, which doesn't.
+//! The full list is on `www.sec.gov`, which wants a contact address. This one joins
+//! Wikidata, an open list of the S&P 500 and answers of `data.sec.gov`. Tickers move from
+//! one company to another, so whoever uses a number checks the ticker with the SEC.
 
-pub const KNOWN: &[(&str, u32)] = &[
-    ("AAPL", 320193),
-    ("MSFT", 789019),
-    ("NVDA", 1045810),
-    ("GOOGL", 1652044),
-    ("GOOG", 1652044),
-    ("AMZN", 1018724),
-    ("META", 1326801),
-    ("TSLA", 1318605),
-    ("AVGO", 1730168),
-    ("BRK.B", 1067983),
-    ("JPM", 19617),
-    ("V", 1403161),
-    ("MA", 1141391),
-    ("UNH", 731766),
-    ("XOM", 34088),
-    ("JNJ", 200406),
-    ("PG", 80424),
-    ("HD", 354950),
-    ("COST", 909832),
-    ("ABBV", 1551152),
-    ("KO", 21344),
-    ("PEP", 77476),
-    ("MRK", 310158),
-    ("LLY", 59478),
-    ("BAC", 70858),
-    ("WFC", 72971),
-    ("C", 831001),
-    ("GS", 886982),
-    ("MS", 895421),
-    ("WMT", 104169),
-    ("DIS", 1744489),
-    ("NFLX", 1065280),
-    ("ADBE", 796343),
-    ("CRM", 1108524),
-    ("ORCL", 1341439),
-    ("INTC", 50863),
-    ("AMD", 2488),
-    ("QCOM", 804328),
-    ("TXN", 97476),
-    ("MU", 723125),
-    ("AMAT", 6951),
-    ("LRCX", 707549),
-    ("KLAC", 319201),
-    ("CSCO", 858877),
-    ("IBM", 51143),
-    ("PLTR", 1321655),
-    ("SOFI", 1818874),
-    ("COIN", 1679788),
-    ("MSTR", 1050446),
-    ("IONQ", 1824920),
-    ("RKLB", 1819994),
-    ("UBER", 1543151),
-    ("ABNB", 1559720),
-    ("PYPL", 1633917),
-    ("SBUX", 829224),
-    ("NKE", 320187),
-    ("MCD", 63908),
-    ("BA", 12927),
-    ("CAT", 18230),
-    ("GE", 40545),
-    ("CVX", 93410),
-    ("PFE", 78003),
-    ("T", 732717),
-    ("VZ", 732712),
-    ("O", 726728),
-    ("SMCI", 1375365),
-    ("PANW", 1327567),
-    ("CRWD", 1535527),
-    ("NOW", 1373715),
-    ("SNOW", 1640147),
-    ("SHOP", 1594805),
-    ("ARM", 1973239),
-    ("TSM", 1046179),
-    ("ASML", 937966),
-    ("HOOD", 1783879),
-    ("RIVN", 1874178),
-    ("LCID", 1811210),
-    ("F", 37996),
-    ("GM", 1467858),
-    ("CPNG", 1834584),
-];
+/// Lines of ticker and number. Classes are written like `BRK-B`.
+const LIST: &str = include_str!("ciks.tsv");
+
+pub fn known(ticker: &str) -> Option<u32> {
+    let mut lines = LIST.lines().filter_map(|line| line.split_once('\t'));
+    lines.find(|(name, _)| *name == ticker)?.1.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_is_a_ticker_and_a_number() {
+        assert!(LIST.lines().count() > 2000);
+        for line in LIST.lines() {
+            let (ticker, number) = line.split_once('\t').unwrap();
+            assert!(
+                !ticker.is_empty() && number.parse::<u32>().is_ok(),
+                "{line}"
+            );
+        }
+        assert_eq!(known("AAPL"), Some(320193));
+        assert_eq!(known("BRK-B"), Some(1067983));
+        assert_eq!(known("NOPE"), None);
+    }
+}

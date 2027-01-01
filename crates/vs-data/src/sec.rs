@@ -144,10 +144,11 @@ impl Series {
 }
 
 /// Names of a figure, the best one first.
+/// Totals first. Revenue from contracts lacks leases at Tesla and interest at banks.
 const REVENUE: &[&str] = &[
-    "RevenueFromContractWithCustomerExcludingAssessedTax",
-    "Revenues",
     "RevenuesNetOfInterestExpense",
+    "Revenues",
+    "RevenueFromContractWithCustomerExcludingAssessedTax",
     "RevenueFromContractWithCustomerIncludingAssessedTax",
     "SalesRevenueNet",
 ];
@@ -170,7 +171,11 @@ const INVESTED: &[&str] = &[
     "PaymentsToAcquirePropertyPlantAndEquipment",
     "PaymentsToAcquireProductiveAssets",
 ];
-const DIVIDENDS: &[&str] = &["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"];
+const DIVIDENDS: &[&str] = &[
+    "PaymentsOfDividendsCommonStock",
+    "PaymentsOfOrdinaryDividends",
+    "PaymentsOfDividends",
+];
 
 struct Book(HashMap<String, Series>);
 
@@ -248,7 +253,29 @@ impl Book {
             let short = due.unwrap_or_default() + borrowed.unwrap_or_default();
             return long.checked_add(short);
         }
-        level("LongTermDebt")?.checked_add(borrowed.unwrap_or_default())
+        if let Some(all) = level("LongTermDebt").or_else(|| level("DebtInstrumentCarryingAmount")) {
+            return all.checked_add(borrowed.unwrap_or_default());
+        }
+        // Companies without debt have no line for it. That is only certain if the balance
+        // sheet has the usual form and nothing else hints at loans.
+        let hints = [
+            "Debt",
+            "Borrowing",
+            "NotesPayable",
+            "SeniorNotes",
+            "ConvertibleNotes",
+        ];
+        let hints = |name: &str| {
+            let is_asset = ["Securities", "AvailableForSale", "Capacity", "Receivable"];
+            hints.iter().any(|w| name.contains(w)) && !is_asset.iter().any(|w| name.contains(w))
+        };
+        let mut owed = self.0.iter().filter(|(name, _)| hints(name));
+        let owes = owed.any(|(_, s)| s.levels.get(&when).is_some_and(|v| !v.is_zero()));
+        if owes || level("LiabilitiesCurrent").is_none() {
+            return None;
+        }
+        notes.push("재무상태표에 차입금 항목이 없어 차입금을 0으로 계산했습니다.".into());
+        Some(Decimal::ZERO)
     }
 
     /// All classes together.
@@ -276,7 +303,7 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
     let mut facts = facts.facts;
     let Some(gaap) = facts.remove("us-gaap").filter(|g| !g.is_empty()) else {
         return Err(
-            "미국 회계기준(US-GAAP)으로 공시하지 않는 기업이라 아직 지원하지 않습니다.".into(),
+            "미국 회계기준(US-GAAP)을 쓰지 않는 해외 기업이라 지표를 계산하지 못합니다. 공시는 볼 수 있습니다.".into(),
         );
     };
     let dei = facts.remove("dei").unwrap_or_default();
@@ -354,9 +381,12 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
     let quarters = ends(Period::Quarter, 8);
     let level = |name| book.level(name, end);
     let assets = level("Assets");
-    let liabilities = level("Liabilities").or_else(|| {
-        let whole = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
-        subtract(assets, level(whole).or_else(|| level("StockholdersEquity")))
+    let whole = level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest");
+    let liabilities = level("Liabilities")
+        .or_else(|| subtract(assets, whole.or_else(|| level("StockholdersEquity"))));
+    let equity = level("StockholdersEquity").or_else(|| {
+        // Without other owners there is only one line.
+        whole?.checked_sub(level("MinorityInterest").unwrap_or_default())
     });
     let debt = book.debt(end, &mut notes);
     let is_two_priced = matches!(symbol.as_str(), "BRK.B" | "BRK.A");
@@ -374,7 +404,7 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
             .into_iter()
             .map(|end| book.figures(end, Period::Quarter))
             .collect(),
-        equity: level("StockholdersEquity"),
+        equity,
         assets,
         liabilities,
         current_assets: level("AssetsCurrent"),
@@ -396,7 +426,18 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
 
 #[derive(Deserialize)]
 pub struct Submissions {
+    /// Empty for some companies that have one.
+    #[serde(default)]
+    tickers: Vec<Option<String>>,
     filings: Recent,
+}
+
+impl Submissions {
+    pub fn is_of(&self, symbol: &Symbol) -> bool {
+        let plain = |ticker: &str| ticker.replace(['.', '/'], "-");
+        let mut tickers = self.tickers.iter().flatten();
+        self.tickers.is_empty() || tickers.any(|t| plain(t) == plain(symbol.as_str()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -596,6 +637,30 @@ mod tests {
     }
 
     #[test]
+    fn a_company_without_debt_is_told_from_one_that_hides_it() {
+        let level = |val: i64| {
+            usd(vec![
+                json!({ "end": "2025-12-31", "val": val, "form": "10-K" }),
+            ])
+        };
+        let read = |extra: &str, val: i64| {
+            let income = usd(vec![flow("2025-01-01", "2025-12-31", 100)]);
+            let concepts = json!({
+                "NetIncomeLoss": income,
+                "LiabilitiesCurrent": level(10),
+                "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": level(70),
+                extra: level(val),
+            });
+            statements(facts(concepts), &Symbol::new("X")).unwrap()
+        };
+        let clean = read("OtherAssetsNoncurrent", 1);
+        assert_eq!(clean.debt, Some(Decimal::ZERO));
+        assert_eq!(clean.equity, Some(dec!(70)));
+        assert_eq!(read("ConvertibleNotesPayable", 5).debt, None);
+        assert_eq!(read("MinorityInterest", 5).equity, Some(dec!(65)));
+    }
+
+    #[test]
     fn names_that_are_no_longer_used_do_not_count() {
         let s = statements(
             facts(json!({
@@ -656,7 +721,13 @@ mod tests {
                 continue;
             }
             let facts = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            let s = statements(facts, &Symbol::new("X")).unwrap();
+            let s = match statements(facts, &Symbol::new("X")) {
+                Ok(s) => s,
+                Err(why) => {
+                    println!("== {} {why}", path.display());
+                    continue;
+                }
+            };
             let m = |v: Option<Decimal>| v.map(|v| (v / dec!(1_000_000)).round());
             let f = |f: &Figures| {
                 format!(

@@ -5,7 +5,7 @@
 | Quotes, charts, order book, rankings, indices, holdings, orders | [Toss Securities Open API](https://developers.tossinvest.com) | Client id and secret of the user, and their public IP address on the list of allowed ones |
 | Korean filings and financial statements | [OpenDART](https://opendart.fss.or.kr) | Free key of the user |
 | American filings and financial statements | [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | None |
-| Economic news | RSS of Yonhap News, Hankyung, Maeil Business Newspaper, the Bank of Korea and the Federal Reserve | None |
+| Economic news | RSS of Yonhap News, Hankyung, Maeil Business Newspaper, the Bank of Korea, the Federal Reserve and the Bureau of Economic Analysis | None |
 | News about a stock | RSS search of Google News | None |
 
 `docs/toss/` is a local copy of the API documents and isn't in the repository. Get it with:
@@ -25,7 +25,8 @@ done
 - OpenDART only offers TLS with an RSA key exchange, which rustls refuses, so `vs-data` uses the TLS of the system (`libssl-dev` on Linux).
 - OpenDART takes about nine requests per company, and the SEC one of up to 5 MB. Results are kept for 12 hours in `cache/`.
 - With a sample price, the ratios are samples, too: a made-up price on real earnings would look real and be wrong.
-- The SEC knows companies by number. `ciks.rs` has those of 80 large ones. The rest comes from a list on `www.sec.gov`, which needs the contact address.
+- The SEC knows companies by number. `ciks.tsv` has about 2,700 of them, from Wikidata, an open list of the S&P 500 and the SEC itself. Before a number is used, the SEC is asked whether the ticker still belongs to it. The rest comes from a list on `www.sec.gov`, which needs the contact address.
+- Foreign companies that don't report under US-GAAP in dollars, such as TSMC and Novo Nordisk, have filings but no figures.
 
 ## News
 

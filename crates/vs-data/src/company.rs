@@ -13,7 +13,7 @@ use vs_core::{
     sample,
 };
 
-use crate::ciks::KNOWN;
+use crate::ciks::known;
 use crate::dart::{Dart, Trouble};
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
@@ -98,6 +98,8 @@ struct Desk<'a> {
     /// Or why there are none.
     statements: HashMap<Symbol, (Instant, Result<Statements, String>)>,
     filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
+    /// The number of a company at the SEC and its filings.
+    american: HashMap<Symbol, (Instant, u32, Vec<Filing>)>,
     /// The stock and price on screen.
     shown: Option<(Symbol, Option<Decimal>, Instant)>,
 }
@@ -145,6 +147,7 @@ impl Desk<'_> {
                 // What has just been loaded is fresh enough.
                 let is_fresh = |at: &Instant| at.elapsed() < Duration::from_secs(60);
                 self.filings.retain(|_, (at, _)| is_fresh(at));
+                self.american.retain(|_, (at, ..)| is_fresh(at));
                 self.statements
                     .retain(|_, (at, found)| found.is_ok() || is_fresh(at));
                 self.shown = None;
@@ -276,8 +279,8 @@ impl Desk<'_> {
         // `BRK.B` and `BRK-B`
         let plain = |ticker: &str| ticker.replace(['.', '/'], "-");
         let wanted = plain(symbol.as_str());
-        if let Some((_, cik)) = KNOWN.iter().find(|(ticker, _)| plain(ticker) == wanted) {
-            return Ok(*cik);
+        if let Some(cik) = known(&wanted) {
+            return Ok(cik);
         }
         if let Some(listed) = self
             .cache
@@ -318,6 +321,24 @@ impl Desk<'_> {
         found.map_err(|f| trouble("SEC", &f))
     }
 
+    /// The number of a company, and what it filed lately.
+    fn american(&mut self, symbol: &Symbol) -> Result<(u32, Vec<Filing>), String> {
+        if let Some((at, cik, filings)) = self.american.get(symbol)
+            && at.elapsed() < FILINGS_LAST
+        {
+            return Ok((*cik, filings.clone()));
+        }
+        let cik = self.cik(symbol)?;
+        let found: sec::Submissions = self.ask_sec(&format!("submissions/CIK{cik:010}.json"))?;
+        if !found.is_of(symbol) {
+            return Err(NO_CIK.into());
+        }
+        let filings = sec::filings(found, symbol, cik);
+        self.american
+            .insert(symbol.clone(), (Instant::now(), cik, filings.clone()));
+        Ok((cik, filings))
+    }
+
     fn load_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
         if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
             return Err(ETF.into());
@@ -335,7 +356,7 @@ impl Desk<'_> {
                 self.with_dart(symbol, |dart, code| dart.statements(code, today))?
             }
             Country::Us => {
-                let cik = self.cik(symbol)?;
+                let (cik, _) = self.american(symbol)?;
                 let facts = self.ask_sec(&format!("api/xbrl/companyfacts/CIK{cik:010}.json"))?;
                 sec::statements(facts, symbol)?
             }
@@ -350,11 +371,7 @@ impl Desk<'_> {
                 let today = now().date_naive();
                 self.with_dart(symbol, |dart, code| dart.filings(code, symbol, today))
             }
-            Country::Us => {
-                let cik = self.cik(symbol)?;
-                let found = self.ask_sec(&format!("submissions/CIK{cik:010}.json"))?;
-                Ok(sec::filings(found, symbol, cik))
-            }
+            Country::Us => self.american(symbol).map(|(_, filings)| filings),
         }
     }
 
@@ -451,6 +468,7 @@ pub fn run(settings: Settings, inbox: &Receiver<Input>, emit: &Emit) {
         companies: None,
         statements: HashMap::new(),
         filings: HashMap::new(),
+        american: HashMap::new(),
         shown: None,
     };
     match desk.settings.dart_key.clone() {
