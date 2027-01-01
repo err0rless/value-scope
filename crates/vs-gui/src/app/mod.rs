@@ -66,6 +66,8 @@ const PAGES: [(Page, Icon, &str); 6] = [
 /// out, so a page only reads the store.
 pub(crate) enum Act {
     Send(Command),
+    /// Asks for everything anew.
+    Refresh,
     Go(Page),
     /// Shows a stock on its page.
     Open(Symbol),
@@ -342,6 +344,7 @@ impl App {
                 }
                 self.service.send(command);
             }
+            Act::Refresh => self.refresh(ctx),
             Act::Go(page) => self.go(page),
             Act::Open(symbol) => {
                 self.choose(symbol);
@@ -369,6 +372,11 @@ impl App {
             Act::Tell(tone, title, detail) => self.notices.add(ctx, tone, title, detail),
             Act::Arrange(choices) => self.arrange(ctx, choices),
         }
+    }
+
+    fn refresh(&mut self, ctx: &Context) {
+        self.home.refresh(ctx, &self.store);
+        self.service.send(Command::Refresh);
     }
 
     /// Follows what the user has chosen at once, and keeps it for the next time.
@@ -529,7 +537,7 @@ impl App {
             return;
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
-            self.service.send(Command::Refresh);
+            self.refresh(ctx);
         }
         let number = NUMBERS
             .iter()

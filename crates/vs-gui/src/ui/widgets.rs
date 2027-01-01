@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Galley, Id, Key,
-    Layout, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
-    WidgetInfo, WidgetType, emath::GuiRounding, lerp, pos2, vec2,
+    Layout, Painter, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui,
+    Vec2, WidgetInfo, WidgetType, emath::GuiRounding, lerp, pos2, vec2,
 };
 use vs_core::Decimal;
 
 use super::glass;
-use super::icons::{Icon, paint_arrow, paint_icon};
+use super::icons::{Icon, paint_arrow, paint_icon, paint_turning};
 use super::inside;
 use super::motion::{self, Spring};
 use super::text;
@@ -433,6 +433,28 @@ pub fn tinted_icon_button(
     enabled: bool,
     color: Color32,
 ) -> Response {
+    round_button(ui, label, enabled, color, |painter, center, color| {
+        paint_icon(painter, center, ICON, icon, color);
+    })
+}
+
+/// Asks for everything anew. Its arrow has gone around by that part of a turn.
+pub fn refresh_button(ui: &mut Ui, label: &str, turn: f32) -> Response {
+    round_button(ui, label, true, theme::muted(), |painter, center, color| {
+        paint_turning(painter, center, ICON, turn, color);
+    })
+}
+
+/// How large the icon of a button is.
+const ICON: f32 = 16.0;
+
+fn round_button(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    color: Color32,
+    paint: impl FnOnce(&Painter, Pos2, Color32),
+) -> Response {
     let size = Vec2::splat(theme::CONTROL_HEIGHT - 2.0);
     let (rect, response) = ui.allocate_exact_size(size, sense(enabled));
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
@@ -448,7 +470,7 @@ pub fn tinted_icon_button(
             if enabled {
                 painter.circle_filled(rect.center(), rect.width() / 2.0, touch.veil());
             }
-            paint_icon(painter, rect.center(), 16.0, icon, color);
+            paint(painter, rect.center(), color);
         });
     }
     focus_ring(ui, &response, rect.shrink(1.0), rect.height() / 2.0 - 1.0);

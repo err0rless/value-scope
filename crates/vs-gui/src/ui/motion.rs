@@ -193,6 +193,72 @@ pub fn appear(ctx: &Context, id: Id, spring: Spring) -> f32 {
     follow_from(ctx, id, 0.0, 1.0, spring)
 }
 
+/// Something that goes around.
+#[derive(Clone, Copy, Default)]
+struct Wheel {
+    /// What it has gone of a turn.
+    place: f32,
+    /// Turns in a second.
+    pace: f32,
+    /// How far it still goes, once it may stop.
+    left: Option<f32>,
+    frame: u64,
+}
+
+impl Wheel {
+    const PACE: f32 = 1.6;
+    /// Seconds until it is that fast.
+    const START: f32 = 0.12;
+    /// How much of a turn it takes to stop.
+    const STOP: f32 = 0.4;
+
+    /// Goes on, and comes to rest only where it has begun.
+    fn turn(&mut self, seconds: f32, is_on: bool) {
+        self.pace = (self.pace + Self::PACE / Self::START * seconds).min(Self::PACE);
+        if is_on {
+            self.left = None;
+        } else {
+            let least = Self::STOP * (self.pace / Self::PACE).powi(2);
+            let rest = 1.0 - self.place;
+            let left = *self
+                .left
+                .get_or_insert(rest + f32::from(u8::from(rest < least)));
+            self.pace = self.pace.min(Self::PACE * (left / Self::STOP).sqrt());
+        }
+        let way = self.pace * seconds;
+        // The last bit is too small to be seen.
+        if self.left.is_some_and(|left| left <= way + 1e-3) {
+            *self = Self::default();
+            return;
+        }
+        self.left = self.left.map(|left| left - way);
+        self.place = (self.place + way).fract();
+    }
+
+    fn is_at_rest(&self) -> bool {
+        self.pace == 0.0
+    }
+}
+
+/// How far something has turned, from 0 to 1, that goes around for as long as it is on. It ends
+/// every turn that it has begun.
+pub fn spin(ctx: &Context, id: Id, is_on: bool) -> f32 {
+    let frame = ctx.cumulative_frame_nr();
+    let known: Option<Wheel> = ctx.data(|data| data.get_temp(id));
+    let known = known.filter(|wheel| wheel.frame + 1 >= frame && !is_still(ctx));
+    let mut wheel = known.unwrap_or_default();
+    if is_still(ctx) || (!is_on && wheel.is_at_rest()) {
+        return 0.0;
+    }
+    if wheel.frame != frame {
+        wheel.turn(ctx.input(|i| i.stable_dt).clamp(0.001, 0.05), is_on);
+        wheel.frame = frame;
+    }
+    ctx.data_mut(|data| data.insert_temp(id, wheel));
+    ctx.request_repaint();
+    wheel.place
+}
+
 /// How far something is away from the place that it has jumped to.
 pub fn lag(ctx: &Context, id: Id, place: f32, spring: Spring) -> f32 {
     follow(ctx, id, place, spring) - place
@@ -583,6 +649,40 @@ mod tests {
             assert!(seconds < 0.7, "{seconds}");
             assert!(beyond < 0.05, "{beyond}");
         }
+    }
+
+    /// How many turns it makes, and how long that takes, if it may stop after so many seconds.
+    fn turns(seconds: f32, frame: f32) -> (f32, f32) {
+        let mut wheel = Wheel::default();
+        let (mut turns, mut frames) = (0.0, 0);
+        loop {
+            let before = wheel.place;
+            wheel.turn(frame, frames as f32 * frame < seconds);
+            frames += 1;
+            let way = (wheel.place - before).rem_euclid(1.0);
+            assert!(way < 0.1, "it jumps by {way}");
+            turns += way;
+            if wheel.is_at_rest() {
+                return (turns, frames as f32 * frame);
+            }
+            assert!(frames < 10_000, "it never comes to rest");
+        }
+    }
+
+    #[test]
+    fn a_wheel_ends_every_turn_that_it_has_begun() {
+        for frame in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 144.0] {
+            for i in 1..200 {
+                let wanted = i as f32 * 0.02;
+                let (turns, seconds) = turns(wanted, frame);
+                assert!(turns > 0.99, "{turns}");
+                assert!((turns - turns.round()).abs() < 1e-2, "{turns}");
+                // It may have to go around once more.
+                assert!(seconds - wanted < 1.4, "{wanted} {seconds}");
+            }
+        }
+        let (turns, seconds) = turns(0.01, 1.0 / 60.0);
+        assert!(turns < 1.01 && seconds < 1.0, "{turns} {seconds}");
     }
 
     #[test]

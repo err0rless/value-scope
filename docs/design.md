@@ -109,6 +109,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 
 - Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
 - Among words to choose from, the strong letters go over from one word to the other.
+- The arrow of `새로 고침` turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
 ## Real money
 

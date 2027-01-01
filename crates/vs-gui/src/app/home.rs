@@ -4,15 +4,15 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    Align, Align2, Layout, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Context, Layout, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::NaiveDate;
 use vs_core::{
-    Command, Country, Currency, Decimal, Holding, Interval, Link, Money, Origin, Portfolio, Source,
-    Store, Symbol, TradeMode,
+    Country, Currency, Decimal, Holding, Interval, Link, Money, Origin, Portfolio, Source, Store,
+    Symbol, Time, TradeMode,
 };
 
-use super::{Act, Cx, Page};
+use super::{Act, Cx, Page, is_cut_off};
 use crate::chart::curve::{self, Curve, curve};
 use crate::chart::spark;
 use crate::format;
@@ -20,12 +20,13 @@ use crate::theme;
 use crate::ui::icons::Icon;
 use crate::ui::inside;
 use crate::ui::menus;
+use crate::ui::motion;
 use crate::ui::page::{self, Grid, Hero};
 use crate::ui::text;
 use crate::ui::wheels::{Faces, Turn};
 use crate::ui::widgets::{
-    Choice, Trend, icon_button, more, named_value, named_width, paint_fitted_change, skeleton,
-    words,
+    Choice, Trend, icon_button, more, named_value, named_width, paint_fitted_change,
+    refresh_button, skeleton, words,
 };
 
 /// Between the three lines at the top and what is below them.
@@ -43,6 +44,7 @@ pub(super) struct State {
     /// How many months the curve goes back.
     months: u32,
     past: Option<Past>,
+    refresh: Option<Refresh>,
 }
 
 impl Default for State {
@@ -51,6 +53,7 @@ impl Default for State {
             in_dollars: false,
             months: 6,
             past: None,
+            refresh: None,
         }
     }
 }
@@ -86,6 +89,35 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
 impl State {
     fn currency(&self) -> Currency {
         BOTH[usize::from(self.in_dollars)]
+    }
+
+    /// The user wants to have everything anew.
+    pub(super) fn refresh(&mut self, ctx: &Context, store: &Store) {
+        self.refresh = Some(Refresh {
+            since: ctx.input(|i| i.time),
+            at: store.portfolio().and_then(|portfolio| portfolio.at),
+        });
+    }
+}
+
+/// What the user has asked for, and waits for.
+struct Refresh {
+    since: f64,
+    /// How new the amounts were that they saw.
+    at: Option<Time>,
+}
+
+impl Refresh {
+    /// Whether newer amounts may still come.
+    fn is_open(&self, ctx: &Context, store: &Store, portfolio: &Portfolio) -> bool {
+        /// An answer may be there before anybody has seen that there was a question.
+        const LEAST: f64 = 0.2;
+        const MOST: f64 = 8.0;
+        let seconds = ctx.input(|i| i.time) - self.since;
+        let is_older = portfolio.at <= self.at;
+        // Samples stay as they are.
+        let may_come = portfolio.origin != Origin::Sample && !is_cut_off(store);
+        seconds < LEAST || (seconds < MOST && is_older && may_come)
     }
 }
 
@@ -210,8 +242,11 @@ fn account(
     );
     let layout = Layout::left_to_right(Align::Center);
     inside(ui, "refresh", around.above, layout, |ui| {
-        if icon_button(ui, Icon::Refresh, "새로 고침 (F5)", true).clicked() {
-            cx.send(Command::Refresh);
+        let refresh = state.refresh.as_ref();
+        let waits = refresh.is_some_and(|refresh| refresh.is_open(ui.ctx(), cx.store, portfolio));
+        let turn = motion::spin(ui.ctx(), ui.id().with("turn"), waits);
+        if refresh_button(ui, "새로 고침 (F5)", turn).clicked() {
+            cx.act(Act::Refresh);
         }
     });
     let mut end = around.above;

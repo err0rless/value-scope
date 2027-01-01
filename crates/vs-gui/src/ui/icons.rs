@@ -61,7 +61,18 @@ struct Pen<'a> {
     stroke: Stroke,
 }
 
-impl Pen<'_> {
+impl<'a> Pen<'a> {
+    fn new(painter: &'a Painter, center: Pos2, size: f32, color: Color32) -> Self {
+        let scale = size / 16.0;
+        Self {
+            painter,
+            center,
+            scale,
+            // Larger ones do not need lines that are as much thicker.
+            stroke: Stroke::new(1.5 * scale.sqrt(), color),
+        }
+    }
+
     fn at(&self, x: f32, y: f32) -> Pos2 {
         self.center + vec2(x - 8.0, y - 8.0) * self.scale
     }
@@ -92,6 +103,20 @@ impl Pen<'_> {
             })
             .collect();
         self.line(&points);
+    }
+
+    /// An arrow in a circle that has gone around by that part of a turn.
+    fn around(&self, turn: f32) {
+        const MIDDLE: (f32, f32) = (7.6, 8.0);
+        let degrees = turn * 360.0;
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let turned = |(x, y): (f32, f32)| {
+            let (x, y) = (x - MIDDLE.0, y - MIDDLE.1);
+            (MIDDLE.0 + x * cos - y * sin, MIDDLE.1 + x * sin + y * cos)
+        };
+        self.arc(MIDDLE, 5.4, 22.0 + degrees, 315.0 + degrees);
+        self.line(&[(11.4, 4.2), (13.9, 6.6)].map(turned));
+        self.line(&[(13.9, 2.8), (13.9, 6.6), (10.1, 6.6)].map(turned));
     }
 
     fn circle(&self, x: f32, y: f32, radius: f32) {
@@ -184,18 +209,16 @@ fn star() -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// [`Icon::Refresh`] after that part of a turn.
+pub fn paint_turning(painter: &Painter, center: Pos2, size: f32, turn: f32, color: Color32) {
+    Pen::new(painter, center, size, color).around(turn);
+}
+
 pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {
     if color == Color32::TRANSPARENT {
         return;
     }
-    let scale = size / 16.0;
-    let pen = Pen {
-        painter,
-        center,
-        scale,
-        // Larger ones do not need lines that are as much thicker.
-        stroke: Stroke::new(1.5 * scale.sqrt(), color),
-    };
+    let pen = Pen::new(painter, center, size, color);
     match icon {
         Icon::Home => {
             pen.line(&[(1.8, 7.6), (8.0, 2.2), (14.2, 7.6)]);
@@ -294,11 +317,7 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(7.4, 8.6), (13.2, 2.8)]);
             pen.line(&[(9.4, 2.8), (13.2, 2.8), (13.2, 6.6)]);
         }
-        Icon::Refresh => {
-            pen.arc((7.6, 8.0), 5.4, 22.0, 315.0);
-            pen.line(&[(11.4, 4.2), (13.9, 6.6)]);
-            pen.line(&[(13.9, 2.8), (13.9, 6.6), (10.1, 6.6)]);
-        }
+        Icon::Refresh => pen.around(0.0),
         Icon::Play => pen.filled(&[(4.6, 2.6), (13.4, 8.0), (4.6, 13.4)]),
         Icon::Pause => {
             pen.block([3.8, 3.0, 6.6, 13.0], 1.0);

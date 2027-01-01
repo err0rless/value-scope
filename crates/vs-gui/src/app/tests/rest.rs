@@ -134,6 +134,7 @@ fn without_animations_everything_is_there_at_once() {
         check(name, &|hand| hand.click(name));
     }
     check("dollars", &|hand| hand.click("달러로 보기"));
+    check("new amounts", &|hand| hand.click("새로 고침 (F5)"));
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a dialog", &|hand| hand.click("거래 방식: 모의투자"));
