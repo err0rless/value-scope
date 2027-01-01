@@ -60,6 +60,7 @@ impl Kept {
 
 enum Input {
     Command(Command),
+    Link(AiTool, Link),
     Models(AiTool, Vec<AiModel>),
     Seen(Event),
     Ended(AiJobId),
@@ -162,6 +163,9 @@ impl Office {
             models.chosen_effort = kept.effort(tool).take();
         }
         (self.emit)(Event::AiSettings(self.store.ai));
+        for tool in AiTool::ALL {
+            (self.emit)(Event::AiLink(tool, Link::Connecting));
+        }
         self.check();
         while let Ok(input) = inbox.recv() {
             match input {
@@ -178,6 +182,13 @@ impl Office {
                     }
                     self.keep();
                     (self.emit)(Event::AiSettings(settings));
+                    // What works isn't in doubt because the user chooses it. Only after a
+                    // problem somebody waits for the answer.
+                    if let Some(tool) = settings.tool
+                        && self.store.ai_links.get(&tool) != Some(&Link::Connected)
+                    {
+                        (self.emit)(Event::AiLink(tool, Link::Connecting));
+                    }
                     self.check();
                 }
                 Input::Command(Command::SetAiModel(tool, id)) => {
@@ -193,6 +204,9 @@ impl Office {
                     models.chosen_effort = Some(effort);
                     self.keep();
                     self.tell_models(tool);
+                }
+                Input::Link(tool, link) => {
+                    self.store.ai_links.insert(tool, link);
                 }
                 Input::Models(tool, all) => {
                     self.store.ai_models.entry(tool).or_default().all = all;
@@ -243,9 +257,9 @@ impl Office {
             let (folder, emit) = (self.folder.clone(), self.emit.clone());
             let back = self.back.clone();
             std::thread::spawn(move || {
-                emit(Event::AiLink(tool, Link::Connecting));
                 let link = tool::check(tool, &folder);
                 let is_there = link != Link::Missing;
+                let _ = back.send(Input::Link(tool, link.clone()));
                 emit(Event::AiLink(tool, link));
                 let models = is_there.then(|| tool::models(tool, &folder));
                 let _ = back.send(Input::Models(tool, models.unwrap_or_default()));
