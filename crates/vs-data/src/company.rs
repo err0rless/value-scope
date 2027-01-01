@@ -518,7 +518,8 @@ impl Desk<'_> {
         if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
             return Err(NO_KEY.into());
         }
-        let name = format!("reports-{symbol}");
+        // What an older version made of the reports may lack something.
+        let name = format!("reports-{}-{symbol}", quarterly::VERSION);
         if let Some(statements) = self.cache.get(&name, STATEMENTS_LAST) {
             return Ok(statements);
         }
