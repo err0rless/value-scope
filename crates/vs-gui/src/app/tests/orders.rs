@@ -306,7 +306,7 @@ fn american_stocks_are_bought_for_an_amount_of_dollars() {
 
 #[test]
 fn whatever_can_order_says_whose_money_it_is() {
-    tour(crate::LEAST, false, |_, hand, _| {
+    tour(Appearance::Light, crate::LEAST, false, |_, hand, _| {
         let is_live = hand.app().store.mode == TradeMode::Live;
         let line = match is_live {
             true => "실거래 · 실제 돈으로 주문합니다",

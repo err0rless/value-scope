@@ -526,7 +526,7 @@ impl Drawing<'_> {
         let wanted = f64::from(area.height() / 76.0).clamp(2.0, 7.0);
         let step = step(self.ends[1] - self.ends[0], wanted);
         let mut price = (self.ends[0] / step).ceil() * step;
-        let line = Stroke::new(1.0, theme::LINE);
+        let line = Stroke::new(1.0, theme::line());
         for _ in 0..12 {
             if price > self.ends[1] {
                 break;
@@ -543,7 +543,7 @@ impl Drawing<'_> {
                 };
                 let (size, room) = (SMALL, AXIS - 8.0);
                 let galley = text::fitted_number(self.ui, &text, theme::regular, size, 10.0, room);
-                text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::MUTED);
+                text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::muted());
             }
             price += step;
         }
@@ -574,7 +574,7 @@ impl Drawing<'_> {
                 |label: Rect| (label.center().x - x).abs() < label.width() / 2.0 + half;
             if !pointer.is_some_and(is_covered) {
                 let at = pos2(x, y);
-                text::put(painter, at, Align2::CENTER_CENTER, galley, theme::MUTED);
+                text::put(painter, at, Align2::CENTER_CENTER, galley, theme::muted());
             }
         }
     }
@@ -631,9 +631,9 @@ impl Drawing<'_> {
             let x = self.view.x(i);
             let is_up = bar.close >= bar.open;
             let color = if is_up {
-                theme::UP_MARK
+                theme::up_mark()
             } else {
-                theme::DOWN_MARK
+                theme::down_mark()
             };
             let left = round(x - body / 2.0);
             let right = round(x + body / 2.0).max(left + pixel);
@@ -644,7 +644,7 @@ impl Drawing<'_> {
                     round(plot.bottom() - height)..=plot.bottom(),
                 );
                 // The candle above it says which way the price went.
-                mesh.add_colored_rect(place, theme::ink(0x2c));
+                mesh.add_colored_rect(place, theme::thin(0x2c));
             }
             let middle = (left + right) / 2.0;
             let thin = Rect::from_x_y_ranges(
@@ -676,7 +676,7 @@ impl Drawing<'_> {
                 .filter_map(|i| Some(pos2(self.view.x(i), self.y(average[i]?))))
                 .collect();
             if points.len() > 1 {
-                let (color, width) = theme::AVERAGES[i];
+                let (color, width) = theme::average(i);
                 painter.add(Shape::line(points, Stroke::new(width, color)));
             }
         }
@@ -699,7 +699,7 @@ impl Drawing<'_> {
             dashed(&painter, plot.x_range().into(), *y, Stroke::new(1.0, color));
         }
         if let Some((_, y)) = now {
-            let color = theme::TEXT.gamma_multiply(0.6);
+            let color = theme::text().gamma_multiply(0.6);
             dashed(&painter, plot.x_range().into(), y, Stroke::new(1.2, color));
         }
         // Names that would cover each other stand side by side.
@@ -719,7 +719,7 @@ impl Drawing<'_> {
                 continue;
             }
             taken.push(place);
-            painter.rect_filled(place, CornerRadius::from(7.0), theme::KNOB);
+            painter.rect_filled(place, CornerRadius::from(7.0), theme::knob());
             text::put(
                 &painter,
                 place.center(),
@@ -747,7 +747,7 @@ impl Drawing<'_> {
             painter.rect_filled(place, CornerRadius::from(size.y / 2.0), fill);
         }
         let at = pos2(end, y);
-        text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::TEXT);
+        text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::text());
     }
 
     /// A ruler of glass over the candle at the pointer. Returns its index.
@@ -781,20 +781,24 @@ impl Drawing<'_> {
             return Some(index);
         }
         if let Some(y) = self.pointer_price(response, is_held) {
-            let line = Stroke::new(1.0, theme::MUTED.gamma_multiply(0.7));
+            let line = Stroke::new(1.0, theme::muted().gamma_multiply(0.7));
             dashed(&self.painter(), plot.x_range().into(), y, line);
             let text = self.label(self.price(y));
-            self.axis_label(y, &text, Some(theme::KNOB));
+            self.axis_label(y, &text, Some(theme::knob()));
         }
         let (place, galley) = self.date_label(index);
         let painter = ui.painter();
-        painter.rect_filled(place, CornerRadius::from(place.height() / 2.0), theme::KNOB);
+        painter.rect_filled(
+            place,
+            CornerRadius::from(place.height() / 2.0),
+            theme::knob(),
+        );
         text::put(
             painter,
             place.center(),
             Align2::CENTER_CENTER,
             galley,
-            theme::TEXT,
+            theme::text(),
         );
         response.clone().on_hover_cursor(CursorIcon::Crosshair);
         Some(index)
@@ -819,9 +823,9 @@ impl Drawing<'_> {
             }
             let at = pos2(self.view.x(index), y);
             let (size, color) = if mark.is_critical {
-                (3.6, theme::TEXT)
+                (3.6, theme::text())
             } else {
-                (2.0, theme::FAINT)
+                (2.0, theme::faint())
             };
             painter.circle_filled(at, size, color);
             if pointed == Some(index) {
@@ -847,7 +851,7 @@ impl Drawing<'_> {
         let (ui, bar) = (self.ui, &bars[index]);
         let y = rect.top() + 5.0;
         let mut x = rect.left();
-        let quiet = theme::MUTED;
+        let quiet = theme::muted();
         let small = || theme::regular(SMALL);
         for (name, value) in [
             ("시", bar.open),
@@ -859,7 +863,7 @@ impl Drawing<'_> {
             let at = pos2(end.right() + 4.0, y);
             let text = self.label(value);
             let font = theme::semibold(SMALL);
-            let end = text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::TEXT);
+            let end = text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::text());
             x = end.right() + 12.0;
         }
         if let Some(before) = index.checked_sub(1).map(|i| bars[i].close)

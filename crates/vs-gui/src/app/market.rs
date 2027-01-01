@@ -368,7 +368,7 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
     let end = strong_change(ui, left, &text, trend);
     let at = pos2(end.right() + 28.0, left.y);
     let room = around.below.right() - words_width(ui, &choices) - 28.0 - at.x;
-    let (font, color) = (theme::regular(16.0), theme::MUTED);
+    let (font, color) = (theme::regular(16.0), theme::muted());
     text::paint_elided(ui, at, room, &when(cx, indicator), font, color);
 
     ui.add_space(BELOW_HERO);
@@ -545,17 +545,17 @@ fn notable_row(ui: &Ui, rect: Rect, notable: &Notable, reasons: &str) -> bool {
     let width = rect.width() - NUMBERS;
     let at = pos2(rect.left(), first);
     let font = theme::semibold(15.0);
-    text::paint_elided(ui, at, width, &notable.name, font, theme::TEXT);
+    text::paint_elided(ui, at, width, &notable.name, font, theme::text());
     let at = pos2(rect.left(), second);
     let font = theme::regular(13.5);
-    let (_, is_cut) = text::paint_elided(ui, at, width, reasons, font, theme::MUTED);
+    let (_, is_cut) = text::paint_elided(ui, at, width, reasons, font, theme::muted());
     let right = Align2::RIGHT_CENTER;
     let currency = notable.symbol.country().currency();
     let price = notable.price;
     let price = price.map_or(format::UNKNOWN.into(), |p| format::money(currency, p));
     let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, NUMBERS - 8.0);
     let at = pos2(rect.right(), first);
-    text::put(ui.painter(), at, right, galley, theme::TEXT);
+    text::put(ui.painter(), at, right, galley, theme::text());
     if let Some(rate) = notable.change_rate {
         let text = format::percent_fine(rate.abs());
         let trend = Trend::of(rate.round_dp(4));
@@ -643,17 +643,18 @@ fn row(
         } else {
             theme::regular(SIZE)
         };
-        let (place, _) = text::paint_elided(ui, rect.left_center(), room, name, font, theme::TEXT);
+        let (place, _) =
+            text::paint_elided(ui, rect.left_center(), room, name, font, theme::text());
         let at = pos2(place.right() + 7.0, y);
         let room = rect.left() + room - at.x;
         if !suffix.is_empty() && room > 20.0 {
             let font = theme::regular(13.0);
-            text::paint_elided(ui, at, room, suffix, font, theme::MUTED);
+            text::paint_elided(ui, at, room, suffix, font, theme::muted());
         }
         let right = Align2::RIGHT_CENTER;
         let galley = text::fitted_number(ui, &value, theme::semibold, SIZE, 10.0, VALUE - 6.0);
         let at = pos2(rect.right() - CHANGE, y);
-        text::put(ui.painter(), at, right, galley, theme::TEXT);
+        text::put(ui.painter(), at, right, galley, theme::text());
         let Some(indicator) = indicator else {
             return;
         };

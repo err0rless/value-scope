@@ -93,8 +93,8 @@ pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
         pos2(rect.right(), plot.bottom() + 6.0),
     );
     let clipped = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
-    clipped.add(Shape::line(points, Stroke::new(2.0, theme::TEXT)));
-    clipped.circle_filled(end, DOT, theme::TEXT);
+    clipped.add(Shape::line(points, Stroke::new(2.0, theme::text())));
+    clipped.circle_filled(end, DOT, theme::text());
     if let Some(i) = pointed.filter(|i| *i <= last) {
         let (day, value) = all[i];
         let at = pos2(x(i).max(plot.left()), y(value));
@@ -128,7 +128,7 @@ fn levels(
     let wanted = f64::from(plot.height() / 44.0).clamp(2.0, 6.0);
     let step = step(high - low, wanted);
     let mut value = (low / step).ceil() * step;
-    let line = Stroke::new(1.0, theme::LINE);
+    let line = Stroke::new(1.0, theme::line());
     while value <= high {
         let at = y(value);
         let painter = ui.painter();
@@ -136,7 +136,7 @@ fn levels(
         let at = pos2(plot.right() + AXIS, at);
         let galley =
             text::fitted_number(ui, &write(value), theme::regular, SMALL, 10.0, AXIS - 8.0);
-        text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::MUTED);
+        text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::muted());
         value += step;
     }
 }
@@ -148,7 +148,7 @@ fn note(ui: &Ui, rect: Rect, plot: Rect, words: &str) -> f32 {
     }
     let at = pos2(rect.right(), foot(plot));
     let font = theme::regular(SMALL);
-    let place = text::paint(ui, at, Align2::RIGHT_CENTER, words, font, theme::MUTED);
+    let place = text::paint(ui, at, Align2::RIGHT_CENTER, words, font, theme::muted());
     place.left() - 20.0
 }
 
@@ -197,7 +197,7 @@ fn months(
             at,
             Align2::CENTER_CENTER,
             galley,
-            theme::MUTED,
+            theme::muted(),
         );
     }
 }
@@ -218,21 +218,21 @@ fn reading(ui: &Ui, rect: Rect, plot: Rect, at: Pos2, [day, value]: &[String; 2]
     // Over the plot, or in it where the line leaves the place free.
     let top = plot.top() - HEIGHT - 2.0;
     let chip = Rect::from_center_size(pos2(middle, top + HEIGHT / 2.0), vec2(width, HEIGHT));
-    let line = Stroke::new(1.0, theme::FAINT);
+    let line = Stroke::new(1.0, theme::faint());
     let x = painter.round_to_pixel_center(at.x);
     painter.vline(x, chip.bottom()..=plot.bottom(), line);
     dot(painter, at);
-    painter.rect_filled(chip, CornerRadius::from(HEIGHT / 2.0), theme::KNOB);
+    painter.rect_filled(chip, CornerRadius::from(HEIGHT / 2.0), theme::knob());
     let left = chip.left_center() + vec2(10.0, 0.0);
-    let end = text::put(painter, left, Align2::LEFT_CENTER, day, theme::MUTED);
+    let end = text::put(painter, left, Align2::LEFT_CENTER, day, theme::muted());
     let left = pos2(end.right() + 8.0, left.y);
-    text::put(painter, left, Align2::LEFT_CENTER, value, theme::TEXT);
+    text::put(painter, left, Align2::LEFT_CENTER, value, theme::text());
 }
 
 /// A point that stands out from the lines that go through it.
 fn dot(painter: &Painter, at: Pos2) {
-    painter.circle_filled(at, 6.5, theme::KNOB);
-    painter.circle_filled(at, 4.0, theme::TEXT);
+    painter.circle_filled(at, 6.5, theme::knob());
+    painter.circle_filled(at, 4.0, theme::text());
 }
 
 /// Yields of one country on a day.
@@ -284,15 +284,15 @@ pub fn yields(
     for (line, (strength, width)) in lines.iter().zip(LOOKS).rev() {
         let points = line.values.iter().enumerate();
         let points = points.filter_map(|(i, value)| Some(pos2(x(i), y((*value)?))));
-        let color = theme::TEXT.gamma_multiply(strength);
+        let color = theme::text().gamma_multiply(strength);
         painter.add(Shape::line(points.collect(), Stroke::new(width, color)));
     }
     for (i, term) in terms.iter().enumerate() {
         let is_chosen = chosen == Some(i);
         let (color, font) = if is_chosen {
-            (theme::TEXT, theme::semibold(SMALL))
+            (theme::text(), theme::semibold(SMALL))
         } else {
-            (theme::MUTED, theme::regular(SMALL))
+            (theme::muted(), theme::regular(SMALL))
         };
         let at = pos2(x(i), rect.bottom() - 8.0);
         text::paint(ui, at, Align2::CENTER_CENTER, term, font.clone(), color);
@@ -303,7 +303,7 @@ pub fn yields(
         if is_chosen {
             dot(painter, at);
         } else {
-            painter.circle_filled(at, 3.0, theme::TEXT);
+            painter.circle_filled(at, 3.0, theme::text());
         }
         let text = format!("{value:.2}%");
         let at = at - vec2(0.0, 18.0);
@@ -322,9 +322,9 @@ pub fn yields(
     for (y, name, strength) in names {
         let at = pos2(plot.right() + 16.0, y);
         let (font, color) = if strength == 1.0 {
-            (theme::semibold(SMALL), theme::TEXT)
+            (theme::semibold(SMALL), theme::text())
         } else {
-            (theme::regular(SMALL), theme::MUTED)
+            (theme::regular(SMALL), theme::muted())
         };
         text::paint(ui, at, Align2::LEFT_CENTER, name, font, color);
     }

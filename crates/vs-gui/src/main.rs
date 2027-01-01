@@ -29,7 +29,7 @@ fn main() -> ExitCode {
             None => vault::delete(DART),
         }),
     };
-    let result = vs_gui::run(move |ctx| {
+    let result = vs_gui::run(dir.clone(), move |ctx| {
         let ctx = ctx.clone();
         let broker = |emit| {
             let broker = Broker::start(dir, emit);

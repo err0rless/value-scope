@@ -23,7 +23,7 @@ impl Hand {
 
 #[test]
 fn everything_comes_to_rest() {
-    tour(crate::LEAST, false, |_, hand, _| {
+    tour(Appearance::Light, crate::LEAST, false, |_, hand, _| {
         let pause = hand.pause();
         let moves = pause < SOON;
         moves
@@ -84,6 +84,9 @@ fn nothing_keeps_the_user_waiting() {
         hand.play("say 주문했습니다/엔비디아 1주 매수");
         hand.steps(1);
     });
+    check("the settings", &|hand| hand.click("설정"));
+    check("the night", &|hand| hand.click("다크"));
+    check("the day", &|hand| hand.click("라이트"));
 }
 
 #[test]
@@ -133,6 +136,9 @@ fn without_animations_everything_is_there_at_once() {
     check("a dialog", &|hand| hand.click("거래 방식: 모의투자"));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a form", &|hand| hand.play("page 매매; enter 규칙 만들기"));
+    check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("the settings", &|hand| hand.click("설정"));
+    check("the night", &|hand| hand.click("다크"));
 }
 
 #[test]

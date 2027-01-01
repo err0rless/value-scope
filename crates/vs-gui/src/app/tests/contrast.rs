@@ -146,11 +146,20 @@ fn is_fading(words: &Words, window: Rect) -> bool {
 }
 
 #[test]
-fn every_text_can_be_read() {
+fn every_text_can_be_read_by_day() {
+    every_text_can_be_read(Appearance::Light);
+}
+
+#[test]
+fn every_text_can_be_read_at_night() {
+    every_text_can_be_read(Appearance::Dark);
+}
+
+fn every_text_can_be_read(appearance: Appearance) {
     if Screen::new([8, 8]).is_none() {
         return eprintln!("skipped, there is no EGL");
     }
-    tour(crate::LEAST, true, |_, hand, screen| {
+    tour(appearance, crate::LEAST, true, |_, hand, screen| {
         let window = hand.harness.ctx.content_rect();
         let controls = hand.controls();
         let mut wrong = Vec::new();
@@ -158,9 +167,9 @@ fn every_text_can_be_read() {
             let found = contrast(words.color, below);
             let is_hidden = is_page && is_fading(&words, window);
             let is_label = controls.iter().any(|c| c.contains_rect(words.place));
-            let needed = match words.color {
-                theme::TEXT if !is_label => 7.0,
-                _ => 4.5,
+            let needed = match is_label || words.color != theme::text() {
+                true => 4.5,
+                false => 7.0,
             };
             if found < needed && !is_hidden {
                 wrong.push(format!(

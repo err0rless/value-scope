@@ -57,6 +57,15 @@ fn folder() -> PathBuf {
     folder
 }
 
+/// `light`, which is also what it is without it, or `dark`.
+fn appearance() -> Appearance {
+    match variable("VS_APPEARANCE").as_deref() {
+        None | Some("light") => Appearance::Light,
+        Some("dark") => Appearance::Dark,
+        Some(other) => panic!("neither light nor dark: {other}"),
+    }
+}
+
 /// `VS_SHOTS` is the folder, `VS_SCRIPT` what to do.
 #[test]
 #[ignore = "writes pictures, for people"]
@@ -71,7 +80,7 @@ fn pictures() {
     let pixels = size.map(|n| (n * scale).round() as u32);
     let screen = Screen::new(pixels).expect("no EGL");
     let mut hand = Hand::with(world, size, scale, Some(&screen));
-    hand.rest();
+    hand.appear(appearance());
     hand.play_with(&script, |hand, name, rest| {
         draw(hand, &screen, &folder, name, rest)
     });
@@ -83,7 +92,7 @@ fn pictures() {
 #[ignore = "writes pictures, for people"]
 fn everything() {
     let folder = folder();
-    tour(crate::LEAST, true, |name, hand, screen| {
+    tour(appearance(), crate::LEAST, true, |name, hand, screen| {
         let (ctx, output) = (&hand.harness.ctx, hand.harness.output());
         let path = folder.join(format!("{name}.png"));
         screen.expect("no EGL").save(ctx, output, &path);
@@ -156,14 +165,14 @@ fn icons() {
         .with_size([1000.0, 560.0])
         .renderer(screen.clone())
         .build(|ctx| {
-            let frame = Frame::NONE.fill(crate::theme::CANVAS[1]);
+            let frame = Frame::NONE.fill(crate::theme::canvas()[1]);
             CentralPanel::default().frame(frame).show(ctx, |ui| {
                 for (i, icon) in ALL.into_iter().enumerate() {
                     let at = vec2(
                         50.0 + (i % 10) as f32 * 100.0,
                         50.0 + (i / 10) as f32 * 140.0,
                     );
-                    let (painter, color) = (ui.painter(), crate::theme::TEXT);
+                    let (painter, color) = (ui.painter(), crate::theme::text());
                     paint_icon(painter, at.to_pos2(), 64.0, icon, color);
                     paint_icon(painter, at.to_pos2() + vec2(0.0, 56.0), 17.0, icon, color);
                 }

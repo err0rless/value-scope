@@ -231,28 +231,28 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, is_whole: bool) -> bool {
             false if has_summary => (first, 1.0 - shown),
             false => (first, 1.0),
         };
-        let color = theme::MUTED.gamma_multiply(opacity);
+        let color = theme::muted().gamma_multiply(opacity);
         text::put(ui.painter(), pos2(end, y), right, when, color);
         end -= width + 16.0;
         let font = theme::semibold(15.0);
         let at = pos2(rect.left(), first);
         let room = end - rect.left();
-        (_, is_cut) = text::paint_elided(ui, at, room, &filing.title, font, theme::TEXT);
+        (_, is_cut) = text::paint_elided(ui, at, room, &filing.title, font, theme::text());
         let mut x = rect.left();
         if filing.is_critical {
             let font = theme::semibold(13.5);
             let at = pos2(x, second);
-            let mark = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::TEXT);
+            let mark = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::text());
             x = mark.right() + 6.0;
         }
         let font = theme::regular(13.5);
         let about = about(filing);
         let at = pos2(x, second);
-        let (place, _) = text::paint_elided(ui, at, end - x, &about, font, theme::MUTED);
+        let (place, _) = text::paint_elided(ui, at, end - x, &about, font, theme::muted());
         if filing.url.is_some() {
             // It leads out of the app.
             let at = pos2(place.right() + 11.0, second);
-            let color = theme::MUTED.gamma_multiply(touch.hover);
+            let color = theme::muted().gamma_multiply(touch.hover);
             paint_icon(ui.painter(), at, 11.0, Icon::Out, color);
         }
     });

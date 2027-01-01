@@ -13,7 +13,7 @@ use windows::core::{BOOL, HSTRING};
 
 use crate::theme;
 
-/// The title bar goes on where the page begins (Windows 11), with dark letters on it.
+/// The title bar goes on where the page begins (Windows 11), with letters that can be read on it.
 pub fn dress(window: &impl HasWindowHandle) {
     let Ok(handle) = window.window_handle() else {
         return;
@@ -22,8 +22,9 @@ pub fn dress(window: &impl HasWindowHandle) {
         return;
     };
     let window = HWND(handle.hwnd.get() as _);
-    let [r, g, b, _] = theme::CANVAS_TOP.to_array();
-    set_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, 0);
+    let [r, g, b, _] = theme::canvas_top().to_array();
+    let is_dark = theme::night() > 0.5;
+    set_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark.into());
     set_attribute(
         window,
         DWMWA_CAPTION_COLOR,

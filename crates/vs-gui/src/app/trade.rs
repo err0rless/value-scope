@@ -95,7 +95,7 @@ fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
             let around = page::hero(ui, grid, &hero);
             let (at, room) = (around.below.left_center(), around.below.width());
             let text = "토스증권에 연결하지 못했습니다.";
-            text::paint_elided(ui, at, room, text, theme::regular(16.0), theme::MUTED);
+            text::paint_elided(ui, at, room, text, theme::regular(16.0), theme::muted());
         } else {
             page::waiting(ui, grid, LABEL, about, 0.0);
         }
@@ -173,7 +173,7 @@ fn others(ui: &mut Ui, cx: &Cx, state: &mut State) {
     let at = pos2(rect.left() + 30.0, y);
     let room = rect.width() - 130.0;
     let font = theme::semibold(15.0);
-    let (end, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::TEXT);
+    let (end, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::text());
     whole_on_hover(response, is_cut, &text);
     let place = rect.with_min_x(end.right() + 16.0);
     let layout = Layout::left_to_right(Align::Center);
@@ -329,7 +329,7 @@ fn stock_row(
         let room = rect.width() * 0.3;
         let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, room);
         let right = Align2::RIGHT_CENTER;
-        let place = text::put(ui.painter(), pos2(end, first), right, galley, theme::TEXT);
+        let place = text::put(ui.painter(), pos2(end, first), right, galley, theme::text());
         if let Some(rate) = quote.and_then(|q| q.change_rate()) {
             let text = format::percent_fine(rate.abs());
             let (at, trend) = (pos2(end, second), Trend::of(rate.round_dp(4)));
@@ -342,13 +342,20 @@ fn stock_row(
         let free = if shown > 0.01 { BUTTONS + 12.0 } else { 0.0 };
         let room = buttons - free - rect.left();
         let font = theme::semibold(15.0);
-        text::paint_elided(ui, pos2(rect.left(), first), room, name, font, theme::TEXT);
+        text::paint_elided(
+            ui,
+            pos2(rect.left(), first),
+            room,
+            name,
+            font,
+            theme::text(),
+        );
         let about = match held {
             Some(held) => format!("{symbol} · {}", format::shares(held.quantity)),
             None => symbol.to_string(),
         };
         let at = pos2(rect.left(), second);
-        text::paint_elided(ui, at, room, &about, theme::regular(13.5), theme::MUTED);
+        text::paint_elided(ui, at, room, &about, theme::regular(13.5), theme::muted());
         let middle = pos2(buttons, rect.center().y);
         let has_focus = page::at_end(ui, id, middle, BUTTONS, |ui| {
             ui.multiply_opacity(shown.clamp(0.0, 1.0));
@@ -419,22 +426,28 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         let end = rect.right() - if can_cancel { CANCEL } else { 0.0 };
         let right = Align2::RIGHT_CENTER;
         let (font, color) = if is_problem {
-            (theme::semibold(14.0), theme::TEXT)
+            (theme::semibold(14.0), theme::text())
         } else {
-            (theme::regular(14.0), theme::MUTED)
+            (theme::regular(14.0), theme::muted())
         };
         let mut place = text::paint(ui, pos2(end, first), right, state, font, color);
         if is_problem {
             let at = pos2(place.left() - 12.0, first);
-            paint_icon(ui.painter(), at, 14.0, Icon::Warning, theme::TEXT);
+            paint_icon(ui.painter(), at, 14.0, Icon::Warning, theme::text());
             place = place.with_min_x(at.x - 7.0);
         }
         let font = theme::semibold(15.0);
         let side = format::side(order.side);
         let left = rect.left();
         let room = place.left() - left - 12.0;
-        let (title, _) =
-            text::paint_elided(ui, pos2(left, first), room, &order.name, font, theme::TEXT);
+        let (title, _) = text::paint_elided(
+            ui,
+            pos2(left, first),
+            room,
+            &order.name,
+            font,
+            theme::text(),
+        );
         if order.rule.is_some() {
             let at = pos2(title.right() + 7.0, first);
             if at.x + tag_width(ui, "자동") < place.left() {
@@ -443,14 +456,14 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         }
         if let Some(words) = words {
             let at = pos2(left, rect.top() + 28.0);
-            ui.painter().galley(at, words, theme::TEXT);
+            ui.painter().galley(at, words, theme::text());
             return;
         }
         let at = pos2(end, second);
         let font = theme::regular(13.5);
         let room = 0.45 * rect.width();
         let galley = text::fitted_number(ui, &filled(order), theme::regular, 13.5, 10.0, room);
-        let filled = text::put(ui.painter(), at, right, galley, theme::MUTED);
+        let filled = text::put(ui.painter(), at, right, galley, theme::muted());
         let at = pos2(left, second);
         let bold = theme::semibold(13.5);
         let word = text::paint(
@@ -463,7 +476,7 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         );
         let at = pos2(word.right() + 6.0, second);
         let room = filled.left() - at.x - 10.0;
-        (_, is_cut) = text::paint_elided(ui, at, room, &about, font, theme::MUTED);
+        (_, is_cut) = text::paint_elided(ui, at, room, &about, font, theme::muted());
         if can_cancel {
             let id = Id::new(("cancel", &order.id));
             page::at_end(ui, id, rect.right_center(), CANCEL - 8.0, |ui| {
@@ -531,8 +544,8 @@ fn filled(order: &Order) -> String {
 /// Buying and selling have the colors of the market.
 pub(super) fn side_color(side: Side) -> Color32 {
     match side {
-        Side::Buy => theme::UP,
-        Side::Sell => theme::DOWN,
+        Side::Buy => theme::up(),
+        Side::Sell => theme::down(),
     }
 }
 
@@ -611,26 +624,26 @@ fn rule(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule) {
     let (word, is_problem) = rule_state(rule.state);
     let is_on = rule.state == RuleState::Watching;
     let (font, color) = if is_problem || is_on {
-        (theme::semibold(14.0), theme::TEXT)
+        (theme::semibold(14.0), theme::text())
     } else {
-        (theme::regular(14.0), theme::MUTED)
+        (theme::regular(14.0), theme::muted())
     };
     let at = pos2(rect.right(), y);
     let end = text::paint(ui, at, Align2::RIGHT_CENTER, word, font, color);
     let at = pos2(end.left() - 11.0, y);
     if is_on {
         let painter = ui.painter();
-        painter.circle_filled(at, 3.5, theme::TEXT);
+        painter.circle_filled(at, 3.5, theme::text());
     } else if is_problem {
-        paint_icon(ui.painter(), at, 14.0, Icon::Warning, theme::TEXT);
+        paint_icon(ui.painter(), at, 14.0, Icon::Warning, theme::text());
     }
     let room = end.left() - 26.0 - rect.left();
     let at = pos2(rect.left(), y);
     let font = theme::semibold(15.0);
-    text::paint_elided(ui, at, room, &rule.draft.name, font, theme::TEXT);
+    text::paint_elided(ui, at, room, &rule.draft.name, font, theme::text());
     let at = pos2(rect.left(), rect.top() + RULE_NAME);
     let below = at.y + words.size().y;
-    ui.painter().galley(at, words, theme::MUTED);
+    ui.painter().galley(at, words, theme::muted());
     if gauge > 20.0 {
         let place = Rect::from_x_y_ranges(rect.x_range(), below + 4.0..=below + gauge);
         self::gauge(ui, store, rule, place);
@@ -673,7 +686,7 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
     };
     let painter = ui.painter();
     let round = CornerRadius::from(2.0);
-    painter.rect_filled(line, round, theme::TRACK);
+    painter.rect_filled(line, round, theme::track());
     let is_on = rule.state == RuleState::Watching;
     // Where it would act.
     for (price, _) in &marks {
@@ -689,9 +702,13 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
             line.with_min_x(at)
         };
         let strength = if is_on { 0.55 } else { 0.25 };
-        painter.rect_filled(part, round, theme::DATA.gamma_multiply(strength));
+        painter.rect_filled(part, round, theme::data().gamma_multiply(strength));
         let tick = Rect::from_center_size(pos2(at, line.center().y), vec2(2.0, 12.0));
-        painter.rect_filled(tick, 1.0, if is_on { theme::DATA } else { theme::FAINT });
+        painter.rect_filled(
+            tick,
+            1.0,
+            if is_on { theme::data() } else { theme::faint() },
+        );
     }
     let y = rect.top() + 34.0;
     let mut taken: Vec<Rect> = Vec::new();
@@ -707,14 +724,14 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
     };
     if let Some(now) = now {
         let at = x(now);
-        painter.circle_filled(pos2(at, line.center().y), 7.0, theme::CANVAS[1]);
-        painter.circle_filled(pos2(at, line.center().y), 5.0, theme::TEXT);
+        painter.circle_filled(pos2(at, line.center().y), 7.0, theme::canvas()[1]);
+        painter.circle_filled(pos2(at, line.center().y), 5.0, theme::text());
         let text = format!("지금 {}", format::price(currency, now));
-        label(&text, at, theme::TEXT);
+        label(&text, at, theme::text());
     }
     for (price, name) in marks {
         let text = format!("{name} {}", format::price(currency, price));
-        label(&text, x(price), theme::MUTED);
+        label(&text, x(price), theme::muted());
     }
 }
 
@@ -739,7 +756,7 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
     let font = theme::regular(13.5);
     let at = pos2(rect.left(), y);
     let room = rect.width() - 110.0;
-    let (place, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::MUTED);
+    let (place, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::muted());
     let id = ui.id().with(("about", &rule.id));
     let response = ui.interact(place.expand(4.0), id, Sense::hover());
     whole_on_hover(response, is_cut, &text);
@@ -809,9 +826,9 @@ fn history(ui: &mut Ui, cx: &Cx, rule: &Rule) {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let at = pos2(rect.left(), rect.top() + 4.0 + 8.5);
             let when = format::ago(cx.now, entry.at);
-            text::paint_number(ui, at, Align2::LEFT_CENTER, &when, font, theme::MUTED);
+            text::paint_number(ui, at, Align2::LEFT_CENTER, &when, font, theme::muted());
             let at = pos2(rect.left() + WHEN, rect.top() + 4.0);
-            ui.painter().galley(at, words, theme::TEXT);
+            ui.painter().galley(at, words, theme::text());
         }
     });
 }

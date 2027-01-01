@@ -26,7 +26,7 @@ const ADVICE: [&str; 12] = [
 #[test]
 fn everything_can_be_shown_and_read_aloud() {
     for size in [crate::LEAST, [1360.0, 860.0], [2560.0, 1440.0]] {
-        tour(size, false, |_, hand, _| {
+        tour(Appearance::Light, size, false, |_, hand, _| {
             let mut wrong: Vec<String> = Vec::new();
             let unnamed = hand.unnamed().into_iter();
             wrong.extend(unnamed.map(|place| format!("something at {place:?} has no name")));
@@ -135,43 +135,62 @@ fn samples_are_marked_everywhere() {
     }
 }
 
+/// Every color on every page of those worlds, by day and at night.
+fn every_color(worlds: &[World], check: impl Fn(Appearance, &str, Color32) + Sync) {
+    std::thread::scope(|scope| {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for world in worlds {
+                let check = &check;
+                scope.spawn(move || {
+                    let mut hand = Hand::new(*world);
+                    hand.appear(appearance);
+                    for (.., name) in PAGES {
+                        hand.play(&format!("page {name}"));
+                        let painted = hand.painted();
+                        painted
+                            .iter()
+                            .for_each(|(_, c)| check(appearance, name, *c));
+                    }
+                });
+            }
+        }
+    });
+}
+
 /// A color is only believed as long as it never says anything else. There are two: red for what
 /// rises and for buying, blue for what falls and for selling.
 #[test]
 fn colors_only_say_what_they_mean() {
     /// How far the channels are apart in what still is a gray.
     const GRAY: u8 = 26;
-    for world in [World::Sample, World::Live, World::Broken, World::Extreme] {
-        let mut hand = Hand::new(world);
-        for (.., name) in PAGES {
-            hand.play(&format!("page {name}"));
-            for (_, color) in hand.painted() {
-                let [r, g, b, a] = color.to_srgba_unmultiplied();
-                let most = r.max(g).max(b);
-                if a < 24 || most - r.min(g).min(b) < GRAY {
-                    continue;
-                }
-                let is_red = r == most && g.abs_diff(b) < 40;
-                let is_blue = b == most && g <= b && r <= g;
-                assert!(is_red || is_blue, "{name} has painted {color:?}");
-            }
+    let worlds = [World::Sample, World::Live, World::Broken, World::Extreme];
+    every_color(&worlds, |appearance, page, color| {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let most = r.max(g).max(b);
+        if a < 24 || most - r.min(g).min(b) < GRAY {
+            return;
         }
-    }
+        let is_red = r == most && g.abs_diff(b) < 40;
+        let is_blue = b == most && g <= b && r <= g;
+        assert!(is_red || is_blue, "{page} has {color:?}, {appearance:?}");
+    });
 }
 
-/// Nothing glares on any page, in paper mode or with real money.
+/// Nothing glares on any page and nothing is a hole in it, in paper mode or with real money.
 #[test]
-fn nothing_is_white() {
-    for world in [World::Sample, World::Live] {
-        let mut hand = Hand::new(world);
-        for (.., name) in PAGES {
-            hand.play(&format!("page {name}"));
-            let is_white = |c: Color32| c.a() == 255 && c.r().min(c.g()).min(c.b()) > 0xf2;
-            let painted = hand.painted();
-            let found = painted.iter().find(|(_, color)| is_white(*color));
-            assert!(found.is_none(), "{name} has {found:?}");
-        }
-    }
+fn nothing_is_white_or_black() {
+    every_color(&[World::Sample, World::Live], |appearance, page, color| {
+        let brightest = match appearance {
+            Appearance::Dark => 0xe8,
+            _ => 0xf2,
+        };
+        let (least, most) = (
+            color.r().min(color.g()).min(color.b()),
+            color.r().max(color.g()).max(color.b()),
+        );
+        let is_calm = color.a() < 255 || (least <= brightest && most >= 0x18);
+        assert!(is_calm, "{page} has {color:?}, {appearance:?}");
+    });
 }
 
 /// The color of the ground is no help with that, so the words have to say it.

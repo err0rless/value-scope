@@ -27,7 +27,7 @@ pub fn line(painter: &Painter, rect: Rect, values: &[f32], least: f32) {
             pos2(x, rect.center().y - (v - middle) / range * rect.height())
         })
         .collect();
-    painter.add(Shape::line(points, Stroke::new(1.4, theme::DATA)));
+    painter.add(Shape::line(points, Stroke::new(1.4, theme::data())));
 }
 
 /// The same for prices: a twentieth of the price fills the height.

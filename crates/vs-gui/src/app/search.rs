@@ -138,7 +138,7 @@ fn field(ui: &mut Ui, state: &mut State) {
         response.request_focus();
     }
     let at = pos2(response.rect.left() - 21.0, response.rect.center().y);
-    paint_icon(ui.painter(), at, 18.0, Icon::Search, theme::MUTED);
+    paint_icon(ui.painter(), at, 18.0, Icon::Search, theme::muted());
 }
 
 /// What was found, or before somebody types, what they are likely to want.
@@ -213,7 +213,7 @@ fn list(
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                     let at = pos2(rect.left(), rect.center().y + 3.0);
                     let font = theme::regular(13.0);
-                    text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::MUTED);
+                    text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::muted());
                 }
                 Line::Stock(symbol, stock) => {
                     let is_chosen = index == state.chosen;
@@ -252,7 +252,7 @@ fn row(
         let width = (end - rect.left()) * 0.62;
         let at = pos2(rect.left(), first);
         let font = theme::semibold(15.0);
-        text::paint_elided(ui, at, width, name, font, theme::TEXT);
+        text::paint_elided(ui, at, width, name, font, theme::text());
         let about = match stock {
             Some(stock) if !stock.market.is_empty() => {
                 format!("{symbol} · {}", format::exchange(&stock.market))
@@ -260,7 +260,7 @@ fn row(
             _ => symbol.to_string(),
         };
         let at = pos2(rect.left(), second);
-        text::paint_elided(ui, at, width, &about, theme::regular(13.5), theme::MUTED);
+        text::paint_elided(ui, at, width, &about, theme::regular(13.5), theme::muted());
         let Some(quote) = store.quotes.get(symbol) else {
             return;
         };
@@ -268,7 +268,7 @@ fn row(
         let price = format::money(symbol.country().currency(), quote.price);
         let room = end - rect.left() - width - 8.0;
         let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, room);
-        text::put(ui.painter(), pos2(end, first), right, galley, theme::TEXT);
+        text::put(ui.painter(), pos2(end, first), right, galley, theme::text());
         if let Some(rate) = quote.change_rate() {
             let text = format::percent_fine(rate.abs());
             let trend = Trend::of(rate.round_dp(4));
@@ -277,9 +277,9 @@ fn row(
     });
     let is_watched = store.is_watched(symbol);
     let (icon, label, color) = if is_watched {
-        (Icon::StarFilled, format!("{name} 관심 해제"), theme::TEXT)
+        (Icon::StarFilled, format!("{name} 관심 해제"), theme::text())
     } else {
-        (Icon::Star, format!("{name} 관심 등록"), theme::DATA)
+        (Icon::Star, format!("{name} 관심 등록"), theme::data())
     };
     let id = Id::new(("star", symbol));
     // The row reaches farther than its text.

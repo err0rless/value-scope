@@ -446,7 +446,7 @@ pub(super) fn change(ui: &mut Ui, cell: Rect, name: &str, text: &str, trend: Tre
         };
         WidgetInfo::labeled(WidgetType::Label, true, format!("{name} {sign}{text}"))
     });
-    paint(ui, cell, name, "", theme::TEXT);
+    paint(ui, cell, name, "", theme::text());
     let at = pos2(cell.left(), cell.top() + 31.0);
     let left = Align2::LEFT_CENTER;
     paint_fitted_change(ui, at, left, text, trend, [17.0, 10.0], cell.width());
@@ -456,7 +456,7 @@ pub(super) fn change(ui: &mut Ui, cell: Rect, name: &str, text: &str, trend: Tre
 fn paint(ui: &Ui, cell: Rect, name: &str, value: &str, color: Color32) {
     let at = pos2(cell.left(), cell.top() + 9.0);
     let font = theme::regular(13.5);
-    text::paint_elided(ui, at, cell.width(), name, font, theme::MUTED);
+    text::paint_elided(ui, at, cell.width(), name, font, theme::muted());
     let at = pos2(cell.left(), cell.top() + 31.0);
     text::paint_with_unit(ui, at, value, [20.0, 14.0], cell.width(), color);
 }
@@ -483,9 +483,9 @@ fn explained(
     let value = kind.value(f);
     // A loss is a word, or a number with a sign.
     let (text, color) = match &value {
-        Value::Known(value) => (kind.text(f.currency, *value), theme::TEXT),
-        Value::Loss(word) => ((*word).into(), theme::TEXT),
-        Value::Unknown => (format::UNKNOWN.into(), theme::MUTED),
+        Value::Known(value) => (kind.text(f.currency, *value), theme::text()),
+        Value::Loss(word) => ((*word).into(), theme::text()),
+        Value::Unknown => (format::UNKNOWN.into(), theme::muted()),
     };
     response.widget_info(|| {
         let text = match value {
@@ -522,7 +522,7 @@ pub(super) fn all(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) -> bool {
         let left = rect.left() + column as f32 * (width + GAP);
         let at = pos2(left, rect.top() + 12.0);
         let font = theme::semibold(14.0);
-        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::TEXT);
+        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::text());
         for (i, kind) in kinds.iter().enumerate() {
             let top = rect.top() + 30.0 + i as f32 * ROW;
             let row = Rect::from_min_size(pos2(left, top), vec2(width, ROW));
@@ -531,7 +531,7 @@ pub(super) fn all(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) -> bool {
             let font = theme::regular(14.5);
             let left = Align2::LEFT_CENTER;
             let name = kind.name();
-            let name = text::paint(ui, row.left_center(), left, name, font, theme::MUTED);
+            let name = text::paint(ui, row.left_center(), left, name, font, theme::muted());
             let room = row.right() - name.right() - 10.0;
             let galley = text::fitted_number(ui, &value, theme::semibold, 15.0, 10.0, room);
             let right = Align2::RIGHT_CENTER;
@@ -543,7 +543,7 @@ pub(super) fn all(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) -> bool {
         text::title(ui, "이 지표를 읽을 때");
         ui.add_space(6.0);
         for note in &f.notes {
-            text::paragraph(ui, note, 14.0, theme::MUTED);
+            text::paragraph(ui, note, 14.0, theme::muted());
             ui.add_space(4.0);
         }
     }
@@ -573,7 +573,7 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
         left,
         &end(low),
         font(),
-        theme::MUTED,
+        theme::muted(),
     );
     let stop = text::paint(
         ui,
@@ -581,7 +581,7 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
         right,
         &end(high),
         font(),
-        theme::MUTED,
+        theme::muted(),
     );
     let y = rect.center().y;
     let line = Rect::from_x_y_ranges(start.right() + 10.0..=stop.left() - 10.0, y - 2.0..=y + 2.0);
@@ -594,13 +594,13 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
     }
     // From the middle to either side.
     let painter = ui.painter();
-    painter.rect_filled(line, round, theme::TRACK);
+    painter.rect_filled(line, round, theme::track());
     let middle = line.center().x;
     let x = line.left() + line.width() * share.clamp(0.0, 1.0);
     let bar = Rect::from_x_y_ranges(middle.min(x)..=middle.max(x), line.y_range());
-    painter.rect_filled(bar, round, theme::DATA);
+    painter.rect_filled(bar, round, theme::data());
     let zero = Rect::from_center_size(pos2(middle, y), vec2(1.5, 9.0));
-    painter.rect_filled(zero, 0.0, theme::DATA);
+    painter.rect_filled(zero, 0.0, theme::data());
 }
 
 fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color32) {
@@ -608,28 +608,35 @@ fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color3
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let left = Align2::LEFT_CENTER;
     let font = theme::semibold(15.0);
-    text::paint(ui, rect.left_center(), left, about.name, font, theme::TEXT);
+    text::paint(
+        ui,
+        rect.left_center(),
+        left,
+        about.name,
+        font,
+        theme::text(),
+    );
     let font = theme::semibold(15.0);
     let right = Align2::RIGHT_CENTER;
     text::paint_number(ui, rect.right_center(), right, value, font, color);
-    text::paragraph(ui, about.what, 13.5, theme::TEXT);
+    text::paragraph(ui, about.what, 13.5, theme::text());
     match kind.value(f) {
         Value::Loss("자본잠식") => {
             let text = "부채가 자산보다 많아 자본이 0보다 작습니다. 그래서 계산하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::TEXT);
+            text::paragraph(ui, text, 13.0, theme::text());
         }
         Value::Loss(_) => {
             let text = "최근 4분기가 적자라서 계산하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::TEXT);
+            text::paragraph(ui, text, 13.0, theme::text());
         }
         Value::Unknown => {
             let why = why_unknown(f, &about);
-            text::paragraph(ui, &why, 13.0, theme::TEXT);
+            text::paragraph(ui, &why, 13.0, theme::text());
         }
         Value::Known(value) => scale(ui, kind, value),
     }
-    text::paragraph(ui, &about.from, 13.0, theme::MUTED);
-    text::paragraph(ui, about.how, 13.0, theme::MUTED);
+    text::paragraph(ui, &about.from, 13.0, theme::muted());
+    text::paragraph(ui, about.how, 13.0, theme::muted());
 }
 
 /// The notes that are about this figure, or what can be said without one.

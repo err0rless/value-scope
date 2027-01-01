@@ -611,8 +611,8 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let at = pos2(place.left() + 20.0, place.center().y);
     let color = match job {
-        Some(_) => theme::TEXT,
-        None => theme::MUTED,
+        Some(_) => theme::text(),
+        None => theme::muted(),
     };
     paint_icon(ui.painter(), at, 16.0, Icon::Sparkle, color);
     let text = editor.wish.text.trim().to_owned();
@@ -757,9 +757,9 @@ fn amounts(ui: &mut Ui, store: &Store, proposal: &Proposal) {
     let row = |ui: &mut Ui, label: &str, amount: fn(&RuleTicket) -> Option<Decimal>| {
         let ticket = proposal.ticket.as_ref();
         match ticket.map(|ticket| text(ticket, amount(ticket))) {
-            Some(Some(text)) => page::fact(ui, label, &text, theme::TEXT),
-            Some(None) => page::fact(ui, label, "알 수 없음", theme::MUTED),
-            None => page::fact(ui, label, "확인하는 중", theme::MUTED),
+            Some(Some(text)) => page::fact(ui, label, &text, theme::text()),
+            Some(None) => page::fact(ui, label, "알 수 없음", theme::muted()),
+            None => page::fact(ui, label, "확인하는 중", theme::muted()),
         };
     };
     ui.scope(|ui| {
@@ -821,7 +821,7 @@ fn said(ui: &mut Ui, text: &str, size: f32) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     ui.painter()
-        .galley(rect.min + vec2(0.0, 3.0), galley, theme::TEXT);
+        .galley(rect.min + vec2(0.0, 3.0), galley, theme::text());
 }
 
 /// The first line of both halves of the form.
@@ -841,16 +841,16 @@ fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
             let galley = text::number(ui, &text, theme::regular(14.5));
             let at = rect.right_center();
             let end = Align2::RIGHT_CENTER;
-            right = text::put(ui.painter(), at, end, galley, theme::MUTED).left();
+            right = text::put(ui.painter(), at, end, galley, theme::muted()).left();
         }
         let symbol = text::line(ui, editor.symbol.as_str(), theme::regular(14.0));
         let room = right - rect.left() - symbol.size().x - 48.0;
         let font = theme::semibold(20.0);
-        let (end, _) = text::paint_elided(ui, rect.left_center(), room, name, font, theme::TEXT);
+        let (end, _) = text::paint_elided(ui, rect.left_center(), room, name, font, theme::text());
         let at = pos2(end.right() + 8.0, rect.center().y);
-        let end = text::put(ui.painter(), at, left, symbol, theme::MUTED);
+        let end = text::put(ui.painter(), at, left, symbol, theme::muted());
         let at = pos2(end.right() + 13.0, rect.center().y);
-        paint_icon(ui.painter(), at, 12.0, Icon::Choose, theme::MUTED);
+        paint_icon(ui.painter(), at, 12.0, Icon::Choose, theme::muted());
     });
     let held = store.portfolio_of(store.mode);
     let held = held.into_iter().flat_map(|p| &p.holdings);
@@ -892,7 +892,7 @@ fn templates(ui: &mut Ui, editor: &mut Editor) {
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, when));
         let (at, font) = (rect.left_center(), theme::regular(13.0));
-        text::paint(ui, at, Align2::LEFT_CENTER, when, font, theme::MUTED);
+        text::paint(ui, at, Align2::LEFT_CENTER, when, font, theme::muted());
         for template in list {
             if template_row(ui, *template, editor.template == *template) {
                 editor.choose(*template);
@@ -908,17 +908,17 @@ fn template_row(ui: &mut Ui, template: Template, is_chosen: bool) -> bool {
     let response = page::choice_row(ui, id, HEIGHT, &name, is_chosen, |ui, rect, _| {
         let place = Align2::LEFT_CENTER.anchor_size(rect.left_center(), vec2(44.0, 26.0));
         let (color, font) = match is_chosen {
-            true => (theme::TEXT, theme::semibold(14.5)),
-            false => (theme::DATA, theme::regular(14.5)),
+            true => (theme::text(), theme::semibold(14.5)),
+            false => (theme::data(), theme::regular(14.5)),
         };
         sketch(ui, place, template, color);
         let left = place.right() + 16.0;
         let room = rect.right() - left;
         let at = pos2(left, rect.center().y - 9.5);
-        text::paint_elided(ui, at, room, template.title(), font, theme::TEXT);
+        text::paint_elided(ui, at, room, template.title(), font, theme::text());
         let at = pos2(left, rect.center().y + 10.0);
         let font = theme::regular(13.0);
-        text::paint_elided(ui, at, room, template.about(), font, theme::MUTED);
+        text::paint_elided(ui, at, room, template.about(), font, theme::muted());
     });
     response.clicked()
 }
@@ -941,7 +941,7 @@ fn sketch(ui: &Ui, rect: Rect, template: Template, color: Color32) {
     };
     let level = |y: f32| {
         let ends = [at([0.0, y]), at([1.0, y])];
-        let line = Stroke::new(1.0, theme::DATA);
+        let line = Stroke::new(1.0, theme::data());
         painter.extend(Shape::dashed_line(&ends, line, 3.0, 3.0));
     };
     let dot = |place: [f32; 2]| {
@@ -1049,7 +1049,7 @@ fn labeled(ui: &mut Ui, names: &[&str], widths: &[f32], mut add: impl FnMut(&mut
         let width = room * width / whole;
         let at = pos2(left, rect.top() + 8.0);
         let font = theme::regular(13.0);
-        text::paint_elided(ui, at, width, name, font, theme::MUTED);
+        text::paint_elided(ui, at, width, name, font, theme::muted());
         let place = Rect::from_min_size(pos2(left, rect.top() + LABEL), vec2(width, FIELD));
         add(ui, i, place);
         left += width + SPACE;
@@ -1171,7 +1171,7 @@ fn averages(ui: &mut Ui, editor: &mut Editor) {
 /// What can't be chosen, at the place where a field would be.
 fn still(ui: &Ui, rect: Rect, text: &str) {
     let (at, font) = (rect.left_center(), theme::regular(14.0));
-    text::paint_elided(ui, at, rect.width(), text, font, theme::TEXT);
+    text::paint_elided(ui, at, rect.width(), text, font, theme::text());
 }
 
 fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
@@ -1181,8 +1181,8 @@ fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
         0 if editor.template == Bracket => still(ui, rect, "매도"),
         0 => {
             let sides = [
-                Choice::new(Side::Buy, "매수").color(theme::UP),
-                Choice::new(Side::Sell, "매도").color(theme::DOWN),
+                Choice::new(Side::Buy, "매수").color(theme::up()),
+                Choice::new(Side::Sell, "매도").color(theme::down()),
             ];
             put_words(ui, rect, &mut editor.side, &sides);
         }

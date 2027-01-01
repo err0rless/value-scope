@@ -157,17 +157,17 @@ fn what(ui: &mut Ui, ticket: &Ticket) {
     let symbol = text::line(ui, draft.symbol.as_str(), theme::regular(14.0));
     let room = rect.width() - symbol.size().x - 8.0;
     let font = theme::semibold(15.0);
-    let (name, _) = text::paint_elided(ui, at[0], room, &ticket.name, font, theme::TEXT);
+    let (name, _) = text::paint_elided(ui, at[0], room, &ticket.name, font, theme::text());
     let after = pos2(name.right() + 8.0, at[0].y);
-    text::put(ui.painter(), after, left, symbol, theme::MUTED);
+    text::put(ui.painter(), after, left, symbol, theme::muted());
     let color = super::trade::side_color(draft.side);
     let side = text::paint(ui, at[1], left, side, theme::semibold(34.0), color);
     let after = pos2(side.right() + 10.0, at[1].y);
     let room = rect.right() - after.x;
     let galley = text::fitted_number(ui, &size, theme::semibold, 34.0, 15.0, room);
-    text::put(ui.painter(), after, left, galley, theme::TEXT);
+    text::put(ui.painter(), after, left, galley, theme::text());
     let galley = text::fitted_number(ui, &price, theme::semibold, 17.0, 12.0, rect.width());
-    text::put(ui.painter(), at[2], left, galley, theme::TEXT);
+    text::put(ui.painter(), at[2], left, galley, theme::text());
 }
 
 fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
@@ -181,20 +181,20 @@ fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
     };
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        page::fact(ui, about, &money(ticket.amount), theme::TEXT);
+        page::fact(ui, about, &money(ticket.amount), theme::text());
         if let OrderSize::Amount(_) = ticket.draft.size {
-            page::fact(ui, "방식", "금액만큼 시장가로", theme::TEXT);
+            page::fact(ui, "방식", "금액만큼 시장가로", theme::text());
         }
         match ticket.fee {
-            Some(fee) => page::fact(ui, "예상 수수료", &money(fee), theme::TEXT),
-            None => page::fact(ui, "예상 수수료", "알 수 없음", theme::MUTED),
+            Some(fee) => page::fact(ui, "예상 수수료", &money(fee), theme::text()),
+            None => page::fact(ui, "예상 수수료", "알 수 없음", theme::muted()),
         };
         if let Some(fee) = ticket.fee {
             let (label, sum) = match ticket.draft.side {
                 Side::Buy => ("모두 합해", ticket.amount + fee),
                 Side::Sell => ("받는 금액", ticket.amount - fee),
             };
-            page::fact(ui, label, &money(sum), theme::TEXT);
+            page::fact(ui, label, &money(sum), theme::text());
             let rate = cx.store.portfolio_of(ticket.mode).and_then(|p| p.usd_krw);
             if let (Currency::Usd, Some(rate)) = (currency, rate)
                 && let Some(won) = sum.checked_mul(rate)
@@ -204,11 +204,11 @@ fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
                     format::sum(Currency::Krw, won.round()),
                     format::index(rate)
                 );
-                page::fact(ui, "원화로", &text, theme::MUTED);
+                page::fact(ui, "원화로", &text, theme::muted());
             }
         }
         if let Some(available) = ticket.available {
-            page::fact(ui, "주문 가능", &money(available), theme::MUTED);
+            page::fact(ui, "주문 가능", &money(available), theme::muted());
         }
     });
 }
@@ -218,7 +218,7 @@ fn countdown(ui: &mut Ui, left: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let center = pos2(rect.left() + 8.0, rect.center().y);
     let is_over = left <= 0.0;
-    ring(ui, center, 7.0, left.ceil() / SECONDS, theme::MUTED);
+    ring(ui, center, 7.0, left.ceil() / SECONDS, theme::muted());
     let text = if is_over {
         "시간이 지나 무효가 됐습니다. 가격을 다시 확인해 주세요.".into()
     } else {
@@ -229,5 +229,5 @@ fn countdown(ui: &mut Ui, left: f32) {
     };
     let at = pos2(rect.left() + 27.0, rect.center().y);
     let font = theme::regular(14.0);
-    text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::MUTED);
+    text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::muted());
 }

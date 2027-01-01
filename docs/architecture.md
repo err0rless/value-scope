@@ -25,4 +25,4 @@ Everything that shows numbers carries an `Origin`. Without a Toss key, prices, h
 
 ## Files
 
-Everything is below `%LOCALAPPDATA%\value-scope` (on Linux `$XDG_DATA_HOME/value-scope`): settings, the watch list, paper orders and rules, caches. `VALUE_SCOPE_DATA` overrides the folder, for tests. Secrets are only in Windows Credential Manager, never in these files.
+Everything is below `%LOCALAPPDATA%\value-scope` (on Linux `$XDG_DATA_HOME/value-scope`): settings, the watch list, paper orders and rules, caches. The engine has all of them except `window.json`, in which `vs-gui` keeps what the user has chosen for the window itself: light or dark. It is read before the first frame, and a missing or broken one is as if nothing had been chosen. `VALUE_SCOPE_DATA` overrides the folder, for tests. Secrets are only in Windows Credential Manager, never in these files.

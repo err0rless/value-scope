@@ -207,13 +207,13 @@ fn story(ui: &mut Ui, cx: &mut Cx, grid: &Grid, news: &News) {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, &news.title));
     ui.allocate_rect(rect, Sense::hover());
-    ui.painter().galley(top, title, theme::TEXT);
+    ui.painter().galley(top, title, theme::text());
     let y = top.y + line;
     let left = paint_importance(ui, top.x, y, news.importance);
     let (about, font) = (about(cx, news), theme::regular(SIZE));
     let room = rect.right() - left - 60.0;
     let at = pos2(left, y);
-    let end = text::paint_elided(ui, at, room, &about, font, theme::MUTED)
+    let end = text::paint_elided(ui, at, room, &about, font, theme::muted())
         .0
         .right();
     if news.origin == Origin::Sample {
@@ -221,7 +221,7 @@ fn story(ui: &mut Ui, cx: &mut Cx, grid: &Grid, news: &News) {
     }
     if let Some(summary) = summary {
         ui.painter()
-            .galley(top + vec2(0.0, below), summary, theme::TEXT);
+            .galley(top + vec2(0.0, below), summary, theme::text());
     }
     focus_ring(ui, &response, rect.expand(6.0), 8.0);
     open_on_click(cx, response, news);
@@ -301,7 +301,11 @@ fn paint_importance(ui: &Ui, left: f32, y: f32, importance: u8) -> f32 {
         let height = 4.0 + i as f32 * 2.2;
         let x = left + i as f32 * STEP;
         let bar = Rect::from_min_max(pos2(x, y + 5.0 - height), pos2(x + 2.5, y + 5.0));
-        let color = if i < lit { theme::DATA } else { theme::TRACK };
+        let color = if i < lit {
+            theme::data()
+        } else {
+            theme::track()
+        };
         ui.painter().rect_filled(bar, 1.0, color);
     }
     left + 4.0 * STEP + 6.0
@@ -334,12 +338,12 @@ pub(super) fn cell(ui: &mut Ui, cx: &mut Cx, news: &News, has_stocks: bool) {
     let response = page::row(ui, &news.id, height, &news.title, |ui, rect, _| {
         place = rect;
         let at = rect.min + vec2(0.0, AROUND);
-        ui.painter().galley(at, title, theme::TEXT);
+        ui.painter().galley(at, title, theme::text());
         let y = at.y + size.y + 13.0;
         let left = paint_importance(ui, rect.left(), y, news.importance);
         let room = rect.right() - left;
         let font = theme::regular(13.5);
-        text::paint_elided(ui, pos2(left, y), room, &about, font, theme::MUTED);
+        text::paint_elided(ui, pos2(left, y), room, &about, font, theme::muted());
     });
     open_on_click(cx, response, news);
     if has_stocks {

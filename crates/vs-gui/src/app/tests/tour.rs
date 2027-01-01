@@ -283,9 +283,10 @@ pub const TOUR: &[Stop] = &[
     ),
 ];
 
-/// Visits all of it, several at the same time. `look` is given the name of the stop, and the
-/// screen if the system can draw. It returns what is wrong.
+/// Visits all of it in the light or in the dark, several at the same time. `look` is given the
+/// name of the stop, and the screen if the system can draw. It returns what is wrong.
 pub fn tour(
+    appearance: Appearance,
     size: [f32; 2],
     needs_screen: bool,
     look: impl Fn(&str, &mut Hand, Option<&Screen>) -> Vec<String> + Sync,
@@ -304,6 +305,9 @@ pub fn tour(
                         false => None,
                     };
                     let mut hand = Hand::with(*world, size, 1.0, screen.as_ref());
+                    if appearance != Appearance::default() {
+                        hand.appear(appearance);
+                    }
                     hand.play(script);
                     let wrong = look(name, &mut hand, screen.as_ref());
                     let wrong = wrong.into_iter().map(|text| format!("{name}: {text}"));

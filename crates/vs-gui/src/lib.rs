@@ -4,6 +4,7 @@
 
 mod app;
 mod chart;
+mod choices;
 mod format;
 pub mod logo;
 #[cfg(windows)]
@@ -11,6 +12,7 @@ mod platform;
 mod theme;
 mod ui;
 
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use app::{App, Page};
@@ -22,9 +24,13 @@ use vs_core::{APP_NAME, Service, Time};
 const SIZE: [f32; 2] = [1360.0, 860.0];
 pub const LEAST: [f32; 2] = [1080.0, 680.0];
 
-/// Opens the window and returns when it has been closed. `engine` gets the context, as it
-/// wakes the window with `request_repaint` when there are events.
-pub fn run(engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static) -> eframe::Result {
+/// Opens the window and returns when it has been closed. What the user chooses for it is kept in
+/// `dir`. `engine` gets the context, as it wakes the window with `request_repaint` when there are
+/// events.
+pub fn run(
+    dir: PathBuf,
+    engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static,
+) -> eframe::Result {
     let icon = logo::paint(64);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -45,7 +51,7 @@ pub fn run(engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static) -> efram
         options,
         Box::new(|cc| {
             let service = engine(&cc.egui_ctx);
-            Ok(Box::new(App::new(cc, service)))
+            Ok(Box::new(App::new(cc, service, dir)))
         }),
     );
     if let Err(e) = &result {
@@ -99,6 +105,14 @@ fn has_animations() -> bool {
     return platform::has_animations();
     #[cfg(not(windows))]
     true
+}
+
+/// Gives the title bar the colors of the page.
+fn dress(window: &eframe::Frame) {
+    #[cfg(windows)]
+    platform::dress(window);
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 /// A thread that has panicked leaves nothing behind that would be worse than old.

@@ -135,7 +135,7 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     // Only now is the last syllable there that was still being put together.
     let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let at = pos2(rect.left() + 21.0, rect.center().y);
-    paint_icon(ui.painter(), at, 18.0, Icon::Sparkle, theme::MUTED);
+    paint_icon(ui.painter(), at, 18.0, Icon::Sparkle, theme::muted());
     let question = state.text.trim().to_owned();
     let is_ready = !question.is_empty();
     let place =
@@ -158,10 +158,10 @@ fn send_button(ui: &mut Ui, rect: Rect, is_ready: bool) -> bool {
     let touch = Touch::of(ui, &response);
     let (fill, color) = match is_ready {
         true => (
-            theme::SOLID.lerp_to_gamma(Color32::WHITE, 0.1 * touch.hover),
-            theme::ON_INK,
+            theme::solid().lerp_to_gamma(Color32::WHITE, 0.1 * touch.hover),
+            theme::on_solid(),
         ),
-        false => (theme::WELL, theme::MUTED),
+        false => (theme::well(), theme::muted()),
     };
     let radius = rect.width() / 2.0 - 1.0 - touch.press;
     ui.painter().circle_filled(rect.center(), radius, fill);
@@ -202,7 +202,7 @@ fn about(ui: &mut Ui, store: &Store, state: &mut State) {
         Some(_) => (rect.right_center(), Align2::RIGHT_CENTER),
         None => (rect.left_center(), Align2::LEFT_CENTER),
     };
-    text::put(ui.painter(), at, anchor, galley, theme::MUTED);
+    text::put(ui.painter(), at, anchor, galley, theme::muted());
 }
 
 fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32) {
@@ -237,9 +237,9 @@ fn page_title(
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, question));
     let at = pos2(rect.left(), rect.top() + 16.0);
     let font = theme::regular(13.0);
-    text::paint_elided(ui, at, width - END, &about, font, theme::MUTED);
+    text::paint_elided(ui, at, width - END, &about, font, theme::muted());
     let at = pos2(rect.left(), rect.top() + 29.0);
-    ui.painter().galley(at, galley, theme::TEXT);
+    ui.painter().galley(at, galley, theme::text());
     let place = rect.with_min_x(rect.right() - END);
     let layout = Layout::right_to_left(Align::Min);
     inside(ui, "back", place, layout, |ui| {
@@ -276,10 +276,10 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
             let (note, color) = match &job.state {
                 AiState::Working => {
                     let passed = ai::seconds(ui.ctx(), cx.now, job);
-                    (format!("작성 중 {}", ai::duration(passed)), theme::TEXT)
+                    (format!("작성 중 {}", ai::duration(passed)), theme::text())
                 }
-                AiState::Failed(_) => ("실패".into(), theme::TEXT),
-                _ => (format::ago(cx.now, job.asked), theme::MUTED),
+                AiState::Failed(_) => ("실패".into(), theme::text()),
+                _ => (format::ago(cx.now, job.asked), theme::muted()),
             };
             let is_unread = unread.contains(&job.id);
             let galley = text::number(ui, &note, theme::regular(13.5));
@@ -289,7 +289,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
                 let end = text::put(ui.painter(), rect.right_center(), right, galley, color);
                 if is_unread {
                     let at = pos2(end.left() - 9.0, rect.center().y);
-                    ui.painter().circle_filled(at, 3.5, theme::TEXT);
+                    ui.painter().circle_filled(at, 3.5, theme::text());
                 }
             };
             let icon = match job.task {
@@ -335,7 +335,7 @@ fn title(ui: &mut Ui, text: &str) {
         Align2::LEFT_CENTER,
         text,
         font,
-        theme::MUTED,
+        theme::muted(),
     );
 }
 
@@ -352,10 +352,10 @@ fn row(
     const LEFT: f32 = 27.0;
     page::row(ui, ("row", id), ROW, text, |ui, rect, _| {
         let at = rect.left_center() + vec2(8.0, 0.0);
-        paint_icon(ui.painter(), at, 16.0, icon, theme::MUTED);
+        paint_icon(ui.painter(), at, 16.0, icon, theme::muted());
         let at = rect.left_center() + vec2(LEFT, 0.0);
         let room = rect.width() - LEFT - end_width;
-        text::paint_elided(ui, at, room, text, theme::regular(14.5), theme::TEXT);
+        text::paint_elided(ui, at, room, text, theme::regular(14.5), theme::text());
         end(ui, rect);
     })
 }

@@ -384,20 +384,20 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
     let width = rect.width() * 0.56;
     let font = theme::semibold(17.0);
     let at = pos2(rect.left(), first);
-    text::paint_elided(ui, at, width, name, font, theme::TEXT);
+    text::paint_elided(ui, at, width, name, font, theme::text());
     let at = pos2(rect.left(), second);
     let font = theme::regular(13.5);
     let symbol = subject.symbol.as_str();
-    let (place, _) = text::paint_elided(ui, at, width - 18.0, symbol, font, theme::MUTED);
+    let (place, _) = text::paint_elided(ui, at, width - 18.0, symbol, font, theme::muted());
     let at = pos2(place.right() + 12.0, second);
-    paint_icon(ui.painter(), at, 12.0, Icon::Search, theme::MUTED);
+    paint_icon(ui.painter(), at, 12.0, Icon::Search, theme::muted());
     let right = Align2::RIGHT_CENTER;
     if let Some(quote) = subject.store.quotes.get(subject.symbol) {
         let price = format::money(subject.currency, quote.price);
         let room = rect.width() - width - 12.0;
         let galley = text::fitted_number(ui, &price, theme::semibold, 17.0, 11.0, room);
         let at = pos2(rect.right(), first);
-        text::put(ui.painter(), at, right, galley, theme::TEXT);
+        text::put(ui.painter(), at, right, galley, theme::text());
         if let Some(rate) = quote.change_rate() {
             let trend = Trend::of(rate.round_dp(4));
             let text = format::percent_fine(rate.abs());
@@ -482,7 +482,11 @@ fn whole_book(ui: &mut Ui, state: &mut State, subject: &Subject, line: Rect, is_
     let size = Vec2::splat(theme::CONTROL_HEIGHT - 2.0);
     let inset = if is_live { 2.0 } else { -8.0 };
     let place = Align2::RIGHT_CENTER.anchor_size(line.right_center() - vec2(inset, 0.0), size);
-    let color = if is_live { theme::ON_INK } else { theme::MUTED };
+    let color = if is_live {
+        theme::on_solid()
+    } else {
+        theme::muted()
+    };
     let button = inside(ui, "whole book", place, Layout::default(), |ui| {
         tinted_icon_button(ui, Icon::Expand, "호가 모두 보기", true, color)
     });
@@ -511,7 +515,7 @@ fn whole_book(ui: &mut Ui, state: &mut State, subject: &Subject, line: Rect, is_
                 format::side(side),
                 format::count(sum(levels))
             );
-            text::paint_number(ui, pos2(x, y), anchor, &text, font(), theme::MUTED);
+            text::paint_number(ui, pos2(x, y), anchor, &text, font(), theme::muted());
         }
     });
 }
@@ -543,8 +547,8 @@ fn level(
     let share = level.volume.checked_div(most).map_or(0.0, format::float) as f32;
     let length = (rect.width() * BAR * share).max(2.0);
     let color = match side {
-        Side::Sell => theme::DOWN_MARK,
-        Side::Buy => theme::UP_MARK,
+        Side::Sell => theme::down_mark(),
+        Side::Buy => theme::up_mark(),
     };
     let bar = inner.shrink2(vec2(0.0, 1.0));
     let bar = bar.with_min_x(bar.right() - length);
@@ -553,7 +557,7 @@ fn level(
     // The price that somebody has paid last.
     if subject.price == Some(level.price) {
         let mark = Rect::from_center_size(pos2(rect.left() - 10.5, y), vec2(3.0, 16.0));
-        painter.rect_filled(mark, 1.5, theme::TEXT);
+        painter.rect_filled(mark, 1.5, theme::text());
     }
     let quote = subject.store.quotes.get(subject.symbol);
     let base = quote.and_then(|q| q.base);
@@ -566,17 +570,17 @@ fn level(
     let at = pos2(rect.left(), y);
     // The sign of the rate says whether it is above the last close. In their colors twenty
     // prices would be louder than everything else.
-    let price = text::put(ui.painter(), at, left, galley, theme::TEXT);
+    let price = text::put(ui.painter(), at, left, galley, theme::text());
     let end = rect.right() - 8.0;
     let room = end - price.right() - 10.0;
     let galley = text::fitted_number(ui, &volume, theme::regular, 14.0, 10.0, room);
-    let volume = text::put(ui.painter(), pos2(end, y), right, galley, theme::TEXT);
+    let volume = text::put(ui.painter(), pos2(end, y), right, galley, theme::text());
     if let Some(rate) = rate {
         let galley = text::number(ui, &format::signed_percent(rate), theme::regular(13.5));
         let at = pos2(price.right().max(rect.left() + 66.0) + 8.0, y);
         // The price and how much there is of it are more important.
         if at.x + galley.size().x + 8.0 < volume.left() {
-            text::put(ui.painter(), at, left, galley, theme::MUTED);
+            text::put(ui.painter(), at, left, galley, theme::muted());
         }
     }
     focus_ring(ui, &response, lit.shrink(1.0), 7.0);
@@ -588,8 +592,8 @@ fn level(
 fn form(ui: &mut Ui, cx: &mut Cx, state: &mut State, subject: &Subject, sizes: &Sizes) {
     let width = ui.available_width();
     let sides = [
-        Choice::new(Side::Buy, "매수").color(theme::UP),
-        Choice::new(Side::Sell, "매도").color(theme::DOWN),
+        Choice::new(Side::Buy, "매수").color(theme::up()),
+        Choice::new(Side::Sell, "매도").color(theme::down()),
     ];
     segmented(ui, &mut state.side, &sides, sizes.sides);
     ui.add_space(sizes.close);
@@ -661,20 +665,26 @@ const SLOT_INSET: f32 = 14.0;
 fn slot_name(ui: &Ui, rect: Rect, name: &str) -> f32 {
     let at = rect.left_center() + vec2(SLOT_INSET, 0.0);
     let font = theme::regular(14.0);
-    let place = text::paint(ui, at, Align2::LEFT_CENTER, name, font, theme::MUTED);
+    let place = text::paint(ui, at, Align2::LEFT_CENTER, name, font, theme::muted());
     place.right()
 }
 
 /// What the market decides, at the place where a field would be.
 fn still_slot(ui: &mut Ui, rect: Rect, name: &str, text: &str) {
     let round = CornerRadius::from(theme::RADIUS);
-    let fill = theme::WELL.gamma_multiply(0.55);
+    let fill = theme::well().gamma_multiply(0.55);
     ui.painter().rect_filled(rect, round, fill);
     let end = slot_name(ui, rect, name);
     let room = rect.right() - SLOT_INSET - end - 12.0;
     let galley = text::fitted_number(ui, text, theme::regular, 14.0, 10.0, room);
     let at = rect.right_center() - vec2(SLOT_INSET, 0.0);
-    text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::MUTED);
+    text::put(
+        ui.painter(),
+        at,
+        Align2::RIGHT_CENTER,
+        galley,
+        theme::muted(),
+    );
 }
 
 /// A field for a number with a button on either side of it. Returns by how many steps it
@@ -872,7 +882,7 @@ fn summary(
     });
     if is_too_much {
         let mark = pos2(rect.left() + 7.0, second);
-        paint_icon(ui.painter(), mark, 14.0, Icon::Warning, theme::TEXT);
+        paint_icon(ui.painter(), mark, 14.0, Icon::Warning, theme::text());
         let rect = rect.with_min_x(rect.left() + 20.0);
         line(ui, rect, second, "가능 금액 초과", &value, true);
     } else {
@@ -883,7 +893,7 @@ fn summary(
 fn line(ui: &Ui, rect: Rect, y: f32, label: &str, value: &str, is_strong: bool) {
     let at = pos2(rect.left(), y);
     let font = theme::regular(14.0);
-    let label = text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::MUTED);
+    let label = text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::muted());
     let font = if is_strong {
         theme::semibold
     } else {
@@ -892,7 +902,13 @@ fn line(ui: &Ui, rect: Rect, y: f32, label: &str, value: &str, is_strong: bool) 
     let room = rect.right() - label.right() - 14.0;
     let galley = text::fitted_number(ui, value, font, 14.0, 10.0, room);
     let at = pos2(rect.right(), y);
-    text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::TEXT);
+    text::put(
+        ui.painter(),
+        at,
+        Align2::RIGHT_CENTER,
+        galley,
+        theme::text(),
+    );
 }
 
 fn submit(

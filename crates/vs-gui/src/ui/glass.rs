@@ -7,23 +7,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
-    Color32, Context, CornerRadius, Id, LayerId, PaintCallback, PaintCallbackInfo, Painter, Rect,
-    Shadow, Shape, Stroke, StrokeKind, ViewportId, layers::ShapeIdx, lerp,
+    Context, CornerRadius, Id, LayerId, PaintCallback, PaintCallbackInfo, Painter, Rect, Shadow,
+    Shape, Stroke, StrokeKind, ViewportId, layers::ShapeIdx, lerp,
 };
 use eframe::egui_glow::{self, CallbackFn, ShaderVersion};
 use eframe::glow::{self, HasContext};
 
-use crate::{lock, theme};
+use crate::lock;
+use crate::theme::{self, Material};
 
-/// How a panel looks. Lengths are points.
+/// The shape of a panel, and how it bends the light. Lengths are points.
 #[derive(Clone, Copy)]
 pub struct Look {
     pub radius: f32,
-    tint: Color32,
-    /// Share of the tint, 0 to 1.
-    cover: f32,
-    /// What shines through is at most this far from white, so ink stays readable on it.
-    limit: f32,
+    /// What it is made of in the palette that is in use.
+    material: fn() -> Material,
     /// How much of what lies behind stays sharp.
     clear: f32,
     /// How far the edges bend it.
@@ -34,92 +32,62 @@ pub struct Look {
     zoom: f32,
     /// Its colors glow through more than they would by themselves.
     glow: f32,
-    /// Strength of the light on the edges.
-    rim: f32,
-    shadow: Cast,
-}
-
-#[derive(Clone, Copy)]
-struct Cast {
+    /// How soft its shadow is, and how far that lies below it.
     blur: f32,
     offset: f32,
-    alpha: f32,
 }
 
 impl Look {
     /// Bars that float above the page. What scrolls by stays recognizable in them.
     pub const BAR: Self = Self {
         radius: 28.0,
-        tint: theme::GLASS,
-        cover: 0.50,
-        limit: 0.45,
+        material: theme::bar,
         clear: 0.0,
         bend: 30.0,
         band: 22.0,
         zoom: 1.0,
         glow: 1.3,
-        rim: 1.0,
-        shadow: Cast {
-            blur: 26.0,
-            offset: 8.0,
-            alpha: 0.15,
-        },
+        blur: 26.0,
+        offset: 8.0,
     };
-    /// Real money: the same glass full of ink.
-    pub const INK: Self = Self {
-        tint: theme::SOLID,
-        cover: 0.88,
-        rim: 0.7,
+    /// Real money: the same glass, but full.
+    pub const SOLID: Self = Self {
+        material: theme::solid_bar,
         ..Self::BAR
     };
     /// Larger ones hold more text and cover more.
     pub const PANEL: Self = Self {
-        tint: theme::GLASS_SHEET,
-        cover: 0.74,
+        material: theme::panel,
         glow: 1.2,
-        shadow: Cast {
-            blur: 44.0,
-            offset: 16.0,
-            alpha: 0.16,
-        },
+        blur: 44.0,
+        offset: 16.0,
         ..Self::BAR
     };
     /// Dialogs, menus and messages lie above everything else.
     pub const SHEET: Self = Self {
-        cover: 0.84,
-        shadow: Cast {
-            blur: 52.0,
-            offset: 22.0,
-            alpha: 0.26,
-        },
+        material: theme::sheet,
+        blur: 52.0,
+        offset: 22.0,
         ..Self::PANEL
     };
     pub const MENU: Self = Self {
         radius: 18.0,
-        shadow: Cast {
-            blur: 32.0,
-            offset: 10.0,
-            alpha: 0.20,
-        },
+        material: theme::menu,
+        blur: 32.0,
+        offset: 10.0,
         ..Self::SHEET
     };
     /// A knob under the finger. It only bends what it covers.
     const LENS: Self = Self {
         radius: 0.0,
-        tint: Color32::WHITE,
-        cover: 0.10,
-        limit: 4.0,
+        material: theme::lens,
         clear: 1.0,
         bend: 7.0,
         band: 16.0,
         zoom: 0.86,
         glow: 1.2,
-        rim: 1.25,
-        shadow: Cast {
-            blur: 9.0,
-            offset: 2.0,
-            alpha: 0.24,
-        },
+        blur: 9.0,
+        offset: 2.0,
     };
 
     /// A ruler on a chart. What lies under it has to stay at its height, so only the edges
@@ -134,27 +102,50 @@ impl Look {
         Self { radius, ..self }
     }
 
-    /// A weak one is flat and leaves what lies below it as it is.
-    fn strength(self, strength: f32) -> Self {
-        let shadow = Cast {
-            alpha: self.shadow.alpha * strength,
-            ..self.shadow
-        };
+    /// How far it reaches beyond its edges.
+    fn margin(&self) -> f32 {
+        self.blur * 1.3 + self.offset + 2.0
+    }
+}
+
+/// Everything that the shader has to know about a panel.
+#[derive(Clone, Copy)]
+struct Pane {
+    look: Look,
+    made_of: Material,
+    shade: [f32; 3],
+    opacity: f32,
+}
+
+impl Pane {
+    fn new(look: Look, opacity: f32) -> Self {
         Self {
-            cover: self.cover * strength,
-            limit: self.limit / strength,
-            bend: self.bend * strength,
-            zoom: lerp(1.0..=self.zoom, strength),
-            glow: lerp(1.0..=self.glow, strength),
-            rim: self.rim * strength,
-            shadow,
-            ..self
+            look,
+            made_of: (look.material)(),
+            shade: theme::glass_shade(),
+            opacity,
         }
     }
 
-    /// How far it reaches beyond its edges.
-    fn margin(&self) -> f32 {
-        self.shadow.blur * 1.3 + self.shadow.offset + 2.0
+    /// A weak one is flat and leaves what lies below it as it is.
+    fn strength(self, strength: f32) -> Self {
+        let (look, made_of) = (self.look, self.made_of);
+        Self {
+            look: Look {
+                bend: look.bend * strength,
+                zoom: lerp(1.0..=look.zoom, strength),
+                glow: lerp(1.0..=look.glow, strength),
+                ..look
+            },
+            made_of: Material {
+                cover: made_of.cover * strength,
+                limit: made_of.limit / strength,
+                rim: made_of.rim * strength,
+                shadow: made_of.shadow * strength,
+                ..made_of
+            },
+            ..self
+        }
     }
 }
 
@@ -186,7 +177,7 @@ pub fn fill(painter: &Painter, slot: ShapeIdx, rect: Rect, look: Look) {
     painter.set(
         slot,
         match find(painter.ctx()) {
-            Some(glass) => glass.shape(rect, look, opacity, false),
+            Some(glass) => glass.shape(rect, Pane::new(look, opacity), false),
             None => plain(rect, look),
         },
     );
@@ -210,15 +201,15 @@ fn bend(painter: &Painter, rect: Rect, look: Look, strength: f32) {
     }
     match find(painter.ctx()) {
         Some(glass) => {
-            let look = look.strength(strength);
-            painter.add(glass.shape(rect, look, painter.opacity(), true));
+            let pane = Pane::new(look, painter.opacity()).strength(strength);
+            painter.add(glass.shape(rect, pane, true));
         }
         None => {
             let mut painter = painter.clone();
             painter.multiply_opacity(strength);
             let round = CornerRadius::from(look.radius);
-            let edge = Stroke::new(1.0, theme::RIM);
-            painter.rect(rect, round, theme::FILL_PRESSED, edge, StrokeKind::Inside);
+            let edge = Stroke::new(1.0, theme::rim());
+            painter.rect(rect, round, theme::fill_pressed(), edge, StrokeKind::Inside);
         }
     }
 }
@@ -226,14 +217,15 @@ fn bend(painter: &Painter, rect: Rect, look: Look, strength: f32) {
 /// A surface without shaders.
 fn plain(rect: Rect, look: Look) -> Shape {
     let round = CornerRadius::from(look.radius);
+    let made_of = (look.material)();
     let shadow = Shadow {
-        offset: [0, look.shadow.offset as i8],
-        blur: look.shadow.blur as u8,
+        offset: [0, look.offset as i8],
+        blur: look.blur as u8,
         spread: 0,
-        color: theme::ink((255.0 * look.shadow.alpha) as u8),
+        color: theme::thinned(theme::shade(), (255.0 * made_of.shadow) as u8),
     };
-    let fill = look.tint.gamma_multiply(0.97);
-    let stroke = Stroke::new(1.0, theme::RIM);
+    let fill = made_of.tint.gamma_multiply(0.97);
+    let stroke = Stroke::new(1.0, theme::rim());
     Shape::Vec(vec![
         shadow.as_shape(rect, round).into(),
         Shape::rect_filled(rect, round, fill),
@@ -338,8 +330,8 @@ impl Glass {
         }
     }
 
-    fn shape(self: Arc<Self>, rect: Rect, look: Look, opacity: f32, is_lens: bool) -> Shape {
-        let margin = look.margin();
+    fn shape(self: Arc<Self>, rect: Rect, pane: Pane, is_lens: bool) -> Shape {
+        let margin = pane.look.margin();
         let around = rect.expand(margin);
         PaintCallback {
             rect: around,
@@ -347,13 +339,13 @@ impl Glass {
                 // The shape may have been scaled after it was made.
                 let scale = info.viewport.width() / around.width();
                 let rect = info.viewport.shrink(margin * scale);
-                let mut look = look;
-                look.radius *= scale;
+                let mut pane = pane;
+                pane.look.radius *= scale;
                 self.run(&info, |parts| {
                     if is_lens {
-                        parts.look_closely(&info, painter, rect.expand(look.bend + 2.0))?;
+                        parts.look_closely(&info, painter, rect.expand(pane.look.bend + 2.0))?;
                     }
-                    parts.panel(&info, painter, (rect, look, opacity), is_lens)
+                    parts.panel(&info, painter, rect, &pane, is_lens)
                 });
             })),
         }
@@ -442,7 +434,7 @@ struct Parts {
     no_points: glow::VertexArray,
     shrink: Program<2>,
     grow: Program<2>,
-    panel: Program<9>,
+    panel: Program<10>,
     /// The window as it was at the last capture.
     window: Option<Picture>,
     /// The same with half the size of the one before each.
@@ -589,9 +581,16 @@ impl Parts {
         &self,
         info: &PaintCallbackInfo,
         painter: &egui_glow::Painter,
-        (rect, look, opacity): (Rect, Look, f32),
+        rect: Rect,
+        pane: &Pane,
         is_lens: bool,
     ) -> Result<(), String> {
+        let Pane {
+            look,
+            made_of,
+            shade,
+            opacity,
+        } = *pane;
         let gl = painter.gl();
         let (sharp, blurred, origin) = if is_lens {
             let close = self.close.as_ref().ok_or("no lens")?;
@@ -604,8 +603,8 @@ impl Parts {
         let scale = info.pixels_per_point;
         let radius = look.radius.min(0.5 * rect.width().min(rect.height()));
         let [width, height] = info.screen_size_px.map(|length| length as f32);
-        let [r, g, b, _] = look.tint.to_normalized_gamma_f32();
-        let inputs: [&[f32]; 7] = [
+        let [r, g, b, _] = made_of.tint.to_normalized_gamma_f32();
+        let inputs: [&[f32]; 8] = [
             &[width, height, scale, opacity],
             &pixels(rect, info),
             &[
@@ -614,8 +613,8 @@ impl Parts {
                 sharp.size[0] as f32,
                 sharp.size[1] as f32,
             ],
-            &[r, g, b, look.cover],
-            &[radius * scale, look.limit, look.clear, look.rim],
+            &[r, g, b, made_of.cover],
+            &[radius * scale, made_of.limit, look.clear, made_of.rim],
             &[
                 look.bend * scale,
                 look.zoom,
@@ -623,11 +622,12 @@ impl Parts {
                 look.glow,
             ],
             &[
-                look.shadow.blur * scale,
-                look.shadow.offset * scale,
-                look.shadow.alpha,
+                look.blur * scale,
+                look.offset * scale,
+                made_of.shadow,
                 look.band * scale,
             ],
+            &[shade[0], shade[1], shade[2], made_of.night],
         ];
         // SAFETY: all objects belong to this context. egui sets the states that change
         // here again after a callback.
@@ -638,8 +638,8 @@ impl Parts {
             for (i, values) in inputs.into_iter().enumerate() {
                 gl.uniform_4_f32_slice(self.panel.input(i), values);
             }
-            gl.uniform_1_i32(self.panel.input(7), 0);
-            gl.uniform_1_i32(self.panel.input(8), 1);
+            gl.uniform_1_i32(self.panel.input(8), 0);
+            gl.uniform_1_i32(self.panel.input(9), 1);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(sharp.texture));
             gl.active_texture(glow::TEXTURE0);
@@ -779,7 +779,7 @@ void main() {
     gl_Position = vec4(v_at / u_window.xy * 2.0 - 1.0, 0.0, 1.0);
 }
 ";
-const PANEL_INPUTS: [&str; 9] = [
+const PANEL_INPUTS: [&str; 10] = [
     "u_window",
     "u_rect",
     "u_source",
@@ -787,6 +787,7 @@ const PANEL_INPUTS: [&str; 9] = [
     "u_shape",
     "u_optics",
     "u_shadow",
+    "u_shade",
     "u_blurred",
     "u_sharp",
 ];
@@ -799,13 +800,11 @@ uniform vec4 u_tint;    // color and share
 uniform vec4 u_shape;   // radius, limit, clearness, rim
 uniform vec4 u_optics;  // bend, zoom, margin, glow
 uniform vec4 u_shadow;  // blur, offset, alpha, width of the bent edge
+uniform vec4 u_shade;   // color of the shadow, whether the light is limited instead of the dark
 uniform sampler2D u_blurred;
 uniform sampler2D u_sharp;
 in vec2 v_at;
 out vec4 color;
-
-// What lies on porcelain has a warm shadow.
-const vec3 SHADOW = vec3(0.16, 0.15, 0.13);
 
 vec2 corner(vec2 p, vec2 extent) {
     return abs(p) - extent + u_shape.x;
@@ -814,6 +813,15 @@ vec2 corner(vec2 p, vec2 extent) {
 // Distance to the edge, negative inside.
 float edge(vec2 q) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - u_shape.x;
+}
+
+// What is nearer to zero than the limit passes as it is, what is farther comes close to it.
+vec3 near(vec3 color) {
+    float most = max(color.r, max(color.g, color.b));
+    float knee = 0.75 * u_shape.y;
+    float room = u_shape.y - knee;
+    float least = most < knee ? most : knee + room * (1.0 - exp((knee - most) / room));
+    return color * least / max(most, 1e-4);
 }
 
 float noise(vec2 p) {
@@ -857,13 +865,9 @@ void main() {
     }
     float light = dot(behind, vec3(0.2126, 0.7152, 0.0722));
     behind = max(mix(vec3(light), behind, u_optics.w), 0.0);
-    // What is lighter than the limit passes as it is, what is darker comes close to it.
-    vec3 dark = 1.0 - min(behind, 1.0);
-    float most = max(dark.r, max(dark.g, dark.b));
-    float knee = 0.75 * u_shape.y;
-    float room = u_shape.y - knee;
-    float least = most < knee ? most : knee + room * (1.0 - exp((knee - most) / room));
-    behind = 1.0 - dark * least / max(most, 1e-4);
+    behind = min(behind, 1.0);
+    // Ink can be read before what is near to white, and light text before what is near to black.
+    behind = mix(1.0 - near(1.0 - behind), near(behind), u_shade.w);
     vec3 glass = mix(behind, u_tint.rgb, u_tint.a);
 
     // Light from the upper left runs along the edge and leaves it on the other side, where
@@ -882,7 +886,7 @@ void main() {
     float leak = 0.055 * u_shape.w * below * below * exp(-ring * ring) * step(0.0, outside);
 
     float cover = inside + shade * (1.0 - inside);
-    vec3 caught = leak + SHADOW * shade;
+    vec3 caught = leak + u_shade.rgb * shade;
     color = vec4(clamp(glass, 0.0, 1.0) * inside + caught * (1.0 - inside), cover) * u_window.w;
 }
 ";

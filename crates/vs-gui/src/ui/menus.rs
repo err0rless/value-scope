@@ -66,12 +66,12 @@ pub fn choice(ui: &mut Ui, name: &str, note: &str, is_chosen: bool) -> Response 
     let left = rect.left() + PADDING;
     if is_chosen {
         let at = pos2(left + 5.0, rect.center().y);
-        paint_icon(painter, at, 13.0, Icon::Check, theme::TEXT);
+        paint_icon(painter, at, 13.0, Icon::Check, theme::text());
     }
     let at = pos2(left + MARK, rect.center().y);
-    text::put(painter, at, Align2::LEFT_CENTER, galley, theme::TEXT);
+    text::put(painter, at, Align2::LEFT_CENTER, galley, theme::text());
     let at = rect.right_center() - vec2(PADDING, 0.0);
-    text::put(painter, at, Align2::RIGHT_CENTER, note, theme::MUTED);
+    text::put(painter, at, Align2::RIGHT_CENTER, note, theme::muted());
     focus_ring(ui, &response, rect.shrink(2.0), theme::RADIUS - 1.0);
     if response.clicked() {
         // The menu closes.

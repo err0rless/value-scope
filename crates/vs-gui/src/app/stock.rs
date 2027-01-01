@@ -204,9 +204,9 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     inside(ui, "star", around.above, layout, |ui| {
         let is_watched = store.is_watched(symbol);
         let (icon, label, color) = if is_watched {
-            (Icon::StarFilled, "관심 종목에서 빼기", theme::TEXT)
+            (Icon::StarFilled, "관심 종목에서 빼기", theme::text())
         } else {
-            (Icon::Star, "관심 종목에 넣기", theme::MUTED)
+            (Icon::Star, "관심 종목에 넣기", theme::muted())
         };
         if tinted_icon_button(ui, icon, label, true, color).clicked() {
             cx.send(Command::Watch(symbol.clone(), !is_watched));
@@ -249,7 +249,7 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     let room = around.below.right() - words_width(ui, &ranges) - 24.0 - at.x;
     if room > 40.0 {
         let font = theme::regular(16.0);
-        text::paint_elided(ui, at, room, &text, font, theme::MUTED);
+        text::paint_elided(ui, at, room, &text, font, theme::muted());
     }
     let size = vec2(capsule, 36.0);
     let place = Align2::RIGHT_CENTER.anchor_size(around.above.right_center(), size);
@@ -400,7 +400,7 @@ fn averages(ui: &mut Ui, chart: &mut Chart, right: Pos2) -> f32 {
     let mut x = rect.left();
     for (line, word) in words {
         if let Some(i) = line {
-            let (color, width) = theme::AVERAGES[i];
+            let (color, width) = theme::average(i);
             let y = rect.center().y;
             let line =
                 Rect::from_min_max(pos2(x, y - width / 2.0), pos2(x + LINE, y + width / 2.0));
@@ -408,7 +408,7 @@ fn averages(ui: &mut Ui, chart: &mut Chart, right: Pos2) -> f32 {
             x += LINE + 6.0;
         }
         let at = pos2(x, rect.center().y);
-        x = text::put(painter, at, Align2::LEFT_CENTER, word, theme::MUTED).right() + SPACE;
+        x = text::put(painter, at, Align2::LEFT_CENTER, word, theme::muted()).right() + SPACE;
     }
     focus_ring(ui, &response, lit, 8.0);
     menus::menu(&response, "이동평균선", RectAlign::TOP_END, |ui| {
@@ -436,7 +436,7 @@ fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
         .portfolio()
         .and_then(|p| p.holdings.iter().find(|h| h.symbol == *symbol));
     if let Some(held) = held {
-        add(held.average_price, "내 평균", theme::TEXT);
+        add(held.average_price, "내 평균", theme::text());
     }
     let is_ours = |mode: TradeMode, other: &Symbol| mode == store.mode && other == symbol;
     for order in &store.orders {
@@ -446,8 +446,8 @@ fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
             order.price,
         ) {
             let (name, color) = match order.side {
-                Side::Buy => ("매수 주문", theme::UP),
-                Side::Sell => ("매도 주문", theme::DOWN),
+                Side::Buy => ("매수 주문", theme::up()),
+                Side::Sell => ("매도 주문", theme::down()),
             };
             add(price, name, color);
         }
@@ -458,14 +458,14 @@ fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
         }
         match rule.draft.trigger {
             Trigger::PriceAtMost(price) | Trigger::PriceAtLeast(price) => {
-                add(price, "자동매매", theme::MUTED);
+                add(price, "자동매매", theme::muted());
             }
             Trigger::Bracket {
                 stop_loss,
                 take_profit,
             } => {
-                add(stop_loss, "손절", theme::MUTED);
-                add(take_profit, "익절", theme::MUTED);
+                add(stop_loss, "손절", theme::muted());
+                add(take_profit, "익절", theme::muted());
             }
             _ => {}
         }
@@ -584,12 +584,12 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     page::columns(ui, grid, [1, 1], |[left, right]| {
         let [first, second] = figures::halves(left);
         let shares = fact(title, format::shares(h.quantity));
-        figures::fact(left, first, &shares, theme::TEXT);
+        figures::fact(left, first, &shares, theme::text());
         let average = fact("평균 단가", format::money(currency, h.average_price));
-        figures::fact(left, second, &average, theme::TEXT);
+        figures::fact(left, second, &average, theme::text());
         let [first, second] = figures::halves(right);
         let value = fact("평가금액", format::sum(currency, h.value));
-        figures::fact(right, first, &value, theme::TEXT);
+        figures::fact(right, first, &value, theme::text());
         let profit = format!("{profit} · {rate}");
         figures::change(right, second, "수익", &profit, trend);
     });
@@ -631,7 +631,7 @@ fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     page::columns(ui, grid, [1, 1], |sides| {
         for (ui, facts) in sides.into_iter().zip([today, year]) {
             for (cell, fact) in figures::halves(ui).into_iter().zip(&facts) {
-                figures::fact(ui, cell, fact, theme::TEXT);
+                figures::fact(ui, cell, fact, theme::text());
             }
         }
     });
@@ -735,7 +735,7 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
         let y = rect.top() + 10.0;
         let left = Align2::LEFT_CENTER;
         let font = theme::semibold(14.0);
-        text::paint(ui, pos2(rect.left(), y), left, name, font, theme::TEXT);
+        text::paint(ui, pos2(rect.left(), y), left, name, font, theme::text());
         let (when, sum) = match pointed {
             Some(i) => {
                 let day = days[i].date;
@@ -754,7 +754,7 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
         let place = paint_change(ui, pos2(rect.right(), y), right, &text, trend, 14.0);
         let at = pos2(place.left() - 10.0, y);
         let font = theme::regular(13.5);
-        text::paint_number(ui, at, right, &when, font, theme::MUTED);
+        text::paint_number(ui, at, right, &when, font, theme::muted());
     }
 }
 

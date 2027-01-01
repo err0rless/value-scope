@@ -18,17 +18,19 @@ mod ticket;
 mod timeline;
 mod trade;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, CentralPanel, Context, FocusDirection, Frame, Id, Key, Modifiers, Order, Popup, Rect,
-    Sense, Ui, emath::TSTransform, vec2,
+    self, CentralPanel, Color32, Context, FocusDirection, Frame, Id, Key, Modifiers, Order, Popup,
+    Rect, Sense, Theme, Ui, emath::TSTransform, vec2,
 };
 use vs_core::{
     AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Service,
     Side, Source, Store, Symbol, Time, Tone, TradeMode,
 };
 
+use crate::choices::Choices;
 use crate::theme;
 use crate::ui::chrome::{self, Mode};
 use crate::ui::clicks;
@@ -80,6 +82,8 @@ pub(crate) enum Act {
     /// Goes to where its answer is shown.
     Read(AiTask),
     Tell(Tone, String, String),
+    /// Changes the window itself.
+    Arrange(Choices),
 }
 
 /// What is asked or explained on a sheet.
@@ -105,6 +109,7 @@ pub(crate) enum Dialog {
 /// What a part of the screen works with.
 pub(crate) struct Cx<'a> {
     pub store: &'a Store,
+    pub choices: Choices,
     pub now: Time,
     pub acts: Vec<Act>,
 }
@@ -127,6 +132,9 @@ fn is_cut_off(store: &Store) -> bool {
 pub struct App {
     service: Box<dyn Service>,
     store: Store,
+    choices: Choices,
+    /// Where they are kept. Missing in tests.
+    dir: Option<PathBuf>,
     page: Page,
     /// The side that the page comes from, 1 is the right one.
     turn: f32,
@@ -161,22 +169,28 @@ pub struct App {
     animations_at: f64,
     /// For tests and pictures. Otherwise Windows decides.
     still: Option<bool>,
+    /// The color that the title bar has, and what Windows was like when it got it.
+    title_bar: Option<(Color32, Option<Theme>)>,
 }
 
 impl App {
     /// `service` is the engine. It wakes the window with `Context::request_repaint` when it
-    /// has something to say.
-    pub fn new(cc: &eframe::CreationContext<'_>, service: Box<dyn Service>) -> Self {
+    /// has something to say. `dir` has the files of the app.
+    pub fn new(cc: &eframe::CreationContext<'_>, service: Box<dyn Service>, dir: PathBuf) -> Self {
         theme::apply(&cc.egui_ctx);
         let mut app = Self::with_service(service);
+        app.choices = Choices::read(&dir);
+        app.dir = Some(dir);
+        // What Windows is like is not known before the first frame, and that one is in time.
+        if app.choices.appearance.is_dark(None) {
+            theme::wear(&cc.egui_ctx, theme::DARK);
+        }
         if let Some(gl) = &cc.gl {
             match Glass::install(&cc.egui_ctx, egui::ViewportId::ROOT, gl) {
                 Ok(glass) => app.glass = Some(glass),
                 Err(why) => eprintln!("glass is opaque: {why}"),
             }
         }
-        #[cfg(windows)]
-        crate::platform::dress(cc);
         app
     }
 
@@ -185,6 +199,8 @@ impl App {
         Self {
             service,
             store: Store::default(),
+            choices: Choices::default(),
+            dir: None,
             page: Page::Home,
             turn: 0.0,
             symbol: None,
@@ -210,6 +226,7 @@ impl App {
             glass: None,
             animations_at: 0.0,
             still: None,
+            title_bar: None,
         }
     }
 
@@ -350,6 +367,18 @@ impl App {
             Act::Explain(task) => self.explain(task),
             Act::Read(task) => self.read(task),
             Act::Tell(tone, title, detail) => self.notices.add(ctx, tone, title, detail),
+            Act::Arrange(choices) => self.arrange(ctx, choices),
+        }
+    }
+
+    /// Follows what the user has chosen at once, and keeps it for the next time.
+    fn arrange(&mut self, ctx: &Context, choices: Choices) {
+        self.choices = choices;
+        let kept = self.dir.as_ref().map(|dir| choices.write(dir));
+        if let Some(Err(why)) = kept {
+            let title = "화면 설정을 저장하지 못했습니다".into();
+            let detail = format!("앱을 다시 켜면 이전 설정으로 보입니다. {why}");
+            self.notices.add(ctx, Tone::Problem, title, detail);
         }
     }
 
@@ -524,6 +553,7 @@ impl App {
         /// Nothing fits into less, which would only give parts a negative size.
         const LEAST: f32 = 200.0;
         self.watch_animations(ctx);
+        self.light(ctx);
         self.poll(ctx);
         if ctx.content_rect().size().min_elem() < LEAST {
             return;
@@ -595,6 +625,7 @@ impl App {
         ui.multiply_opacity(((t - 0.12) / 0.7).clamp(0.0, 1.0));
         let mut cx = Cx {
             store: &self.store,
+            choices: self.choices,
             now: crate::now(),
             acts: Vec::new(),
         };
@@ -726,6 +757,7 @@ impl App {
         sheet::dim(ctx, self.is_covered());
         let mut cx = Cx {
             store: &self.store,
+            choices: self.choices,
             now: crate::now(),
             acts: Vec::new(),
         };
@@ -767,6 +799,13 @@ impl App {
         }
     }
 
+    /// The colors of this frame. By day and by night they are others, and change softly.
+    fn light(&self, ctx: &Context) {
+        let is_dark = self.choices.appearance.is_dark(ctx.system_theme());
+        let night = motion::on(ctx, Id::new("night"), is_dark, Spring::SMOOTH);
+        theme::wear(ctx, theme::between(night));
+    }
+
     /// Nothing moves when the user has turned that off in Windows.
     fn watch_animations(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
@@ -783,8 +822,14 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.show(ctx);
+        // Windows gives it letters of its own liking whenever it changes itself.
+        let title_bar = Some((theme::canvas_top(), ctx.system_theme()));
+        if self.title_bar != title_bar {
+            self.title_bar = title_bar;
+            crate::dress(frame);
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {

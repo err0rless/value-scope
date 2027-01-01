@@ -124,7 +124,7 @@ impl Ask<'_> {
             let painter = ui.painter();
             painter.rect_filled(rect, round, touch.fill());
             let center = Align2::CENTER_CENTER;
-            text::put(painter, rect.center(), center, words, theme::TEXT);
+            text::put(painter, rect.center(), center, words, theme::text());
         });
         focus_ring(ui, &response, rect, Self::HEIGHT / 2.0);
         let (is_clicked, has_focus) = (response.clicked(), response.has_focus());
@@ -187,7 +187,7 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, job: &AiJob, place: &Place) -> b
         ui.add_space(2.0);
         paragraph(ui, title, 17.0, true);
         ui.add_space(4.0);
-        text::paragraph(ui, about, 13.5, theme::MUTED);
+        text::paragraph(ui, about, 13.5, theme::muted());
         ui.add_space(16.0);
     }
     ui.push_id(("answer", job.id), |ui| show(ui, cx, job, place.is_wide));
@@ -206,7 +206,7 @@ fn paragraph(ui: &mut Ui, text: &str, size: f32, is_strong: bool) {
     let size = vec2(width, galley.size().y);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    ui.painter().galley(rect.min, galley, theme::TEXT);
+    ui.painter().galley(rect.min, galley, theme::text());
 }
 
 /// The answer, how long it is taking, or why there is none.
@@ -238,12 +238,12 @@ fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
         .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{text}, {time}째")));
     let font = theme::semibold(14.0);
     let left = Align2::LEFT_CENTER;
-    let end = text::paint(ui, rect.left_center(), left, &text, font, theme::TEXT);
+    let end = text::paint(ui, rect.left_center(), left, &text, font, theme::text());
     let at = pos2(end.right() + 8.0, rect.center().y);
-    text::paint_number(ui, at, left, &time, theme::regular(13.5), theme::MUTED);
+    text::paint_number(ui, at, left, &time, theme::regular(13.5), theme::muted());
     ui.add_space(3.0);
     let about = "보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다.";
-    text::paragraph(ui, about, 13.0, theme::MUTED);
+    text::paragraph(ui, about, 13.0, theme::muted());
     ui.add_space(12.0);
     if Button::new("취소").named("작성 취소").show(ui).clicked() {
         cx.send(Command::CancelAi(job.id));
@@ -404,11 +404,11 @@ impl Said {
         let dot = at + vec2(3.0, 9.0);
         let color = if self.bare.is_some() {
             // Hollow, as nothing is behind it.
-            painter.circle_stroke(dot, 2.6, Stroke::new(1.2, theme::MUTED));
-            theme::MUTED
+            painter.circle_stroke(dot, 2.6, Stroke::new(1.2, theme::muted()));
+            theme::muted()
         } else {
-            painter.circle_filled(dot, 2.4, theme::DATA);
-            theme::TEXT
+            painter.circle_filled(dot, 2.4, theme::data());
+            theme::text()
         };
         let text = at + vec2(Self::FRONT, 0.0);
         painter.galley(text, self.galley.clone(), color);
@@ -449,7 +449,7 @@ fn mark(
 fn number(ui: &Ui, rect: Rect, place: usize, touch: Touch) {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::from(6.0), touch.fill());
-    let color = theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover);
+    let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
     let font = theme::semibold(11.5);
     let text = (place + 1).to_string();
     text::paint(ui, rect.center(), Align2::CENTER_CENTER, &text, font, color);
@@ -507,7 +507,7 @@ impl Laid {
         cited: &Cited,
         (at, id): (Pos2, Id),
     ) {
-        ui.painter().galley(at, self.title.clone(), theme::TEXT);
+        ui.painter().galley(at, self.title.clone(), theme::text());
         let mut y = at.y + Self::TITLE;
         for (i, point) in self.points.iter().enumerate() {
             let place = (pos2(at.x, y), id.with(i));
@@ -584,9 +584,9 @@ fn byline(ui: &mut Ui, cx: &Cx, answer: &AiAnswer) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
     let at = rect.min + vec2(7.0, 7.5);
-    paint_icon(ui.painter(), at, 13.0, Icon::Sparkle, theme::MUTED);
+    paint_icon(ui.painter(), at, 13.0, Icon::Sparkle, theme::muted());
     let at = rect.min + vec2(FRONT, 0.0);
-    ui.painter().galley(at, galley, theme::MUTED);
+    ui.painter().galley(at, galley, theme::muted());
 }
 
 fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: usize) {
@@ -595,13 +595,13 @@ fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: 
         return;
     }
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(line, 0.0, theme::LINE);
+    ui.painter().rect_filled(line, 0.0, theme::line());
     ui.add_space(14.0);
     let size = vec2(ui.available_width(), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let at = rect.left_center();
     let font = theme::semibold(13.0);
-    text::paint(ui, at, Align2::LEFT_CENTER, "근거", font, theme::MUTED);
+    text::paint(ui, at, Align2::LEFT_CENTER, "근거", font, theme::muted());
     ui.add_space(2.0);
     let rows = cited.0.len().div_ceil(columns);
     let size = vec2(ui.available_width(), rows as f32 * ROW);
@@ -631,10 +631,10 @@ fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: 
         let at = pos2(row.left() + 31.0, row.center().y);
         let room = row.right() - end - at.x;
         let font = theme::regular(13.0);
-        let (_, is_cut) = text::paint_elided(ui, at, room, &source.title, font, theme::MUTED);
+        let (_, is_cut) = text::paint_elided(ui, at, room, &source.title, font, theme::muted());
         if source.url.is_some() {
             let at = row.right_center() - vec2(7.0, 0.0);
-            let color = theme::FAINT.lerp_to_gamma(theme::TEXT, touch.hover);
+            let color = theme::faint().lerp_to_gamma(theme::text(), touch.hover);
             paint_icon(ui.painter(), at, 12.0, Icon::Out, color);
         }
         focus_ring(ui, &response, lit, 9.0);

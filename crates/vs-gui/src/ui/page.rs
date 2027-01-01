@@ -104,14 +104,14 @@ fn ground(window: Rect, at: Pos2) -> Color32 {
     let x = (at.x - window.left()) / window.width();
     let y = (at.y - window.top()) / window.height();
     let way = vec2(x - 0.16, 0.9 * y + 0.1).length() / 1.25;
-    let [light, middle, deep] = theme::CANVAS;
+    let [light, middle, deep] = theme::canvas();
     let color = if way < 0.5 {
         light.lerp_to_gamma(middle, way * 2.0)
     } else {
         middle.lerp_to_gamma(deep, (way * 2.0 - 1.0).min(1.0))
     };
     let edge = ((at.y - window.top()) / EDGE).clamp(0.0, 1.0);
-    theme::CANVAS_TOP.lerp_to_gamma(color, edge)
+    theme::canvas_top().lerp_to_gamma(color, edge)
 }
 
 /// Porcelain in soft light, the same on every page.
@@ -281,14 +281,14 @@ pub fn label(ui: &mut Ui, rect: Rect, title: &str, about: &str, is_sample: bool)
     let room = (rect.width() - about_width - mark).max(0.5 * rect.width());
     let at = rect.left_center();
     let font = theme::semibold(15.0);
-    let (place, is_cut) = text::paint_elided(ui, at, room, title, font, theme::TEXT);
+    let (place, is_cut) = text::paint_elided(ui, at, room, title, font, theme::text());
     whole_on_hover(response, is_cut, title);
     let mut end = place.right();
     let room = rect.right() - mark - end - BETWEEN;
     if !about.is_empty() && room > 24.0 {
         let at = pos2(end + BETWEEN, rect.center().y);
         let font = theme::regular(14.0);
-        end = text::paint_elided(ui, at, room, about, font, theme::MUTED)
+        end = text::paint_elided(ui, at, room, about, font, theme::muted())
             .0
             .right();
     }
@@ -340,8 +340,8 @@ pub fn hero(ui: &mut Ui, grid: &Grid, hero: &Hero) -> Around {
     let (around, number) = lines(ui, grid, words, hero.is_sample, hero.taken);
     let response = ui.interact(number, ui.id().with("number"), Sense::hover());
     let (words, color) = match hero.number {
-        format::UNKNOWN => ("알 수 없음", theme::MUTED),
-        number => (number, theme::TEXT),
+        format::UNKNOWN => ("알 수 없음", theme::muted()),
+        number => (number, theme::text()),
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));
     text::paint_display(ui, number, hero.number, grid.number, color);
@@ -404,11 +404,11 @@ pub fn statement(ui: &mut Ui, grid: &Grid, title: &str, words: &str) {
     };
     let font = theme::semibold(grid.headline());
     let galley = text::wrapped(ui, title, font, width, 3);
-    add(ui, title, galley, theme::TEXT);
+    add(ui, title, galley, theme::text());
     if !words.is_empty() {
         ui.add_space(10.0);
         let galley = text::prose(ui, words, theme::regular(15.0), width.min(READABLE));
-        add(ui, words, galley, theme::MUTED);
+        add(ui, words, galley, theme::muted());
     }
 }
 
@@ -441,7 +441,7 @@ pub fn fact(ui: &mut Ui, label: &str, value: &str, color: Color32) -> Rect {
     });
     let at = rect.left_center();
     let font = theme::regular(14.0);
-    let label = text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::MUTED);
+    let label = text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::muted());
     let room = rect.right() - label.right() - 16.0;
     let galley = text::fitted_number(ui, value, theme::semibold, 14.5, 10.0, room);
     let at = rect.right_center();
@@ -465,16 +465,16 @@ pub enum Note {
 /// A few words that somebody should read. What is wrong has a stronger sign, but no color.
 pub fn note(ui: &mut Ui, text: &str, note: Note) {
     let (icon, color) = match note {
-        Note::Hint => (Icon::Info, theme::MUTED),
-        Note::Warning | Note::Problem => (Icon::Warning, theme::TEXT),
-        Note::Block => (Icon::Blocked, theme::TEXT),
+        Note::Hint => (Icon::Info, theme::muted()),
+        Note::Warning | Note::Problem => (Icon::Warning, theme::text()),
+        Note::Block => (Icon::Blocked, theme::text()),
     };
     signed(ui, icon, text, color);
 }
 
 /// A line of an explanation.
 pub fn point(ui: &mut Ui, icon: Icon, text: &str) {
-    signed(ui, icon, text, theme::MUTED);
+    signed(ui, icon, text, theme::muted());
 }
 
 fn signed(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
@@ -488,7 +488,7 @@ fn signed(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
     let at = pos2(rect.left() + 8.0, rect.top() + text::leading(14.0) / 2.0);
     paint_icon(ui.painter(), at, 16.0, icon, color);
     let at = pos2(rect.left() + LEFT, rect.top());
-    ui.painter().galley(at, galley, theme::TEXT);
+    ui.painter().galley(at, galley, theme::text());
 }
 
 /// A row that can be clicked. Its contents are painted into the given place.
@@ -553,7 +553,7 @@ pub fn is_near(ui: &Ui, height: f32) -> bool {
 fn paint_chosen(ui: &Ui, row: Rect) {
     let at = pos2(row.left() - 10.5, row.center().y);
     let mark = Rect::from_center_size(at, vec2(3.0, 16.0));
-    ui.painter().rect_filled(mark, 1.5, theme::TEXT);
+    ui.painter().rect_filled(mark, 1.5, theme::text());
 }
 
 /// Rows of the same height. Of many only those are laid out that can be seen, and a few
@@ -587,7 +587,7 @@ fn seen(clip: Rect, top: f32, height: f32, count: usize, around: usize) -> Range
 /// button was clicked.
 pub fn empty(ui: &mut Ui, text: &str, action: Option<&str>) -> bool {
     ui.add_space(4.0);
-    text::paragraph(ui, text, 14.0, theme::MUTED);
+    text::paragraph(ui, text, 14.0, theme::muted());
     let Some(action) = action else {
         return false;
     };

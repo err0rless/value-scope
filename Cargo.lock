@@ -3490,6 +3490,8 @@ dependencies = [
  "png",
  "raw-window-handle",
  "rust_decimal",
+ "serde",
+ "serde_json",
  "vs-core",
  "vs-data",
  "vs-engine",

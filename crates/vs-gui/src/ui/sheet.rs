@@ -30,7 +30,7 @@ pub fn dim(ctx: &Context, is_open: bool) {
     let t = motion::on(ctx, Id::new("dim"), is_open, Spring::SMOOTH);
     if t > 0.0 {
         let layer = LayerId::new(Order::Middle, Id::new("dim"));
-        let color = theme::ink((34.0 * t.min(1.0)) as u8);
+        let color = theme::dim().gamma_multiply(t.min(1.0));
         ctx.layer_painter(layer)
             .rect_filled(ctx.content_rect(), 0.0, color);
     }
@@ -139,7 +139,7 @@ pub fn head_after(ui: &mut Ui, title: &str, room: f32) -> (Rect, bool) {
     let space = if room > 0.0 { 12.0 } else { 0.0 };
     let at = sign.right_center() + vec2(space, 0.0);
     let width = rect.right() - 40.0 - at.x;
-    text::paint_elided(ui, at, width, title, theme::semibold(20.0), theme::TEXT);
+    text::paint_elided(ui, at, width, title, theme::semibold(20.0), theme::text());
     let layout = Layout::right_to_left(Align::Center);
     let is_closed = inside(ui, "close", rect, layout, |ui| close_button(ui).clicked());
     (sign, is_closed)

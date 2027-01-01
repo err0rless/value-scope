@@ -1,5 +1,6 @@
 //! The whole screen with made-up data and without a window.
 
+mod appearance;
 mod assistant;
 mod contrast;
 mod glass;
@@ -24,6 +25,7 @@ use egui_kittest::kittest::{AccessKitNode, NodeT as _, Queryable as _};
 use vs_core::Command;
 
 use super::*;
+use crate::choices::Appearance;
 use crate::ui::glass::Glass;
 use screen::Screen;
 use world::{Engine, World};
@@ -80,6 +82,12 @@ impl Hand {
         };
         hand.steps(3);
         hand
+    }
+
+    /// Like that from the next frame on.
+    fn appear(&mut self, appearance: Appearance) {
+        self.app().choices.appearance = appearance;
+        self.rest();
     }
 
     fn app(&mut self) -> &mut App {

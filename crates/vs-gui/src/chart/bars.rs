@@ -44,7 +44,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             Align2::CENTER_CENTER,
             "자료 없음",
             font,
-            theme::MUTED,
+            theme::muted(),
         );
         return;
     }
@@ -74,7 +74,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                 let end = zero + if grown.abs() < 1.5 { least } else { grown };
                 let bar =
                     Rect::from_two_pos(pos2(x - width / 2.0, zero), pos2(x + width / 2.0, end));
-                let color = theme::DATA.gamma_multiply(0.42 + 0.58 * on);
+                let color = theme::data().gamma_multiply(0.42 + 0.58 * on);
                 let r = (width * 0.28).min(5.0) as u8;
                 let round = if *value < 0.0 {
                     CornerRadius {
@@ -106,7 +106,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                     pos2(x - width / 2.0, zero - height),
                     pos2(x + width / 2.0, zero),
                 );
-                let line = Stroke::new(1.0, theme::FAINT.gamma_multiply(0.6));
+                let line = Stroke::new(1.0, theme::faint().gamma_multiply(0.6));
                 ui.painter().rect_stroke(bar, 4.0, line, StrokeKind::Inside);
                 let font = theme::regular(12.0);
                 text::paint(
@@ -115,7 +115,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                     Align2::CENTER_CENTER,
                     "?",
                     font,
-                    theme::MUTED,
+                    theme::muted(),
                 );
             }
         }
@@ -123,7 +123,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         let every = if slot < 26.0 { 2 } else { 1 };
         if (count - 1 - i).is_multiple_of(every) {
             let at = pos2(x, rect.bottom() - 7.0);
-            let color = theme::MUTED.lerp_to_gamma(theme::TEXT, on);
+            let color = theme::muted().lerp_to_gamma(theme::text(), on);
             // Two years next to each other would touch.
             let next = figure.values.get(i + every);
             let is_year_next = next.is_some_and(|(period, _)| period.ends_with(" Q1"));
@@ -138,7 +138,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             );
         }
     }
-    let line = Stroke::new(1.0, theme::ink(0x40));
+    let line = Stroke::new(1.0, theme::thin(0x40));
     let y = ui.painter().round_to_pixel_center(zero);
     ui.painter().hline(plot.x_range(), y, line);
 }
@@ -158,23 +158,37 @@ fn short(period: &str, is_first: bool) -> String {
 fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
     let at = pos2(rect.left(), rect.top() + 9.0);
     let name = theme::regular(12.5);
-    let name = text::paint(ui, at, Align2::LEFT_CENTER, figure.name, name, theme::MUTED);
+    let name = text::paint(
+        ui,
+        at,
+        Align2::LEFT_CENTER,
+        figure.name,
+        name,
+        theme::muted(),
+    );
     let Some(index) = shown else { return };
     let (period, value) = &figure.values[index];
     let at = pos2(rect.right(), rect.top() + 9.0);
     if name.right() + 60.0 < rect.right() {
         let font = theme::regular(12.0);
-        text::paint_number(ui, at, Align2::RIGHT_CENTER, period, font, theme::MUTED);
+        text::paint_number(ui, at, Align2::RIGHT_CENTER, period, font, theme::muted());
     }
     let at = pos2(rect.left(), rect.top() + 29.0);
     let Some(value) = value else {
         let font = theme::semibold(15.0);
-        text::paint(ui, at, Align2::LEFT_CENTER, "자료 없음", font, theme::MUTED);
+        text::paint(
+            ui,
+            at,
+            Align2::LEFT_CENTER,
+            "자료 없음",
+            font,
+            theme::muted(),
+        );
         return;
     };
     let text = format::amount(figure.currency, *value);
     let galley = text::fitted_number(ui, &text, theme::semibold, 16.0, 11.0, rect.width());
-    let end = text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::TEXT);
+    let end = text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::text());
     let before = index.checked_sub(1).and_then(|i| figure.values[i].1);
     // A change from or to a loss can't be told in percent.
     if let Some(before) = before.filter(|b| *b > Decimal::ZERO && *value > Decimal::ZERO) {
@@ -214,7 +228,7 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
         let is_pointed = pointed == Some(i);
         let Some(value) = value else {
             ui.painter()
-                .circle_filled(pos2(x, middle), 1.2, theme::FAINT);
+                .circle_filled(pos2(x, middle), 1.2, theme::faint());
             continue;
         };
         let share = if most > 0.0 {
@@ -233,7 +247,7 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
         ui.painter()
             .rect_filled(bar, 1.5, color.gamma_multiply(strength));
     }
-    let line = Stroke::new(1.0, theme::ink(0x40));
+    let line = Stroke::new(1.0, theme::thin(0x40));
     let y = ui.painter().round_to_pixel_center(middle);
     ui.painter().hline(rect.x_range(), y, line);
     pointed
@@ -244,8 +258,8 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
 pub fn place_on_scale(ui: &Ui, rect: Rect, share: f32) {
     let painter = ui.painter();
     let round = CornerRadius::from(rect.height() / 2.0);
-    painter.rect_filled(rect, round, theme::WELL);
+    painter.rect_filled(rect, round, theme::well());
     let share = share.clamp(0.0, 1.0);
     let filled = rect.with_max_x(rect.left() + (rect.width() * share).max(rect.height()));
-    painter.rect_filled(filled, round, theme::DATA.gamma_multiply(0.8));
+    painter.rect_filled(filled, round, theme::data().gamma_multiply(0.8));
 }

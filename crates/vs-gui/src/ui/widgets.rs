@@ -37,13 +37,13 @@ impl Touch {
 
     /// The shade of a control that lies on something else.
     pub fn fill(self) -> Color32 {
-        let hovered = theme::FILL.lerp_to_gamma(theme::FILL_HOVER, self.hover);
-        hovered.lerp_to_gamma(theme::FILL_PRESSED, self.press)
+        let hovered = theme::fill().lerp_to_gamma(theme::fill_hover(), self.hover);
+        hovered.lerp_to_gamma(theme::fill_pressed(), self.press)
     }
 
     /// The light on a row of text.
     pub fn light(self) -> Color32 {
-        theme::LIT.gamma_multiply(self.hover.max(self.press) * (1.0 - 0.4 * self.press))
+        theme::lit().gamma_multiply(self.hover.max(self.press) * (1.0 - 0.4 * self.press))
     }
 
     /// The shade of one that is only visible under the pointer.
@@ -62,7 +62,7 @@ pub fn sense(enabled: bool) -> Sense {
 
 /// Marks the keyboard focus.
 pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
-    ring_around(ui, response, rect, radius, Stroke::new(2.0, theme::TEXT));
+    ring_around(ui, response, rect, radius, Stroke::new(2.0, theme::text()));
 }
 
 fn ring_around(ui: &Ui, response: &Response, rect: Rect, radius: f32, line: Stroke) {
@@ -108,17 +108,17 @@ impl Trend {
 
     pub fn text(self) -> Color32 {
         match self {
-            Self::Up => theme::UP,
-            Self::Down => theme::DOWN,
-            Self::Flat => theme::MUTED,
+            Self::Up => theme::up(),
+            Self::Down => theme::down(),
+            Self::Flat => theme::muted(),
         }
     }
 
     pub fn mark(self) -> Color32 {
         match self {
-            Self::Up => theme::UP_MARK,
-            Self::Down => theme::DOWN_MARK,
-            Self::Flat => theme::FAINT,
+            Self::Up => theme::up_mark(),
+            Self::Down => theme::down_mark(),
+            Self::Flat => theme::faint(),
         }
     }
 }
@@ -126,7 +126,7 @@ impl Trend {
 /// An arrow and what has changed, for what isn't a price. It has no color.
 pub fn paint_step(ui: &Ui, at: Pos2, anchor: Align2, text: &str, trend: Trend, size: f32) -> Rect {
     let galley = text::number(ui, text, theme::regular(size));
-    put_change(ui, at, anchor, galley, (trend, theme::MUTED), size)
+    put_change(ui, at, anchor, galley, (trend, theme::muted()), size)
 }
 
 /// An arrow and what has changed, in the color of the direction.
@@ -214,12 +214,12 @@ pub fn named_value(ui: &mut Ui, name: &str, text: &str, trend: Option<Trend>) ->
     });
     let left = Align2::LEFT_CENTER;
     let font = theme::regular(NAMED);
-    let end = text::paint(ui, rect.left_center(), left, name, font, theme::MUTED);
+    let end = text::paint(ui, rect.left_center(), left, name, font, theme::muted());
     let at = pos2(end.right() + NAMED_GAP, rect.center().y);
     let galley = text::number(ui, text, theme::semibold(NAMED));
     match trend {
         Some(trend) => put_change(ui, at, left, galley, (trend, trend.text()), NAMED),
-        None => text::put(ui.painter(), at, left, galley, theme::TEXT),
+        None => text::put(ui.painter(), at, left, galley, theme::text()),
     };
     response
 }
@@ -249,8 +249,8 @@ pub enum Emphasis {
     /// Buying and selling have the colors of the market.
     Buy,
     Sell,
-    /// An ordinary one on a surface of solid ink.
-    OnInk,
+    /// An ordinary one on the strongest surface.
+    OnSolid,
 }
 
 pub struct Button<'a> {
@@ -354,10 +354,11 @@ impl<'a> Button<'a> {
         }
         let touch = Touch::of(ui, &response);
         let color = match self.emphasis {
-            _ if !self.enabled => theme::MUTED,
-            Emphasis::Primary | Emphasis::Buy | Emphasis::Sell | Emphasis::OnInk => theme::ON_INK,
-            Emphasis::Quiet => theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover),
-            Emphasis::Normal => theme::TEXT,
+            _ if !self.enabled => theme::muted(),
+            Emphasis::Primary | Emphasis::OnSolid => theme::on_solid(),
+            Emphasis::Buy | Emphasis::Sell => theme::on_color(),
+            Emphasis::Quiet => theme::muted().lerp_to_gamma(theme::text(), touch.hover),
+            Emphasis::Normal => theme::text(),
         };
         let content = galley.size().x + front;
         motion::scaled(ui, rect.center(), 1.0 - 0.03 * touch.press, |ui| {
@@ -379,22 +380,22 @@ impl<'a> Button<'a> {
     fn backdrop(&self, ui: &Ui, rect: Rect, touch: Touch) {
         let round = CornerRadius::from(rect.height() / 2.0);
         let solid = match self.emphasis {
-            Emphasis::Primary => Some(theme::SOLID),
-            Emphasis::Buy => Some(theme::UP_FILL),
-            Emphasis::Sell => Some(theme::DOWN_FILL),
-            Emphasis::Normal | Emphasis::Quiet | Emphasis::OnInk => None,
+            Emphasis::Primary => Some(theme::solid()),
+            Emphasis::Buy => Some(theme::up_fill()),
+            Emphasis::Sell => Some(theme::down_fill()),
+            Emphasis::Normal | Emphasis::Quiet | Emphasis::OnSolid => None,
         };
         let painter = ui.painter();
         if !self.enabled {
             // Its text may say what is missing, so it has to be readable.
-            painter.rect_filled(rect, round, theme::WELL);
+            painter.rect_filled(rect, round, theme::well());
             return;
         }
         let Some(color) = solid else {
             let fill = match self.emphasis {
                 Emphasis::Quiet => touch.veil(),
-                Emphasis::OnInk => {
-                    theme::INK_FILL.lerp_to_gamma(theme::INK_FILL_HOVER, touch.hover)
+                Emphasis::OnSolid => {
+                    theme::solid_fill().lerp_to_gamma(theme::solid_fill_hover(), touch.hover)
                 }
                 _ => touch.fill(),
             };
@@ -409,7 +410,7 @@ impl<'a> Button<'a> {
 
 /// An icon that gets a round background under the pointer.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
-    tinted_icon_button(ui, icon, label, enabled, theme::MUTED)
+    tinted_icon_button(ui, icon, label, enabled, theme::muted())
 }
 
 pub fn tinted_icon_button(
@@ -425,9 +426,9 @@ pub fn tinted_icon_button(
     if ui.is_rect_visible(rect) {
         let touch = Touch::of(ui, &response);
         let color = if enabled {
-            color.lerp_to_gamma(theme::TEXT, 0.6 * touch.hover)
+            color.lerp_to_gamma(theme::text(), 0.6 * touch.hover)
         } else {
-            theme::FAINT
+            theme::faint()
         };
         motion::scaled(ui, rect.center(), 1.0 - 0.08 * touch.press, |ui| {
             let painter = ui.painter();
@@ -454,7 +455,7 @@ pub fn close_button(ui: &mut Ui) -> Response {
     motion::scaled(ui, rect.center(), 1.0 - 0.08 * touch.press, |ui| {
         let painter = ui.painter();
         painter.circle_filled(rect.center(), 15.0, touch.fill());
-        let color = theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover);
+        let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
         paint_icon(painter, rect.center(), 12.0, Icon::Close, color);
     });
     focus_ring(ui, &response, rect, 15.0);
@@ -471,7 +472,7 @@ fn knob(ui: &Ui, rect: Rect, held: f32, color: Color32) {
             offset: [0, 1],
             blur: 5,
             spread: 0,
-            color: theme::ink(0x48),
+            color: theme::shadow(0x48),
         };
         let mut painter = painter.clone();
         painter.multiply_opacity(1.0 - held);
@@ -494,13 +495,15 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, label));
     let touch = Touch::of(ui, &response);
     let t = motion::on(ui.ctx(), response.id, *on, Spring::SNAPPY);
-    let track = theme::TRACK.lerp_to_gamma(theme::SOLID, t.clamp(0.0, 1.0));
+    let track = theme::track().lerp_to_gamma(theme::solid(), t.clamp(0.0, 1.0));
     ui.painter()
         .rect_filled(rect, CornerRadius::from(SIZE.y / 2.0), track);
     let edge = (SIZE.y - KNOB.y) / 2.0 + KNOB.x / 2.0;
     let x = lerp(rect.left() + edge..=rect.right() - edge, t);
     let place = Rect::from_center_size(pos2(x, rect.center().y), KNOB);
-    knob(ui, place, touch.press, theme::KNOB);
+    let [off, on] = theme::switch();
+    let color = off.lerp_to_gamma(on, t.clamp(0.0, 1.0));
+    knob(ui, place, touch.press, color);
     focus_ring(ui, &response, rect, SIZE.y / 2.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -539,7 +542,7 @@ impl<'a, T> Choice<'a, T> {
             value,
             text,
             name: text,
-            color: theme::TEXT,
+            color: theme::text(),
         }
     }
 
@@ -601,7 +604,7 @@ pub fn words<T: Copy + PartialEq>(
         let color = if is_chosen {
             choice.color
         } else {
-            theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover)
+            theme::muted().lerp_to_gamma(theme::text(), touch.hover)
         };
         let font = if is_chosen {
             theme::semibold(WORD)
@@ -636,7 +639,7 @@ pub fn more(ui: &mut Ui, text: &str, name: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     let touch = Touch::of(ui, &response);
-    let color = theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover);
+    let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
     let end = text::put(
         ui.painter(),
         rect.left_center(),
@@ -663,7 +666,7 @@ pub fn segmented<T: Copy + PartialEq>(
     let size = vec2(ui.available_width(), height);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::hover());
     let round = |rect: Rect| CornerRadius::from(rect.height() / 2.0);
-    ui.painter().rect_filled(rect, round(rect), theme::WELL);
+    ui.painter().rect_filled(rect, round(rect), theme::well());
     let inside = rect.shrink(GAP);
     let share = inside.width() / choices.len() as f32;
     let place = |i: usize| {
@@ -689,8 +692,8 @@ pub fn segmented<T: Copy + PartialEq>(
         });
         let touch = Touch::of(ui, &part);
         let on = motion::on(ui.ctx(), part.id.with("on"), selected, Spring::QUICK);
-        let color = theme::MUTED
-            .lerp_to_gamma(theme::TEXT, touch.hover)
+        let color = theme::muted()
+            .lerp_to_gamma(theme::text(), touch.hover)
             .lerp_to_gamma(choice.color, on);
         let font = font.clone();
         text::paint(
@@ -715,11 +718,11 @@ pub fn segmented<T: Copy + PartialEq>(
             offset: [0, 1],
             blur: 5,
             spread: 0,
-            color: theme::ink(0x34),
+            color: theme::shadow(0x34),
         };
         let shape = Shape::Vec(vec![
             shadow.as_shape(pill, round(pill)).into(),
-            Shape::rect_filled(pill, round(pill), theme::KNOB),
+            Shape::rect_filled(pill, round(pill), theme::knob()),
         ]);
         ui.painter().set(slot, shape);
     }
@@ -746,20 +749,20 @@ pub fn tag_width(ui: &Ui, text: &str) -> f32 {
 pub fn put_tag(ui: &Ui, left: Pos2, text: &str) -> f32 {
     let size = vec2(tag_width(ui, text), TAG_HEIGHT);
     let rect = Align2::LEFT_CENTER.anchor_size(left, size);
-    paint_tag(ui, rect, text, theme::MUTED);
+    paint_tag(ui, rect, text, theme::muted());
     rect.right()
 }
 
 fn paint_tag(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     let round = CornerRadius::from(6.0);
-    ui.painter().rect_filled(rect, round, theme::WELL);
+    ui.painter().rect_filled(rect, round, theme::well());
     let font = theme::regular(TAG_TEXT);
     text::paint(ui, rect.center(), Align2::CENTER_CENTER, text, font, color);
 }
 
 /// What marks everything that is made up. Quiet, but always there.
 pub fn sample_tag(ui: &mut Ui) {
-    tag(ui, "예시", theme::MUTED)
+    tag(ui, "예시", theme::muted())
         .on_hover_text("화면을 보여 드리려고 만든 값입니다. 실제 시세나 계좌가 아닙니다.");
 }
 
@@ -800,7 +803,7 @@ impl<'a> Field<'a> {
 
     pub fn put(self, ui: &mut Ui, id: Id, rect: Rect, text: &mut String) -> Response {
         let round = CornerRadius::from(theme::RADIUS);
-        ui.painter().rect_filled(rect, round, theme::WELL);
+        ui.painter().rect_filled(rect, round, theme::well());
 
         let mut inner = Rect::from_min_max(
             rect.min + vec2(self.inset[0], 0.0),
@@ -809,7 +812,14 @@ impl<'a> Field<'a> {
         if !self.unit.is_empty() {
             let at = inner.right_center();
             let font = theme::regular(13.0);
-            let unit = text::paint(ui, at, Align2::RIGHT_CENTER, self.unit, font, theme::MUTED);
+            let unit = text::paint(
+                ui,
+                at,
+                Align2::RIGHT_CENTER,
+                self.unit,
+                font,
+                theme::muted(),
+            );
             inner.max.x = unit.left() - 5.0;
         }
         let font = if self.is_number {
@@ -827,7 +837,7 @@ impl<'a> Field<'a> {
             .align_size_within_rect(vec2(inner.width(), height), inner)
             .round_to_pixels(ui.pixels_per_point());
         let hint = egui::RichText::new(self.hint)
-            .color(theme::MUTED)
+            .color(theme::muted())
             .font(font.clone());
         let edit = TextEdit::singleline(text)
             .id(id)
@@ -836,7 +846,7 @@ impl<'a> Field<'a> {
             .margin(egui::Margin::ZERO)
             .desired_width(line.width())
             .horizontal_align(align)
-            .text_color(theme::TEXT)
+            .text_color(theme::text())
             .hint_text(hint)
             .font(font);
         let response = inside(ui, id, line, Layout::default(), |ui| ui.add(edit));
@@ -849,7 +859,7 @@ impl<'a> Field<'a> {
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label(self.name));
         // The cursor already shows where one writes.
-        let line = Stroke::new(1.5, theme::DATA);
+        let line = Stroke::new(1.5, theme::data());
         ring_around(ui, &response, rect.shrink(2.0), theme::RADIUS - 2.0, line);
         response
     }
@@ -917,9 +927,13 @@ pub fn slide_to_confirm(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> b
     let press = motion::on(&ctx, id.with("press"), is_dragged, Spring::QUICK);
     let painter = ui.painter();
     let round = CornerRadius::from(HEIGHT / 2.0);
-    painter.rect_filled(rect, round, theme::TRACK);
+    painter.rect_filled(rect, round, theme::track());
     let knob = knob_at(shown.clamp(-0.02, 1.02));
-    let color = if enabled { theme::SOLID } else { theme::FAINT };
+    let color = if enabled {
+        theme::solid()
+    } else {
+        theme::faint()
+    };
     let trail = rect.with_max_x(knob.right() + EDGE);
     painter.rect_filled(
         trail,
@@ -930,7 +944,11 @@ pub fn slide_to_confirm(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> b
     let galley = text::line(ui, text, theme::semibold(15.0));
     let middle = pos2(rect.center().x + KNOB.x / 2.0, rect.center().y);
     let clarity = (1.0 - 2.2 * shown).clamp(0.0, 1.0);
-    let words = if enabled { theme::TEXT } else { theme::MUTED };
+    let words = if enabled {
+        theme::text()
+    } else {
+        theme::muted()
+    };
     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(free));
     text::put(
         &clipped,
@@ -944,7 +962,7 @@ pub fn slide_to_confirm(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> b
     painter.rect_filled(knob, CornerRadius::from(radius), fill);
     for shift in [-4.5, 4.5] {
         let at = knob.center() + vec2(shift, 0.0);
-        paint_icon(painter, at, 15.0, Icon::Forward, theme::ON_INK);
+        paint_icon(painter, at, 15.0, Icon::Forward, theme::on_solid());
     }
     focus_ring(ui, &response, rect, HEIGHT / 2.0);
     if enabled {
@@ -967,7 +985,7 @@ pub fn ring(ui: &Ui, center: Pos2, radius: f32, share: f32, color: Color32) {
         Spring::SMOOTH,
     );
     let painter = ui.painter();
-    painter.circle_stroke(center, radius, Stroke::new(2.5, theme::TRACK));
+    painter.circle_stroke(center, radius, Stroke::new(2.5, theme::track()));
     let count = ((POINTS as f32 * share).ceil() as usize).max(1);
     let points = (0..=count)
         .map(|i| {
@@ -982,5 +1000,5 @@ pub fn ring(ui: &Ui, center: Pos2, radius: f32, share: f32, color: Color32) {
 pub fn skeleton(ui: &Ui, left: Pos2, width: f32, height: f32) {
     let rect = Align2::LEFT_CENTER.anchor_size(left, vec2(width, height));
     ui.painter()
-        .rect_filled(rect, CornerRadius::from(height / 2.0), theme::FILL);
+        .rect_filled(rect, CornerRadius::from(height / 2.0), theme::fill());
 }

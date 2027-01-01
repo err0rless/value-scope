@@ -84,7 +84,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
             pressed = touch.press;
         }
         let on = motion::on(ui.ctx(), id.with(("on", i)), selected, Spring::QUICK);
-        let color = theme::MUTED.lerp_to_gamma(theme::TEXT, on.max(touch.hover));
+        let color = theme::muted().lerp_to_gamma(theme::text(), on.max(touch.hover));
         motion::scaled(ui, area.center(), 1.0 - 0.06 * touch.press, |ui| {
             let x = area.center().x;
             paint_icon(ui.painter(), pos2(x, area.top() + 17.0), 20.0, icon, color);
@@ -102,7 +102,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
     };
     let target = place(selected);
     let drop = motion::slide(ui.ctx(), id.with("drop"), target, rect.min);
-    let fill = Shape::rect_filled(drop, CornerRadius::from(radius), theme::FILL);
+    let fill = Shape::rect_filled(drop, CornerRadius::from(radius), theme::fill());
     ui.painter().set(slot, fill);
     // On its way, or under the pointer, it rises and bends what it passes.
     let way = (drop.center().x - target.center().x).abs();
@@ -136,7 +136,7 @@ pub struct Pressed {
 fn stop_button<'a>(is_live: bool) -> Button<'a> {
     let button = Button::new("모두 중지").icon(Icon::Stop);
     if is_live {
-        return button.emphasis(Emphasis::OnInk);
+        return button.emphasis(Emphasis::OnSolid);
     }
     button
 }
@@ -146,7 +146,7 @@ pub fn stop_above(ui: &mut Ui, is_live: bool) -> Response {
     let button = stop_button(is_live);
     let size = vec2(button.wanted(ui), theme::CONTROL_HEIGHT);
     let rect = Rect::from_min_size(ui.cursor().min, size);
-    let look = if is_live { Look::INK } else { Look::MENU };
+    let look = if is_live { Look::SOLID } else { Look::MENU };
     glass::capture(ui.painter());
     glass::panel(ui.painter(), rect, look.radius(size.y / 2.0));
     button.show(ui)
@@ -162,14 +162,14 @@ pub fn mode_name(is_live: bool) -> &'static str {
 fn paint_mark(painter: &Painter, center: Pos2, size: f32, live: f32) {
     let radius = size / 2.0;
     if live < 1.0 {
-        let color = theme::TEXT.gamma_multiply(1.0 - live);
+        let color = theme::text().gamma_multiply(1.0 - live);
         let line = Stroke::new(if size > 24.0 { 1.8 } else { 1.3 }, color);
         painter.circle_stroke(center, radius - line.width / 2.0, line);
         paint_hatching(painter, center, 0.66 * radius, line);
     }
     if live > 0.0 {
-        painter.circle_filled(center, radius, theme::ON_INK.gamma_multiply(live));
-        let color = theme::SOLID.gamma_multiply(live);
+        painter.circle_filled(center, radius, theme::on_solid().gamma_multiply(live));
+        let color = theme::solid().gamma_multiply(live);
         paint_icon(painter, center, size * 0.5 + 1.0, Icon::Trade, color);
     }
 }
@@ -177,13 +177,13 @@ fn paint_mark(painter: &Painter, center: Pos2, size: f32, live: f32) {
 /// The same mark on the page, where the full one is ink.
 pub fn paint_sign(painter: &Painter, center: Pos2, size: f32, is_live: bool) {
     if is_live {
-        painter.circle_filled(center, size / 2.0, theme::SOLID);
+        painter.circle_filled(center, size / 2.0, theme::solid());
         paint_icon(
             painter,
             center,
             size * 0.5 + 1.0,
             Icon::Trade,
-            theme::ON_INK,
+            theme::on_solid(),
         );
     } else {
         paint_mark(painter, center, size, 0.0);
@@ -233,10 +233,10 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
     if live > 0.0 {
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(live);
-        glass::panel(&painter, rect, Look::INK);
+        glass::panel(&painter, rect, Look::SOLID);
     }
     let veil = if mode.is_live {
-        theme::white(0x1c).gamma_multiply(touch.hover)
+        theme::solid_veil().gamma_multiply(touch.hover)
     } else {
         touch.veil().gamma_multiply(0.7)
     };
@@ -248,10 +248,10 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
         let left = rect.left() + FRONT;
         let width = area.right() - left;
         let at = |y: f32| pos2(left, rect.top() + y);
-        let color = theme::TEXT.lerp_to_gamma(theme::ON_INK, live);
+        let color = theme::text().lerp_to_gamma(theme::on_solid(), live);
         let font = theme::semibold(14.5);
         text::paint_elided(ui, at(20.0), width, title, font, color);
-        let quiet = theme::MUTED.lerp_to_gamma(theme::ON_INK, live);
+        let quiet = theme::muted().lerp_to_gamma(theme::on_solid(), live);
         let (color, font) = if mode.is_broken {
             (color, theme::semibold(12.5))
         } else {
@@ -301,17 +301,17 @@ pub fn mode_line(ui: &mut Ui, is_live: bool, about: &str) {
     let live = motion::on(ui.ctx(), response.id, is_live, Spring::SMOOTH).clamp(0.0, 1.0);
     let band = CornerRadius::from(MODE_LINE / 2.0);
     ui.painter()
-        .rect_filled(rect, band, theme::SOLID.gamma_multiply(live));
+        .rect_filled(rect, band, theme::solid().gamma_multiply(live));
     let start = rect.left() + INSET * live;
     let center = pos2(start + SIGN / 2.0, rect.center().y);
     paint_mark(ui.painter(), center, SIGN, live);
     let left = Align2::LEFT_CENTER;
     let at = pos2(start + SIGN + 8.0, rect.center().y);
-    let color = theme::TEXT.lerp_to_gamma(theme::ON_INK, live);
+    let color = theme::text().lerp_to_gamma(theme::on_solid(), live);
     let end = text::paint(ui, at, left, name, theme::semibold(14.0), color);
     let at = pos2(end.right() + 8.0, rect.center().y);
     let room = rect.right() - INSET - at.x;
-    let color = theme::MUTED.lerp_to_gamma(theme::ON_INK, live);
+    let color = theme::muted().lerp_to_gamma(theme::on_solid(), live);
     text::paint_elided(ui, at, room, about, theme::regular(14.0), color);
 }
 
@@ -364,11 +364,11 @@ pub fn tool_bar(ui: &mut Ui, rect: Rect, asking: Option<&Asking>) -> Tools {
                 // A hand goes around it once a minute while it works.
                 let share = (seconds % 60) as f32 / 60.0;
                 inside(ui, "time", rect, Layout::default(), |ui| {
-                    ring(ui, center, 18.0, share, theme::TEXT);
+                    ring(ui, center, 18.0, share, theme::text());
                 });
             } else if asking.is_unread {
                 let at = center + vec2(11.0, -10.0);
-                ui.painter().circle_filled(at, 4.5, theme::TEXT);
+                ui.painter().circle_filled(at, 4.5, theme::text());
             }
         })
     });
@@ -391,7 +391,7 @@ fn tool(
     let (center, radius) = (rect.center(), rect.width() / 2.0);
     ui.painter().circle_filled(center, radius, touch.veil());
     motion::scaled(ui, center, 1.0 - 0.06 * touch.press, |ui| {
-        paint_icon(ui.painter(), center, 20.0, icon, theme::TEXT);
+        paint_icon(ui.painter(), center, 20.0, icon, theme::text());
         add(ui, center);
     });
     focus_ring(ui, &response, rect.shrink(2.0), radius - 2.0);
@@ -414,7 +414,7 @@ pub fn capsule(
     let touch = Touch::of(ui, &response);
     let on = motion::on(ui.ctx(), response.id.with("on"), is_on, Spring::QUICK);
     glass::panel(ui.painter(), rect, Look::BAR.radius(radius));
-    let fill = touch.veil().lerp_to_gamma(theme::FILL_HOVER, on);
+    let fill = touch.veil().lerp_to_gamma(theme::fill_hover(), on);
     ui.painter()
         .rect_filled(rect, CornerRadius::from(radius), fill);
     motion::scaled(ui, rect.center(), 1.0 - 0.03 * touch.press, |ui| {
@@ -422,9 +422,9 @@ pub fn capsule(
         let content = 22.0 + galley.size().x;
         let left = rect.center().x - content / 2.0;
         let at = pos2(left + 8.0, rect.center().y);
-        paint_icon(ui.painter(), at, 16.0, icon, theme::TEXT);
+        paint_icon(ui.painter(), at, 16.0, icon, theme::text());
         let at = pos2(left + 22.0, rect.center().y);
-        text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::TEXT);
+        text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::text());
     });
     focus_ring(ui, &response, rect.shrink(1.0), radius - 1.0);
     response.on_hover_cursor(CursorIcon::PointingHand)

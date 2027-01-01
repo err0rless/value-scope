@@ -2,13 +2,13 @@
 
 ## The idea
 
-**Porcelain in soft light.** The ground is a warm gray between dark and light: brighter than a dark theme, well below white, so nothing glares at night. Everything on it is ink, thinned where it matters less.
+**Porcelain and ink.** By day the ground is porcelain in soft light: a warm gray, well below white, so nothing glares. Everything on it is ink, thinned where it matters less. At night both change places: the ground is dry ink, a warm gray well above black, and everything on it is porcelain.
 
 **One number, three columns, no boxes.** Every page has one big number or sentence at the same place, the upper left, which says what the page is about. The rest stands right on the ground in three equal columns. Edges that line up, size and space tell what belongs together. There are no cards, and no lines around or between things. Before a page gets a box, a line or a color, give it a better order or more space.
 
 **Glass is what floats or is pressed:** the bar with the pages, the corners next to it, the order panel, sheets, menus, messages, the buttons of the assistant, and a knob under the finger. It bends what is behind it, has a rim of light and a soft shadow. What is only read stands on the ground.
 
-**Little is hollowed out.** Only what is written into or pressed is a shade darker than what it lies on: fields, buttons, and the choice between buying and selling.
+**Little is hollowed out.** Only what is written into or pressed differs by a shade from what it lies on: fields, buttons, and the choices between buying and selling and between light and dark.
 
 ## Colors
 
@@ -17,9 +17,9 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | What | How it is seen |
 | --- | --- |
 | Paper trading | A hatched disc and `모의투자` |
-| Real money | A full disc, `실거래`, and solid ink with light text: the corner that shows the mode, and the first line of everything that orders |
-| The main action of a place | A button of solid ink, one at most. One that orders is red or blue |
-| What is chosen | Darker and bolder among words, a short bar at the left of a row, a shade below a tab |
+| Real money | A full disc, `실거래`, and the strongest surface there is, solid ink with light text or solid porcelain with dark text: the corner that shows the mode, and the first line of everything that orders |
+| The main action of a place | A button of the same solid surface, one at most. One that orders is red or blue |
+| What is chosen | Stronger and bolder among words, a short bar at the left of a row, a shade below a tab |
 | A critical filing | `중요` in front of its kind, and a larger dot on the chart |
 | A loss of a company | `적자`, and a hollow bar |
 | The results of a company | They are no price, so their changes only have an arrow |
@@ -31,18 +31,35 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | Made-up data | `예시` next to the title |
 | Something unknown | `–`, with the reason on hover. Screen readers say `알 수 없음` |
 
-No color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. In live mode there is no frame around the window and no color of its own. `colors_only_say_what_they_mean` and `nothing_is_white` watch over this.
+No color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. In live mode there is no frame around the window and no color of its own. `colors_only_say_what_they_mean` and `nothing_is_white_or_black` watch over this.
+
+## Light and dark
+
+The user chooses `라이트`, `다크` or `시스템 설정` in the settings, which follows Windows, also while the app is running. At first it is light. Sizes, places, glass and motion are the same in both, only the colors differ:
+
+| | Light | Dark |
+| --- | --- | --- |
+| The ground | Porcelain | Dry ink |
+| Text, lines, curves | Ink | Porcelain |
+| Real money, the main button | Solid ink | Solid porcelain |
+| Fields | A shade darker | A shade darker |
+| Buttons | A shade darker | A shade lighter |
+| Red and blue | Deep | Lighter, of the same hue |
+| What shines through glass | Never too dark for the text | Never too bright for the text |
+
+`theme/palette.rs` has all colors: one `Palette` for each mode, and a function for each color that gives the one in use. A new color gets a value in both. No page asks which mode it is. The change is a short way from one palette to the other, and a jump when animations are off in Windows. The title bar goes along. The choice is read before the first frame, so a start never shows the wrong one.
 
 ## Contrast
 
 | Text | Least contrast | Where it may be used |
 | --- | --- | --- |
-| `TEXT` | 7:1, and 4.5:1 on a control | Everywhere |
-| `MUTED`, `UP`, `DOWN` | 4.5:1 | Everywhere |
-| `ON_INK` | 4.5:1 | On solid ink, red and blue |
-| `FAINT`, `DATA`, `UP_MARK`, `DOWN_MARK` | – | Marks, bars and lines. Never for something that has to be read |
+| `text` | 7:1, and 4.5:1 on a control | Everywhere |
+| `muted`, `up`, `down` | 4.5:1 | Everywhere |
+| `on_solid` | 4.5:1 | On the solid surface |
+| `on_color` | 4.5:1 | On red and blue |
+| `faint`, `data`, `up_mark`, `down_mark` | – | Marks, bars and lines. Never for something that has to be read |
 
-Rows get lighter under the pointer, as small text would lose contrast on something darker. Glass limits how dark what shines through can get. Tests watch over this, too: `every_text_can_be_read` visits every page, sheet and state of the tour (`src/app/tests/tour.rs`), draws it and measures each text against the pixels below it. Those in `glass.rs` next to it put the darkest contents behind every kind of glass, and check that none is nearly white.
+Rows get lighter under the pointer, as small text would lose contrast on something darker. At night they do so by less. Glass limits what shines through, by day how dark it can get and at night how bright. Tests watch over this, too, in both modes: `every_text_can_be_read_by_day` and `every_text_can_be_read_at_night` visit every page, sheet and state of the tour (`src/app/tests/tour.rs`), draw it and measure each text against the pixels below it. Those in `glass.rs` next to it put the darkest and the brightest contents behind every kind of glass, and check that none is nearly white or black.
 
 ## Layout
 
@@ -55,7 +72,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
 | 시장 | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 뉴스 | The most important article | The others, by importance or by time |
-| 설정 | How the account is connected | Keys, the assistant, limits, paper trading |
+| 설정 | How the account is connected | Light or dark, the assistant, keys, limits, paper trading |
 
 - The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
@@ -74,12 +91,12 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 
 ## Glass
 
-`ui/glass.rs` draws it with a shader: a blurred picture of the page, refraction and a little dispersion at the edges, a limit for the darkness, a rim of light and a shadow. `capture` takes the picture of what has been painted so far, `panel` draws on it.
+`ui/glass.rs` draws it with a shader: a blurred picture of the page, refraction and a little dispersion at the edges, a limit for what shines through, a rim of light and a shadow. The material of each look is in the palette. `capture` takes the picture of what has been painted so far, `panel` draws on it.
 
 | Look | For |
 | --- | --- |
 | `BAR` | The bar with the pages, the corners, the buttons of the assistant |
-| `INK` | The corner with the mode while orders use real money |
+| `SOLID` | The corner with the mode while orders use real money |
 | `PANEL` | The order panel, which has more text and covers more |
 | `SHEET`, `MENU` | Sheets, messages, menus and explanations |
 | Lens, ruler | The chosen tab on its way, knobs. The ruler on a chart only bends at its edges, as prices have to stay at their height |
@@ -134,4 +151,4 @@ VS_SHOTS=$PWD/shots VS_SCRIPT='page 종목; move 400 330; rest; shot chart' \
   cargo test -p vs-gui --lib -- --ignored --exact app::tests::pictures::pictures
 ```
 
-`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls; run it with `--release`.
+`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls; run it with `--release`.

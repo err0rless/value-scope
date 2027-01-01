@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    Align, Align2, Color32, Layout, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Layout, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::NaiveDate;
 use vs_core::{
@@ -523,12 +523,18 @@ fn cash(ui: &mut Ui, portfolio: &Portfolio, grid: &Grid) {
         let at = rect.left_center() + vec2(0.0, 2.0);
         let left = Align2::LEFT_CENTER;
         let font = theme::regular(15.0);
-        let end = text::paint(ui, at, left, name, font, theme::MUTED);
+        let end = text::paint(ui, at, left, name, font, theme::muted());
         let room = rect.right() - end.right() - 16.0;
         let size = if cash.is_some() { 26.0 } else { 16.0 };
         let galley = text::fitted_number(ui, &text, theme::semibold, size, 12.0, room);
         let at = rect.right_center();
-        text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::TEXT);
+        text::put(
+            ui.painter(),
+            at,
+            Align2::RIGHT_CENTER,
+            galley,
+            theme::text(),
+        );
     }
     // As high as the lines beside it.
     let missing = top + page::hero_height(grid) - ui.cursor().top();
@@ -538,12 +544,6 @@ fn cash(ui: &mut Ui, portfolio: &Portfolio, grid: &Grid) {
 /// How the assets are spread. Without the cash it is about the stocks alone, like the sum next
 /// to it.
 fn spread(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, height: f32) {
-    const TINTS: [Color32; 4] = [
-        Color32::from_rgb(0x30, 0x31, 0x35),
-        Color32::from_rgb(0x70, 0x71, 0x77),
-        Color32::from_rgb(0x9c, 0x9c, 0xa1),
-        Color32::from_rgb(0xee, 0xed, 0xea),
-    ];
     const ROW: f32 = 36.0;
     let top = ui.cursor().top();
     page::section(ui, "구성", |_| {});
@@ -578,7 +578,7 @@ fn spread(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, height: f32) {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
         ui.add_space(10.0);
         let mut left = bar.left();
-        for (share, tint) in shares.iter().zip(TINTS) {
+        for (share, tint) in shares.iter().zip(theme::parts()) {
             let right = left + share * bar.width();
             // A gap between two parts, and the round ends of the bar.
             let part = Rect::from_x_y_ranges(left..=(right - 2.0).max(left), bar.y_range());
@@ -600,13 +600,13 @@ fn spread(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, height: f32) {
             });
             let y = rect.center().y;
             let dot = pos2(rect.left() + 4.0, y);
-            ui.painter().circle_filled(dot, 4.0, TINTS[i]);
+            ui.painter().circle_filled(dot, 4.0, theme::parts()[i]);
             let at = pos2(rect.left() + 18.0, y);
             let font = theme::regular(15.0);
-            text::paint(ui, at, Align2::LEFT_CENTER, name, font, theme::TEXT);
+            text::paint(ui, at, Align2::LEFT_CENTER, name, font, theme::text());
             let font = theme::semibold(15.0);
             let at = rect.right_center();
-            text::paint_number(ui, at, Align2::RIGHT_CENTER, &text, font, theme::TEXT);
+            text::paint_number(ui, at, Align2::RIGHT_CENTER, &text, font, theme::text());
             menus::explain(&response, 300.0, |ui| {
                 part(ui, portfolio, currency, name, money, country);
             });
@@ -627,7 +627,7 @@ fn part(
 ) {
     text::title(ui, name);
     let value = worth(portfolio, money, currency, format::sum);
-    page::fact(ui, "금액", &value, theme::TEXT);
+    page::fact(ui, "금액", &value, theme::text());
     let Some(country) = country else { return };
     let holdings = || portfolio.holdings.iter().filter(|h| h.country == country);
     let add = |part: fn(&Holding) -> Decimal| {
@@ -641,7 +641,7 @@ fn part(
         ui,
         "종목",
         &format!("{}개", holdings().count()),
-        theme::TEXT,
+        theme::text(),
     );
     for (name, change) in [
         ("오늘", add(|h| h.day_profit)),
@@ -803,7 +803,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, state: &State, portfolio: &Portfolio) {
         };
         let at = pos2(*right, head.center().y);
         let font = theme::regular(13.5);
-        text::paint(ui, at, Align2::RIGHT_CENTER, name, font, theme::MUTED);
+        text::paint(ui, at, Align2::RIGHT_CENTER, name, font, theme::muted());
     }
     let whole = sum(portfolio.value, portfolio.cash.unwrap_or_default());
     let about = About {
@@ -833,7 +833,7 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
     if table.has_country && is_first {
         let name = country_name(h.country);
         let font = theme::regular(13.5);
-        text::paint(ui, rect.left_center(), left, name, font, theme::MUTED);
+        text::paint(ui, rect.left_center(), left, name, font, theme::muted());
     }
     let quantity = format::shares(h.quantity);
     let at = pos2(table.name.min, y);
@@ -847,10 +847,10 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
     };
     let count = own.is_none().then_some(number);
     let font = theme::semibold(SIZE);
-    let (name, _) = text::paint_elided(ui, at, room, &h.name, font, theme::TEXT);
+    let (name, _) = text::paint_elided(ui, at, room, &h.name, font, theme::text());
     if let Some(count) = count {
         let at = pos2(name.right() + 8.0, y);
-        text::put(ui.painter(), at, left, count, theme::MUTED);
+        text::put(ui.painter(), at, left, count, theme::muted());
     }
     let day = Trend::of(h.day_rate.round_dp(4));
     let profit = Trend::of(h.profit_rate.round_dp(4));
@@ -864,20 +864,20 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
                 paint_fitted_change(ui, at, anchor, &text, day, size, width - 8.0);
                 continue;
             }
-            Cell::Quantity => (quantity.clone(), theme::MUTED, false),
+            Cell::Quantity => (quantity.clone(), theme::muted(), false),
             Cell::Average => {
                 let text = format::money(h.currency, h.average_price);
-                (text, theme::MUTED, false)
+                (text, theme::muted(), false)
             }
-            Cell::Price => (format::money(h.currency, h.price), theme::TEXT, false),
+            Cell::Price => (format::money(h.currency, h.price), theme::text(), false),
             Cell::Value => {
                 let text = about.sum(h.currency, h.value, format::sum);
-                (text, theme::TEXT, true)
+                (text, theme::text(), true)
             }
             Cell::Share => {
                 let share = about.share(h);
                 let text = share.map_or(format::UNKNOWN.into(), format::percent);
-                (text, theme::MUTED, false)
+                (text, theme::muted(), false)
             }
             Cell::Profit => {
                 let text = about.sum(h.currency, h.profit, format::signed_sum);
@@ -905,24 +905,24 @@ fn country_name(country: Country) -> &'static str {
 /// What the table has no room for.
 fn more_of(ui: &mut Ui, h: &Holding, about: &About) {
     text::title(ui, &h.name);
-    page::fact(ui, "수량", &format::shares(h.quantity), theme::TEXT);
+    page::fact(ui, "수량", &format::shares(h.quantity), theme::text());
     let average = format::money(h.currency, h.average_price);
-    page::fact(ui, "평균 단가", &average, theme::TEXT);
+    page::fact(ui, "평균 단가", &average, theme::text());
     page::fact(
         ui,
         "현재가",
         &format::money(h.currency, h.price),
-        theme::TEXT,
+        theme::text(),
     );
     let value = format::sum(h.currency, h.value);
-    page::fact(ui, "평가금액", &value, theme::TEXT);
+    page::fact(ui, "평가금액", &value, theme::text());
     if let Some(share) = about.share(h) {
         let name = if about.portfolio.cash.is_some() {
             "전체 자산 중 비중"
         } else {
             "보유 주식 중 비중"
         };
-        page::fact(ui, name, &format::percent(share), theme::TEXT);
+        page::fact(ui, name, &format::percent(share), theme::text());
     }
     let day = format!(
         "{} ({})",
@@ -1001,16 +1001,16 @@ pub(super) fn stock_row(ui: &Ui, store: &Store, rect: Rect, symbol: &Symbol) {
     let width = end - 14.0 - rect.left();
     let at = pos2(rect.left(), first);
     let font = theme::semibold(15.0);
-    text::paint_elided(ui, at, width, store.name(symbol), font, theme::TEXT);
+    text::paint_elided(ui, at, width, store.name(symbol), font, theme::text());
     let at = pos2(rect.left(), second);
-    text::paint_elided(ui, at, width, symbol.as_str(), small(), theme::MUTED);
+    text::paint_elided(ui, at, width, symbol.as_str(), small(), theme::muted());
     if has_line {
         spark::prices(ui.painter(), line, &closes(store, symbol, 60));
     }
     let right = Align2::RIGHT_CENTER;
     let Some(quote) = store.quotes.get(symbol) else {
         let at = rect.right_center();
-        text::paint(ui, at, right, "시세 없음", small(), theme::MUTED);
+        text::paint(ui, at, right, "시세 없음", small(), theme::muted());
         return;
     };
     let rate = quote.change_rate();
@@ -1018,7 +1018,7 @@ pub(super) fn stock_row(ui: &Ui, store: &Store, rect: Rect, symbol: &Symbol) {
     let price = format::money(symbol.country().currency(), quote.price);
     let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, NUMBERS - 12.0);
     let at = pos2(rect.right(), first);
-    text::put(ui.painter(), at, right, galley, theme::TEXT);
+    text::put(ui.painter(), at, right, galley, theme::text());
     let text = rate.map_or(format::UNKNOWN.into(), |rate| {
         format::percent_fine(rate.abs())
     });

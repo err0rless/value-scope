@@ -256,7 +256,7 @@ pub fn paint_elided(
 pub fn title(ui: &mut Ui, text: &str) {
     let galley = elided(ui, text, theme::semibold(15.0), ui.available_width());
     let (rect, _) = ui.allocate_exact_size(galley.size(), eframe::egui::Sense::hover());
-    ui.painter().galley(rect.min, galley, theme::TEXT);
+    ui.painter().galley(rect.min, galley, theme::text());
 }
 
 /// Text that wraps, as part of the layout.
