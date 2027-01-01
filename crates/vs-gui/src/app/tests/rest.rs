@@ -33,6 +33,30 @@ fn everything_comes_to_rest() {
     });
 }
 
+/// Otherwise it asks for frame after frame at the end of every second.
+#[test]
+fn the_clock_of_a_question_waits_for_the_next_second() {
+    let job = AiJob {
+        id: 1,
+        task: AiTask::Briefing,
+        asked: crate::now(),
+        state: AiState::Working,
+    };
+    for passed in 9_000..10_000 {
+        let now = job.asked + vs_core::chrono::Duration::milliseconds(passed);
+        let ctx = Context::default();
+        let show = |ctx: &Context| assert_eq!(super::ai::seconds(ctx, now, &job), 9);
+        let mut pause = Duration::ZERO;
+        // A new context asks for frames of its own at first.
+        for _ in 0..4 {
+            let output = ctx.run(egui::RawInput::default(), show);
+            pause = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+        }
+        assert!(pause >= SOON, "{pause:?} after {passed} milliseconds");
+        assert!(pause <= Duration::from_secs(1));
+    }
+}
+
 #[test]
 fn nothing_keeps_the_user_waiting() {
     /// Seconds. Pages and sheets of Apple take about half a second.

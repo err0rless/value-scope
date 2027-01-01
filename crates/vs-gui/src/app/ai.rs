@@ -53,7 +53,9 @@ pub(super) fn title(store: &Store, task: &AiTask) -> String {
 /// How many seconds it has been working. The screen is drawn again after the next one.
 pub(super) fn seconds(ctx: &Context, now: Time, job: &AiJob) -> u64 {
     let passed = (now - job.asked).num_milliseconds().max(0) as u64;
-    ctx.request_repaint_after(Duration::from_millis(1000 - passed % 1000));
+    // Never in less than a moment, or there would be frame after frame at the end of a second.
+    let wait = (1000 - passed % 1000).max(50);
+    ctx.request_repaint_after(Duration::from_millis(wait));
     passed / 1000
 }
 
