@@ -461,7 +461,7 @@ impl App {
     }
 
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
-    /// the previous one. Ctrl+K finds a stock, and Ctrl+J next to it asks a question.
+    /// the previous one. Ctrl+F or Ctrl+K finds a stock, and Ctrl+J asks a question.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; PAGES.len()] = [
             Key::Num1,
@@ -478,7 +478,7 @@ impl App {
         if self.dialog.is_some() {
             return;
         }
-        if pressed(Modifiers::COMMAND, Key::K) {
+        if pressed(Modifiers::COMMAND, Key::F) || pressed(Modifiers::COMMAND, Key::K) {
             let was_open = self.search.take().is_some();
             if self.question.take().is_some() || was_open {
                 sheet::closed(ctx);

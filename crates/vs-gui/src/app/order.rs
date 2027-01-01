@@ -411,7 +411,7 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
     }
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("다른 종목 고르기 (Ctrl+K)");
+        .on_hover_text("다른 종목 고르기 (Ctrl+F)");
 }
 
 // --- The book -----------------------------------------------------------------

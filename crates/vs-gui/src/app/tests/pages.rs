@@ -353,3 +353,20 @@ fn keys_leave_the_screen_as_soon_as_they_are_sent() {
     // Not even what the command says about itself.
     assert!(!format!("{sent:?}").contains("made-up"));
 }
+
+#[test]
+fn a_stock_is_found_with_either_shortcut() {
+    for key in [Key::F, Key::K] {
+        let mut hand = Hand::new(World::Sample);
+        hand.key(Modifiers::COMMAND, key);
+        hand.rest();
+        assert!(hand.app().search.is_some(), "{key:?} opens the search");
+        // What is typed goes right into the field.
+        hand.write("엔비");
+        hand.rest();
+        assert!(hand.has("엔비"), "{key:?}");
+        hand.key(Modifiers::COMMAND, key);
+        hand.rest();
+        assert!(hand.app().search.is_none(), "{key:?} closes it");
+    }
+}

@@ -373,7 +373,7 @@ pub fn tool_bar(ui: &mut Ui, rect: Rect, asking: Option<&Asking>) -> Tools {
         })
     });
     Tools {
-        search: search.on_hover_text("종목 검색 · Ctrl+K"),
+        search: search.on_hover_text("종목 검색 · Ctrl+F"),
         question: question.map(|question| question.on_hover_text("AI에 질문 · Ctrl+J")),
     }
 }

@@ -117,7 +117,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | Keys | What they do |
 | --- | --- |
 | `Ctrl+1` to `Ctrl+6`, `Ctrl+Tab` | Another page |
-| `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
+| `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
 | `F5`, `Ctrl+R` | Get everything again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |
