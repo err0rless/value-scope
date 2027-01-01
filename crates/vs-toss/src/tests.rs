@@ -2,8 +2,14 @@
 
 mod client;
 mod deliver;
+mod link;
+mod market;
+mod rules;
+mod samples;
+mod screen;
 mod server;
 mod socket;
+mod trade;
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

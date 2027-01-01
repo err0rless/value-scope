@@ -13,6 +13,26 @@ The app can spend real money. These rules come before convenience, speed and loo
 7. **Paper and live never mix.** Orders, rules and holdings of the two are kept apart, and the mode is visible wherever an order can be made.
 8. **Live rules are registered at the broker** as conditional orders or strategies, so they work without this app. The user confirms them like orders and is told that they go on after the app is closed.
 
+## How the app does it
+
+**Limits.** Their day runs from 8:00 to 8:00 in Korea, between the end of the American and the start of the Korean trading day, so that one American night is one day. An amount in dollars counts with the dearer of the buying and the middle rate, and a rate older than five minutes isn't used. A market order counts one percent more than it seems. Once an order is over, what was really paid counts.
+
+**Rules at the broker** order without asking the app. So each active one keeps its amount and one order of the limits free, and its order counts on the day on which it is made. Rules for 100 million won or more are refused: the broker wants such amounts confirmed, and a rule has no second step for that.
+
+**Sessions.** Market orders are only sent in regular sessions. Orders for an amount or for a part of a share only go to American regular sessions, until one hour before the end. Everything else that the broker wouldn't take at the moment is a block on the ticket, too.
+
+**Lost answers.** An error page from something on the way to the broker counts as a lost answer, not as a refusal. The same request is repeated up to five times, never later than eight minutes after the first and never after a restart. Then the app looks into the lists of the broker. One order that fits is the lost one. If there is none two minutes after the last attempt, it never arrived. Meanwhile nothing else is ordered for that stock, and after a lost registration no other rule is made for it. Canceling and deleting may be repeated, as doing that twice does no harm.
+
+**The journal.** Everything that may reach the broker is written to two files before it is sent, and isn't sent if that fails. If both are damaged, nobody knows what was spent, and live orders are blocked until the next 8:00.
+
+**Stopping.** Orders that are on their way or whose answer was lost are canceled as soon as they turn up. Orders and rules that were made elsewhere stay, and the app says how many there are.
+
+**Pausing.** The API can't pause a rule. So the app deletes it at the broker and keeps it. To start it again is to register it anew, with all checks and only in live mode.
+
+**Daily rules** are strategies of the broker, which go on every day. A rule of the app is for one order: its strategy only orders while the number of shares is what it was at the start, and is deleted after its order.
+
+**Paper.** There is a ledger for real prices and another one for samples, so the prices of one never touch the other. Where it isn't clear what would have happened at the exchange, the worse is assumed. Rules on paper only work while the app runs.
+
 ## For developers
 
 - The public address of the API may only be reached by the running app, with the keys of its user. Tests start a fake server on `127.0.0.1`.

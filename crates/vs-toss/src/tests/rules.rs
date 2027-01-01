@@ -1,0 +1,810 @@
+//! Rules, judged by what the server has registered and by what they do on paper.
+
+use rust_decimal::{Decimal, dec};
+use serde_json::{Value, json};
+use vs_core::{Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, TradeMode, Trigger};
+
+use super::screen::{Screen, buy, rule, sell, won};
+use super::server::{ACCOUNT, Act, MORNING, Seen, World, refusal};
+
+const CONDITIONALS: &str = "/api/v1/conditional-orders";
+const STRATEGIES: &str = "/api/v1/strategies";
+const GOLDEN: Trigger = Trigger::GoldenCross { short: 2, long: 3 };
+
+/// Buys two shares of Apple once they cost this.
+fn dip(name: &str, price: Decimal) -> RuleDraft {
+    rule(name, "AAPL", Trigger::PriceAtMost(price), Side::Buy, 2)
+}
+
+fn cross(name: &str) -> RuleDraft {
+    rule(name, "AAPL", GOLDEN, Side::Buy, 2)
+}
+
+/// Makes a real rule and waits until the screen shows it as registered.
+#[track_caller]
+fn create(screen: &Screen, draft: RuleDraft) -> String {
+    let name = draft.name.clone();
+    screen.send(Command::CreateRule(draft));
+    screen.hear(&format!("규칙 등록: '{name}'"));
+    screen.wait("the registered rule", |s| {
+        s.rule(&name).is_some_and(|r| !r.history.is_empty())
+    });
+    screen.wait_rule(&name, RuleState::Watching).id
+}
+
+/// Until so many shares of the only holding are there.
+#[track_caller]
+fn wait_shares(screen: &Screen, count: Decimal) {
+    screen.wait("shares", |s| {
+        let paper = s.store.paper_portfolio.as_ref();
+        paper.is_some_and(|p| p.holdings.first().is_some_and(|h| h.quantity == count))
+    });
+}
+
+fn sent(screen: &Screen, path: &str) -> Vec<Seen> {
+    screen.server.world().calls("POST", path)
+}
+
+fn deleted(screen: &Screen, path: &str) -> usize {
+    let world = screen.server.world();
+    let all = world.seen.iter();
+    all.filter(|s| s.method == "DELETE" && s.path.starts_with(path))
+        .count()
+}
+
+/// What an order of the rule at the server looks like.
+fn order(world: &World, id: &str, body: Value) -> super::server::Order {
+    super::server::Order {
+        id: id.into(),
+        account: ACCOUNT,
+        client: None,
+        body,
+        status: "PENDING".into(),
+        filled: dec!(0),
+        average: None,
+        at: world.now(),
+    }
+}
+
+fn has_history(screen: &Screen, name: &str, text: &str) -> bool {
+    let seen = screen.seen();
+    let rule = seen.rule(name);
+    rule.is_some_and(|r| r.history.iter().any(|e| e.text.contains(text)))
+}
+
+#[test]
+fn a_rule_about_the_price_is_a_conditional_order() {
+    let screen = Screen::live();
+    let id = create(&screen, dip("싸게 사기", dec!(190.50)));
+    // They go on without this app, and the user is told.
+    assert!(
+        screen
+            .seen()
+            .has_told("앱을 꺼도 토스증권에서 계속 작동합니다")
+    );
+    assert!(screen.seen().has_told("정규장이 아닐 때"));
+    let all = sent(&screen, CONDITIONALS);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].account, Some(ACCOUNT.to_string()));
+    let key = all[0].body["clientOrderId"].clone();
+    let expected = json!({"clientOrderId": key, "symbol": "AAPL", "type": "SINGLE",
+        "quantity": "2", "orderType": "MARKET", "expireDate": "2026-09-10",
+        "confirmHighValueOrder": false,
+        "first": {"orderSide": "BUY", "triggerPrice": "190.5"}});
+    assert_eq!(all[0].body, expected);
+    let seen = screen.seen();
+    let rule = seen.rule("싸게 사기").unwrap();
+    assert_eq!(
+        (rule.mode, rule.id.as_str()),
+        (TradeMode::Live, id.as_str())
+    );
+    assert_eq!(rule.history[0].text, "토스증권에 등록했습니다.");
+    // It is shown once, not also as one from elsewhere.
+    drop(seen);
+    screen.rest();
+    assert_eq!(screen.seen().store.rules.len(), 1);
+}
+
+#[test]
+fn cutting_a_loss_and_taking_a_profit_are_one_rule() {
+    let screen = Screen::live();
+    let trigger = Trigger::Bracket {
+        stop_loss: dec!(180),
+        take_profit: dec!(230),
+    };
+    let mut draft = rule("지키기", "AAPL", trigger, Side::Sell, 10);
+    screen.send(Command::CreateRule(draft.clone()));
+    screen.hear("규칙을 만들지 않음: 토스증권은 손절·익절 조건주문을 지정가로만 받습니다");
+    draft.price = OrderPrice::Limit(dec!(178));
+    create(&screen, draft.clone());
+    let all = sent(&screen, CONDITIONALS);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].body["type"], "OCO");
+    assert_eq!(all[0].body["orderType"], "LIMIT");
+    let leg = |at: &str| json!({"orderSide": "SELL", "triggerPrice": at, "orderPrice": "178"});
+    assert_eq!(
+        (&all[0].body["first"], &all[0].body["second"]),
+        (&leg("230"), &leg("180"))
+    );
+    // More than there is can't be sold.
+    draft.name = "너무 많이".into();
+    draft.quantity = dec!(11);
+    screen.send(Command::CreateRule(draft));
+    screen.hear("보유 수량 10.5주보다 많이 팔 수 없습니다");
+    assert_eq!(sent(&screen, CONDITIONALS).len(), 1);
+}
+
+#[test]
+fn a_cross_is_a_strategy_that_orders_once() {
+    let screen = Screen::live();
+    create(&screen, cross("골든크로스"));
+    let all = sent(&screen, STRATEGIES);
+    assert_eq!(all.len(), 1);
+    let average = |n: u8| json!({"type": "SMA", "symbol": "AAPL", "period": n});
+    let expected = json!({
+        "clientStrategyId": all[0].body["clientStrategyId"], "name": "골든크로스",
+        "baseMarket": "US", "endDate": "2026-09-10", "confirmHighValueOrder": false,
+        "tradingRules": {"rules": [{
+            "type": "IF",
+            "condition": {"type": "AND", "children": [
+                {"type": "CROSS", "direction": "UP", "left": average(2), "right": average(3)},
+                // After its order there are more shares.
+                {"type": "COMPARE", "op": "LTE",
+                    "left": {"type": "POSITION_QUANTITY", "symbol": "AAPL"},
+                    "right": {"type": "CONST", "value": 10.5}}]},
+            "then": [{"type": "ORDER", "side": "BUY", "symbol": "AAPL", "orderType": "MARKET",
+                "quantity": {"type": "CONST", "value": 2}}]}]}});
+    assert_eq!(all[0].body, expected);
+    assert!(!screen.seen().has_told("정규장이 아닐 때"));
+}
+
+#[test]
+fn what_rules_may_buy_is_kept_free_in_the_limits() {
+    let screen = Screen::connected();
+    // Two shares at 190 dollars and one percent more are 539,240 won.
+    screen.go_live(600_000, 1_000_000, 3);
+    create(&screen, dip("하나", dec!(190)));
+    screen.send(Command::CreateRule(dip("둘", dec!(190))));
+    screen.hear("규칙을 만들지 않음: 하루 매수 한도 1,000,000원을 넘습니다");
+    assert!(
+        screen
+            .seen()
+            .has_told("이 주문 약 539,239원, 켜 둔 규칙 몫 약 539,239원입니다")
+    );
+    let ticket = screen.check(buy("NVDA", dec!(120), 3));
+    assert!(
+        ticket.blocks[0].contains("켜 둔 규칙 몫 약 539,239원"),
+        "{ticket:?}"
+    );
+    // One more order of each kind fits into the number for a day.
+    create(
+        &screen,
+        rule(
+            "셋",
+            "AAPL",
+            Trigger::PriceAtLeast(dec!(250)),
+            Side::Sell,
+            1,
+        ),
+    );
+    screen.order(buy("NVDA", dec!(150), 1));
+    screen.hear("주문 접수");
+    let ticket = screen.check(sell("005930", dec!(70_000), 1));
+    assert!(
+        ticket
+            .blocks
+            .iter()
+            .any(|b| b.contains("하루 주문 횟수 3회")),
+        "{ticket:?}"
+    );
+    // Without the rule there is room again.
+    let id = screen.seen().rule("셋").unwrap().id.clone();
+    screen.send(Command::DeleteRule(id));
+    screen.wait("one rule less", |s| s.rule("셋").is_none());
+    let ticket = screen.check(buy("NVDA", dec!(150), 1));
+    assert_eq!(ticket.blocks, [""; 0]);
+    assert_eq!(sent(&screen, CONDITIONALS).len(), 2);
+}
+
+#[test]
+fn rules_that_are_too_large_arent_made() {
+    let screen = Screen::connected();
+    screen.go_live(500_000_000, 500_000_000, 9);
+    let draft = rule(
+        "크게",
+        "AAPL",
+        Trigger::PriceAtMost(dec!(190)),
+        Side::Buy,
+        400,
+    );
+    screen.send(Command::CreateRule(draft));
+    screen.hear("1억 원 이상을 거래하는 규칙은 만들 수 없습니다");
+    screen.go_live(100_000, 500_000_000, 9);
+    screen.send(Command::CreateRule(dip("작은 한도", dec!(190))));
+    screen.hear("규칙을 만들지 않음: 1회 한도 100,000원을 넘습니다");
+    assert!(screen.server.world().conditionals.is_empty());
+    assert!(screen.seen().store.rules.is_empty());
+}
+
+#[test]
+fn a_refused_registration_leaves_nothing_behind() {
+    let mut screen = Screen::live();
+    let why = refusal("insufficient-buying-power");
+    screen
+        .server
+        .world()
+        .trouble("POST", CONDITIONALS, Act::Say(422, why), 1);
+    screen.send(Command::CreateRule(dip("거부", dec!(190))));
+    screen.hear("규칙을 등록하지 못함: '거부'");
+    screen.wait("no rule", |s| s.store.rules.is_empty());
+    assert_eq!(sent(&screen, CONDITIONALS).len(), 1);
+    screen.stop();
+    screen.connect();
+    screen.rest();
+    assert!(screen.seen().store.rules.is_empty());
+}
+
+#[test]
+fn a_lost_answer_doesnt_make_two_rules() {
+    for (draft, path) in [
+        (dip("하나", dec!(190)), CONDITIONALS),
+        (cross("하나"), STRATEGIES),
+    ] {
+        let screen = Screen::live();
+        screen
+            .server
+            .world()
+            .trouble("POST", path, Act::DoAndHangUp, 2);
+        create(&screen, draft);
+        let all = sent(&screen, path);
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|s| s.body == all[0].body));
+        let world = screen.server.world();
+        assert_eq!(world.conditionals.len() + world.strategies.len(), 1);
+    }
+}
+
+#[test]
+fn a_rule_without_an_answer_is_found_in_the_list() {
+    for (draft, path) in [
+        (dip("어디", dec!(190)), CONDITIONALS),
+        (cross("어디"), STRATEGIES),
+    ] {
+        let screen = Screen::live();
+        let times = 1 + screen.pace.resend.len();
+        screen
+            .server
+            .world()
+            .trouble("POST", path, Act::DoAndHangUp, times);
+        // The list can't be read at first.
+        screen
+            .server
+            .world()
+            .trouble("GET", path, Act::Page(502), 9);
+        screen.send(Command::CreateRule(draft));
+        screen.hear("다시 만들지 말고");
+        let id = screen.wait_rule("어디", RuleState::Watching).id;
+        // As long as nobody knows, it can't be taken back either.
+        screen.send(Command::SetRuleActive(id.clone(), false));
+        screen.hear("규칙을 바꾸지 않음: 등록되었는지 아직 확인하지 못한");
+        // And no second one in its place.
+        screen.send(Command::CreateRule(dip("또", dec!(180))));
+        screen.hear("규칙을 만들지 않음: 이 종목에 등록 여부를 확인하지 못한 규칙이 있습니다");
+        screen.hear("규칙 확인: '어디': 등록된 것을 확인했습니다");
+        assert_eq!(sent(&screen, path).len(), times);
+        screen.rest();
+        assert_eq!(screen.seen().store.rules.len(), 1);
+        screen.send(Command::DeleteRule(id));
+        screen.wait("no rule", |s| s.store.rules.is_empty());
+        assert_eq!(deleted(&screen, path), 1);
+    }
+}
+
+#[test]
+fn a_rule_that_surely_never_arrived_is_given_up() {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    screen
+        .server
+        .world()
+        .trouble("POST", CONDITIONALS, Act::HangUp, times);
+    screen.send(Command::CreateRule(dip("유실", dec!(190))));
+    screen.hear("규칙 등록을 확인하지 못함");
+    // Until then it takes its part of the limits.
+    screen.wait_rule("유실", RuleState::Watching);
+    screen.hear("규칙을 등록하지 못함: '유실': 토스증권에 등록되지 않은 것을 확인했습니다");
+    screen.wait("no rule", |s| s.store.rules.is_empty());
+    assert_eq!(sent(&screen, CONDITIONALS).len(), times);
+}
+
+#[test]
+fn a_paused_rule_isnt_at_the_broker_any_more() {
+    let mut screen = Screen::live();
+    let id = create(&screen, dip("잠시", dec!(190)));
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    screen.wait_rule("잠시", RuleState::Paused);
+    assert!(screen.server.world().conditionals.is_empty());
+    assert!(has_history(&screen, "잠시", "등록을 해제해 멈췄습니다"));
+    // It stays, and doesn't take any of the limits.
+    screen.stop();
+    screen.connect();
+    screen.wait_rule("잠시", RuleState::Paused);
+    // Only in live mode it can go on.
+    screen.send(Command::SetRuleActive(id.clone(), true));
+    screen.hear("실거래 규칙은 실거래 모드에서만 다시 켤 수 있습니다");
+    screen.go_live(50_000_000, 50_000_000, 9);
+    screen.send(Command::SetRuleActive(id.clone(), true));
+    let rule = screen.wait_rule("잠시", RuleState::Watching);
+    assert_eq!(rule.id, id);
+    screen
+        .server
+        .wait("the rule", |w| w.conditionals.len() == 1);
+    let keys: Vec<Value> = sent(&screen, CONDITIONALS)
+        .iter()
+        .map(|s| s.body["clientOrderId"].clone())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+    screen.hear("규칙 등록: '잠시'");
+    screen.send(Command::DeleteRule(id));
+    screen.wait("no rule", |s| s.store.rules.is_empty());
+    assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
+fn a_rule_that_the_broker_has_paused_is_registered_anew() {
+    let screen = Screen::live();
+    let id = create(&screen, dip("정지", dec!(190)));
+    screen.server.world().conditionals[0]["status"] = json!("PAUSED");
+    screen.hear("규칙이 멈춤: '정지': 토스증권에서 일시 정지되었습니다");
+    screen.wait_rule("정지", RuleState::Paused);
+    screen.send(Command::SetRuleActive(id, true));
+    screen.wait_rule("정지", RuleState::Watching);
+    screen.server.wait("a new one", |w| {
+        w.conditionals.len() == 1 && w.conditionals[0]["status"] == "WATCHING"
+    });
+    // The old one went first, as two of them would order twice.
+    let world = screen.server.world();
+    let all = world.seen.iter().filter(|s| s.method != "GET");
+    let all: Vec<&str> = all
+        .filter(|s| s.path.starts_with(CONDITIONALS))
+        .map(|s| s.method.as_str())
+        .collect();
+    assert_eq!(all, ["POST", "DELETE", "POST"]);
+}
+
+#[test]
+fn a_rule_that_was_deleted_elsewhere_is_paused() {
+    let screen = Screen::live();
+    create(&screen, dip("조건", dec!(190)));
+    create(&screen, cross("전략"));
+    let mut world = screen.server.world();
+    world.conditionals.clear();
+    world.strategies[0]["status"] = json!("DELETED");
+    drop(world);
+    for name in ["조건", "전략"] {
+        screen.wait_rule(name, RuleState::Paused);
+        assert!(has_history(&screen, name, "토스증권에서 삭제되어"));
+    }
+}
+
+#[test]
+fn an_order_of_a_rule_is_followed_and_counted() {
+    let screen = Screen::connected();
+    screen.go_live(600_000, 600_000, 9);
+    create(&screen, dip("실행", dec!(190)));
+    let mut world = screen.server.world();
+    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
+    let made = order(&world, "by-rule", body);
+    world.orders.push(made);
+    world.conditionals[0]["status"] = json!("COMPLETED");
+    world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
+    drop(world);
+    screen.hear("규칙 실행: '실행': 매수 2주 주문을 보냈습니다");
+    screen.wait_rule("실행", RuleState::Done);
+    screen.wait("the order", |s| {
+        s.order("by-rule")
+            .is_some_and(|o| o.rule.as_deref() == Some("실행"))
+    });
+    // It counts as if it had been sent from here.
+    let ticket = screen.check(buy("NVDA", dec!(150), 1));
+    assert!(ticket.blocks[0].contains("하루 매수 한도"), "{ticket:?}");
+    assert!(!ticket.blocks[0].contains("켜 둔 규칙"), "{ticket:?}");
+    screen.server.world().fill("by-rule", dec!(189.5));
+    screen.hear("체결: 종목 AAPL 매수 2주, 시장가: 2주, 평균 $189.50");
+    let id = screen.seen().rule("실행").unwrap().id.clone();
+    screen.send(Command::SetRuleActive(id.clone(), true));
+    screen.hear("이미 끝난 규칙입니다");
+    screen.send(Command::DeleteRule(id));
+    screen.wait("no rule", |s| s.store.rules.is_empty());
+    // There was nothing to delete at the broker.
+    assert_eq!(deleted(&screen, CONDITIONALS), 0);
+}
+
+#[test]
+fn a_strategy_is_deleted_after_its_order() {
+    let screen = Screen::live();
+    create(&screen, cross("한 번만"));
+    let mut world = screen.server.world();
+    let id = world.strategies[0]["strategyId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let trouble = json!({"code": "INSUFFICIENT_DATA", "message": "일봉이 부족합니다."});
+    let first = json!({"runDate": "2026-06-30", "status": "FAILED", "reason": trouble,
+        "orders": []});
+    world.runs.insert(id.clone(), vec![first.clone()]);
+    drop(world);
+    screen.wait("the first day", |s| {
+        let rule = s.rule("한 번만").unwrap();
+        rule.history[0].text == "6월 30일 확인 실패: 일봉이 부족합니다."
+    });
+    let mut world = screen.server.world();
+    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
+    let made = order(&world, "by-strategy", body);
+    world.orders.push(made);
+    let second = json!({"runDate": "2026-07-01", "status": "TRIGGERED", "reason": null,
+        "orders": [{"orderId": "by-strategy", "symbol": "AAPL", "orderSide": "BUY",
+            "status": "ORDERED", "reason": null}]});
+    world.runs.insert(id, vec![second, first]);
+    drop(world);
+    screen.wait_rule("한 번만", RuleState::Done);
+    screen
+        .server
+        .wait("the end", |w| w.strategies[0]["status"] == "DELETED");
+    screen.wait("the order", |s| {
+        s.order("by-strategy")
+            .is_some_and(|o| o.rule.as_deref() == Some("한 번만"))
+    });
+    screen.rest();
+    // The trouble of the first day is told once, and the rule is deleted once.
+    let seen = screen.seen();
+    let history = &seen.rule("한 번만").unwrap().history;
+    assert_eq!(
+        history
+            .iter()
+            .filter(|e| e.text.contains("확인 실패"))
+            .count(),
+        1
+    );
+    drop(seen);
+    assert_eq!(deleted(&screen, STRATEGIES), 1);
+}
+
+#[test]
+fn a_strategy_that_couldnt_order_says_why() {
+    let screen = Screen::live();
+    create(&screen, cross("돈 없음"));
+    let mut world = screen.server.world();
+    let id = world.strategies[0]["strategyId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let why = json!({"code": "INSUFFICIENT_BUYING_POWER", "message": "금액이 부족합니다."});
+    world.runs.insert(
+        id,
+        vec![
+            json!({"runDate": "2026-07-01", "status": "TRIGGERED", "reason": null,
+            "orders": [{"orderId": null, "symbol": "AAPL", "orderSide": "BUY",
+                "status": "FAILED", "reason": why}]}),
+        ],
+    );
+    // Deleting it works at the second try only.
+    world.trouble(
+        "DELETE",
+        STRATEGIES,
+        Act::Say(500, refusal("internal-error")),
+        3,
+    );
+    drop(world);
+    screen
+        .hear("규칙 실행 실패: '돈 없음': 7월 1일에 조건을 충족했지만 주문하지 못했습니다: 금액이");
+    screen.wait_rule("돈 없음", RuleState::Failed);
+    screen
+        .server
+        .wait("the end", |w| w.strategies[0]["status"] == "DELETED");
+}
+
+#[test]
+fn rules_from_elsewhere_are_shown_and_can_be_deleted() {
+    let mut screen = Screen::off();
+    let mut world = screen.server.world();
+    let leg = |price: &str| {
+        json!({"type": "STOP", "status": "WATCHING", "orderSide": "SELL", "triggerPrice": price,
+            "orderPrice": null, "triggeredOrderId": null})
+    };
+    let created = world.now().to_rfc3339();
+    world
+        .conditionals
+        .push(json!({"conditionalOrderId": "theirs", "type": "SINGLE",
+        "status": "WATCHING", "symbol": "AAPL", "market": "US", "quantity": "1",
+        "orderType": "MARKET", "expireDate": "2026-08-01", "first": leg("250"), "second": null,
+        "createdAt": created}));
+    world.strategies.push(
+        json!({"strategyId": "odd", "name": "이상한 전략", "status": "ACTIVE",
+        "baseMarket": "US", "endDate": "2026-08-01", "createdAt": created,
+        "tradingRules": {"rules": [{"type": "SOMETHING_NEW"}]}}),
+    );
+    drop(world);
+    screen.connect();
+    screen.wait("the rule", |s| s.store.rules.len() == 1);
+    screen.hear("이 앱이 표시할 수 없는 조건주문이나 전략이 1개 있습니다");
+    let theirs = screen.seen().store.rules[0].clone();
+    assert_eq!(
+        (theirs.id.as_str(), theirs.mode),
+        ("c-theirs", TradeMode::Live)
+    );
+    assert_eq!(theirs.draft.trigger, Trigger::PriceAtLeast(dec!(250)));
+    screen.send(Command::SetRuleActive(theirs.id.clone(), false));
+    screen.hear("이 앱에서 만들지 않은 규칙은 삭제만 할 수 있습니다");
+    screen.send(Command::DeleteRule(theirs.id));
+    screen.wait("no rule", |s| s.store.rules.is_empty());
+    assert!(screen.server.world().conditionals.is_empty());
+    // It is told once.
+    screen.rest();
+    let told = screen.seen().messages();
+    assert_eq!(
+        told.iter().filter(|m| m.contains("표시할 수 없는")).count(),
+        1
+    );
+}
+
+#[test]
+fn stopping_everything_takes_the_rules_back() {
+    let screen = Screen::live();
+    create(&screen, dip("하나", dec!(190)));
+    create(&screen, dip("둘", dec!(185)));
+    create(&screen, cross("셋"));
+    let mut world = screen.server.world();
+    let mut theirs = world.conditionals[0].clone();
+    theirs["conditionalOrderId"] = json!("theirs");
+    theirs["symbol"] = json!("TSLA");
+    world.conditionals.push(theirs);
+    let stuck = world.conditionals[1]["conditionalOrderId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("{CONDITIONALS}/{stuck}");
+    world.trouble(
+        "DELETE",
+        &path,
+        Act::Say(500, refusal("internal-error")),
+        99,
+    );
+    drop(world);
+    screen.wait("the other rule", |s| s.store.rules.len() == 4);
+    screen.send(Command::StopAll);
+    screen.hear("일부를 중지하지 못함");
+    let text = {
+        let all = screen.seen().messages();
+        all.into_iter()
+            .find(|m| m.contains("일부를 중지하지 못함"))
+            .unwrap()
+    };
+    assert!(
+        text.contains("토스증권에 등록한 규칙 2개를 해제했습니다"),
+        "{text}"
+    );
+    assert!(text.contains("규칙 '둘'"), "{text}");
+    assert!(text.contains("조건주문과 전략 1개는 그대로"), "{text}");
+    screen.wait_rule("하나", RuleState::Paused);
+    screen.wait_rule("셋", RuleState::Paused);
+    // What is still there isn't shown as stopped.
+    screen.wait_rule("둘", RuleState::Watching);
+    let world = screen.server.world();
+    let left: Vec<&Value> = world
+        .conditionals
+        .iter()
+        .map(|c| &c["conditionalOrderId"])
+        .collect();
+    assert_eq!(left, [&json!(stuck), &json!("theirs")]);
+    assert_eq!(world.strategies[0]["status"], "DELETED");
+}
+
+#[test]
+fn an_order_of_a_rule_that_was_just_too_fast_is_canceled() {
+    let screen = Screen::live();
+    create(&screen, dip("찰나", dec!(190)));
+    let mut world = screen.server.world();
+    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
+    let made = order(&world, "too-fast", body);
+    world.orders.push(made);
+    world.conditionals[0]["status"] = json!("COMPLETED");
+    world.conditionals[0]["first"]["triggeredOrderId"] = json!("too-fast");
+    let gone = refusal("conditional-order-not-found");
+    world.trouble("DELETE", CONDITIONALS, Act::Say(404, gone), 1);
+    drop(world);
+    screen.send(Command::StopAll);
+    screen
+        .server
+        .wait("the cancellation", |w| w.orders[0].status == "CANCELED");
+    screen.wait_rule("찰나", RuleState::Done);
+}
+
+#[test]
+fn rules_are_known_after_the_file_of_them_is_lost() {
+    let mut screen = Screen::live();
+    create(&screen, dip("기억", dec!(190)));
+    screen.stop();
+    for file in [
+        "rules.json",
+        "rules.json.bak",
+        "rules.bak.json",
+        "rules-copy.json",
+    ] {
+        let _ = std::fs::remove_file(screen.dir.join(file));
+    }
+    screen.connect();
+    let rule = screen.wait_rule("기억", RuleState::Watching);
+    assert_eq!(rule.draft, dip("기억", dec!(190)));
+    screen.rest();
+    // It is still one of this app.
+    assert_eq!(screen.seen().store.rules.len(), 1);
+    screen.send(Command::SetRuleActive(rule.id, false));
+    screen.wait_rule("기억", RuleState::Paused);
+    assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
+fn a_change_of_mode_ends_a_rule_that_is_being_checked() {
+    let screen = Screen::live();
+    let slow = Act::Wait(std::time::Duration::from_millis(80));
+    screen
+        .server
+        .world()
+        .trouble("GET", "/api/v1/stocks/AAPL/warnings", slow, 1);
+    screen.send(Command::CreateRule(dip("늦음", dec!(190))));
+    screen.send(Command::SetMode(TradeMode::Paper));
+    screen.wait("an answer", |s| {
+        s.messages()
+            .iter()
+            .any(|m| m.starts_with("규칙을 만들지 않음"))
+    });
+    assert!(screen.server.world().conditionals.is_empty());
+    assert!(screen.seen().store.rules.is_empty());
+}
+
+#[test]
+fn a_rule_on_paper_stays_here_and_waits_for_the_regular_session() {
+    let screen = Screen::connected_at("2026-07-02T18:00:00+09:00");
+    screen.send(Command::CreateRule(dip("시장가", dec!(190))));
+    let limited = RuleDraft {
+        price: OrderPrice::Limit(dec!(188)),
+        ..dip("지정가", dec!(190))
+    };
+    screen.send(Command::CreateRule(limited));
+    screen.wait("both rules", |s| s.store.rules.len() == 2);
+    // Before the regular session only orders with a price are taken.
+    screen
+        .server
+        .world()
+        .prices
+        .insert("AAPL".into(), dec!(187));
+    screen.hear("모의 규칙 실행: '지정가': 현재가 $187.00, 기준 $190.00 이하. 모의 매수 2주");
+    screen.wait_rule("지정가", RuleState::Done);
+    screen.rest();
+    screen.wait_rule("시장가", RuleState::Watching);
+    screen.server.world().set_clock("2026-07-02T22:31:00+09:00");
+    screen.wait_rule("시장가", RuleState::Done);
+    let seen = screen.seen();
+    let order = seen.newest(TradeMode::Paper).unwrap();
+    assert_eq!(
+        (order.state, order.rule.as_deref()),
+        (OrderState::Filled, Some("시장가"))
+    );
+    drop(seen);
+    wait_shares(&screen, dec!(4));
+    let world = screen.server.world();
+    assert!(
+        world
+            .seen
+            .iter()
+            .all(|s| s.method == "GET" || s.path == "/oauth2/token")
+    );
+}
+
+#[test]
+fn a_korean_rule_on_paper_follows_the_korean_session() {
+    let screen = Screen::connected_at("2026-07-01T23:30:00+09:00");
+    let draft = rule(
+        "삼성",
+        "005930",
+        Trigger::PriceAtLeast(dec!(75_000)),
+        Side::Buy,
+        3,
+    );
+    screen.send(Command::CreateRule(draft));
+    screen.wait_rule("삼성", RuleState::Watching);
+    // In the evening its market is closed.
+    screen
+        .server
+        .world()
+        .prices
+        .insert("005930".into(), dec!(76_000));
+    screen.rest();
+    screen.wait_rule("삼성", RuleState::Watching);
+    screen.server.world().set_clock(MORNING);
+    screen.wait_rule("삼성", RuleState::Done);
+    wait_shares(&screen, dec!(3));
+    let paper = screen.seen().store.paper_portfolio.clone().unwrap();
+    assert!(paper.cash.krw < won(10_000_000) - won(3 * 76_000));
+}
+
+#[test]
+fn a_daily_rule_on_paper_is_looked_at_past_midnight_in_korea() {
+    let screen = Screen::connected_at("2026-07-03T02:00:00+09:00");
+    // The average of two days was below the one of three, and with today's price it isn't.
+    let closes = [200, 195, 190, 185, 200].map(won);
+    screen
+        .server
+        .world()
+        .daily
+        .insert("AAPL".into(), closes.into());
+    let dead = Trigger::DeadCross { short: 2, long: 3 };
+    screen.send(Command::CreateRule(cross("상향")));
+    screen.send(Command::CreateRule(rule(
+        "하향",
+        "AAPL",
+        dead,
+        Side::Buy,
+        2,
+    )));
+    screen.wait("both rules", |s| s.store.rules.len() == 2);
+    screen.rest();
+    assert_eq!(screen.seen().rule("상향").unwrap().history.len(), 1);
+    // In the last ninety minutes in New York, and once in them.
+    screen.server.world().set_clock("2026-07-03T03:40:00+09:00");
+    screen.hear("모의 규칙 실행: '상향': 2일선의 3일선 상향 돌파. 모의 매수 2주 체결");
+    screen.wait_rule("상향", RuleState::Done);
+    let looked = |screen: &Screen| {
+        let seen = screen.seen();
+        let history = &seen.rule("하향").unwrap().history;
+        let all = history
+            .iter()
+            .filter(|e| e.text.contains("조건 미충족: 2일선의 3일선 하향"));
+        all.count()
+    };
+    screen.wait("the other one", |s| {
+        s.rule("하향").unwrap().history.len() == 2
+    });
+    screen.server.world().set_clock("2026-07-03T04:40:00+09:00");
+    screen.rest();
+    assert_eq!(looked(&screen), 1);
+    // The next day is a holiday, so it goes on after the weekend.
+    screen.server.world().set_clock("2026-07-04T04:00:00+09:00");
+    screen.rest();
+    assert_eq!(looked(&screen), 1);
+    screen.server.world().set_clock("2026-07-07T04:00:00+09:00");
+    screen.wait("the next day", |s| {
+        s.rule("하향").unwrap().history.len() == 3
+    });
+}
+
+#[test]
+fn a_rule_on_paper_ends_with_its_last_american_day() {
+    let screen = Screen::connected();
+    let until = "2026-07-02".parse().unwrap();
+    screen.send(Command::CreateRule(RuleDraft {
+        until,
+        ..dip("오늘만", dec!(190))
+    }));
+    screen.wait_rule("오늘만", RuleState::Watching);
+    // In Korea it is the next day, but not in New York.
+    for clock in ["2026-07-03T00:30:00+09:00", "2026-07-03T08:50:00+09:00"] {
+        screen.server.world().set_clock(clock);
+        screen.rest();
+        screen.wait_rule("오늘만", RuleState::Watching);
+    }
+    screen.server.world().set_clock("2026-07-03T09:01:00+09:00");
+    screen.wait_rule("오늘만", RuleState::Expired);
+}
+
+#[test]
+fn a_rule_that_waited_too_long_at_the_broker_is_over() {
+    let screen = Screen::live();
+    create(&screen, dip("기한", dec!(190)));
+    screen.server.world().conditionals[0]["status"] = json!("EXPIRED");
+    screen.wait_rule("기한", RuleState::Expired);
+    let ticket = screen.check(buy("NVDA", dec!(150), 1));
+    assert_eq!(ticket.blocks, [""; 0]);
+}

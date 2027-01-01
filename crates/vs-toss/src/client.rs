@@ -119,6 +119,33 @@ impl Keys {
         };
         is_word(&self.id) && is_word(&self.secret)
     }
+
+    /// The words of the server are shown on screen, and it may repeat what it was sent: the
+    /// keys, a token or the number of an account.
+    fn masked(&self, text: &str) -> String {
+        const MASK: &str = "···";
+        let mut text = text.to_owned();
+        for key in [&self.id.0, &self.secret.0] {
+            if !key.is_empty() {
+                text = text.replace(key.as_str(), MASK);
+            }
+        }
+        let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '=');
+        let is_secret = |word: &str| {
+            let digits = word.bytes().filter(u8::is_ascii_digit).count();
+            let is_number = word.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+            word.len() >= 40 || (is_number && digits >= 11)
+        };
+        let pieces = text.split_inclusive(|c| !is_part(c));
+        let pieces = pieces.map(|piece| {
+            let word = piece.trim_end_matches(|c| !is_part(c));
+            match is_secret(word) {
+                true => format!("{MASK}{}", &piece[word.len()..]),
+                false => piece.into(),
+            }
+        });
+        pieces.collect()
+    }
 }
 
 /// How long to wait. Tests are in more of a hurry.
@@ -672,8 +699,8 @@ impl Client {
         };
         Err(Failure::Refused(Refusal {
             status,
-            code: code.into(),
-            message: message.unwrap_or_default().into(),
+            code: self.keys.masked(code),
+            message: self.keys.masked(message.unwrap_or_default()),
             data: data.unwrap_or_default(),
             retry_after,
         }))
@@ -697,13 +724,13 @@ impl Client {
         );
         let date = headers.get("date").and_then(|d| d.to_str().ok());
         if let Some(date) = date.and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok()) {
-            let ahead = date.to_utc() - chrono::Utc::now();
-            // The header has whole seconds and took a moment to arrive.
-            let ahead = match ahead.num_milliseconds() {
-                ms if ms.abs() <= 3_000 => 0,
-                ms => ms,
-            };
-            self.skew.store(ahead, Ordering::Relaxed);
+            let ahead = (date.to_utc() - chrono::Utc::now()).num_milliseconds();
+            let ahead = if ahead.abs() <= 3_000 { 0 } else { ahead };
+            // The header has whole seconds and took a moment to arrive. Without this the time
+            // would jump back and forth.
+            if (ahead - self.skew.load(Ordering::Relaxed)).abs() > 1_500 {
+                self.skew.store(ahead, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -759,6 +786,26 @@ mod tests {
         assert!(!format!("{keys:?}").contains("abcd"));
         let broken = Keys::new(&Secret("ab\ncd".into()), &Secret("efgh".into()));
         assert!(!broken.is_plausible());
+    }
+
+    #[test]
+    fn words_of_the_server_lose_everything_that_is_secret() {
+        let keys = Keys::new(&Secret("my-id".into()), &Secret("my-secret".into()));
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc-_";
+        for (said, shown) in [
+            ("insufficient-buying-power", "insufficient-buying-power"),
+            ("no client my-id (my-secret)", "no client ··· (···)"),
+            ("계좌 12345678901은 없습니다.", "계좌 ···은 없습니다."),
+            (
+                "계좌 123-45-678901, 최대 3000000000원",
+                "계좌 ···, 최대 3000000000원",
+            ),
+            (&format!("bad token {token}!"), "bad token ···!"),
+            ("2026-07-02T23:30:00+09:00", "2026-07-02T23:30:00+09:00"),
+            ("", ""),
+        ] {
+            assert_eq!(keys.masked(said), shown);
+        }
     }
 
     #[test]

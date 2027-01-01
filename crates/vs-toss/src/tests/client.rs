@@ -8,7 +8,7 @@ use vs_core::Secret;
 
 use super::hurry;
 use super::server::{Act, SECRET, Server, keys, refusal};
-use crate::client::{Call, Client, Keys};
+use crate::client::{Addresses, Call, Client, Keys};
 use crate::failure::Failure;
 use crate::limiter::Group;
 
@@ -201,9 +201,11 @@ fn a_new_token_waits_for_the_order_on_its_way() {
 
 #[test]
 fn nobody_listens_is_known_before_anything_is_sent() {
-    let server = Server::start();
-    let addresses = server.addresses.clone();
-    drop(server);
+    // Not the port of a server that has ended: another test could get the same one.
+    let addresses = Addresses {
+        api: "http://127.0.0.1:1".into(),
+        socket: "ws://127.0.0.1:1/ws/v1".into(),
+    };
     let client = Client::new(addresses, keys(), hurry()).unwrap();
     assert_eq!(client.send(&order("a"), &|| true), Err(Failure::Offline));
     assert!(Failure::Offline.text().contains("인터넷"));

@@ -8,7 +8,8 @@ use rust_decimal::{Decimal, RoundingStrategy, dec};
 use serde::{Deserialize, Serialize};
 use vs_core::{
     Country, Currency, Level, Money, Order, OrderBook, OrderDraft, OrderPrice, OrderSize,
-    OrderState, Origin, Portfolio, Quote, Rule, Side, Stock, Symbol, Time, TradeMode, sample,
+    OrderState, Origin, Portfolio, Quote, Rule, RuleDraft, Side, Stock, Symbol, Time, TradeMode,
+    sample,
 };
 
 use crate::check::fee;
@@ -45,18 +46,33 @@ pub struct Offer<'a> {
     /// Of the last trade, and when it was.
     pub price: Decimal,
     pub at: Time,
-    /// Only if it is as new as the price.
+    /// Only if it isn't old.
     pub book: Option<&'a OrderBook>,
     pub scale: Scale,
 }
 
 impl Offer<'_> {
     /// The levels an order of this side would meet, best first.
-    fn levels(&self, side: Side) -> &[Level] {
-        self.book.map_or(&[], |book| match side {
+    fn levels(&self, side: Side) -> Vec<Level> {
+        let Some(book) = self.book else {
+            return Vec::new();
+        };
+        // After a newer trade, whatever was better than its price is gone.
+        let is_behind = book.at.is_none_or(|at| at < self.at);
+        let price = |level: &Level| match side {
+            _ if !is_behind => level.price,
+            Side::Buy => level.price.max(self.price),
+            Side::Sell => level.price.min(self.price),
+        };
+        let levels = match side {
             Side::Buy => &book.asks,
             Side::Sell => &book.bids,
-        })
+        };
+        let level = |level: &Level| Level {
+            price: price(level),
+            volume: level.volume,
+        };
+        levels.iter().map(level).collect()
     }
 }
 
@@ -180,6 +196,45 @@ impl Ledger {
             .chain(rules.map(|r| &r.draft.symbol))
     }
 
+    pub fn held_symbols(&self) -> impl Iterator<Item = &Symbol> {
+        self.positions.iter().map(|p| &p.symbol)
+    }
+
+    /// The most that a purchase can cost, with the fee.
+    fn cost(&self, price: OrderPrice, size: OrderSize, offer: &Offer) -> Decimal {
+        let amount = match (price, size) {
+            (OrderPrice::Limit(limit), OrderSize::Shares(shares)) => shares * limit,
+            _ => taken(Side::Buy, price, size, offer).1,
+        };
+        let commission = self.costs(offer.scale).commission;
+        amount + fee(amount, commission, offer.scale.country.currency())
+    }
+
+    /// For how many whole shares the order of a rule can be, with what there is.
+    pub fn possible(&self, draft: &RuleDraft, offer: &Offer) -> Decimal {
+        let mut shares = draft.quantity;
+        if draft.side == Side::Sell {
+            return shares.min(self.sellable(&draft.symbol)).floor();
+        }
+        let cash = self.available(offer.scale.country.currency());
+        while shares > Decimal::ZERO {
+            let cost = self.cost(draft.price, OrderSize::Shares(shares), offer);
+            if cost <= cash {
+                break;
+            }
+            // Fees are rounded, so it can still be one too many.
+            shares = (shares * cash / cost).floor().min(shares - Decimal::ONE);
+        }
+        shares.max(Decimal::ZERO)
+    }
+
+    /// Why an order wasn't taken, if it wasn't.
+    pub fn refusal(&self, id: &str) -> Option<String> {
+        let order = self.orders.iter().find(|o| o.id == id)?;
+        let is_refused = order.state == OrderState::Rejected;
+        is_refused.then(|| order.note.clone().unwrap_or_default())
+    }
+
     /// Cash that no open order needs.
     pub fn available(&self, currency: Currency) -> Decimal {
         let cash = match currency {
@@ -248,13 +303,14 @@ impl Ledger {
             rule: rule.map(Into::into),
             note: None,
         };
-        let (shares, amount) = taken(&order, offer);
-        let is_enough = match draft.side {
-            Side::Buy => {
-                let cost = self.costs(offer.scale).commission;
-                amount + fee(amount, cost, order.currency) <= self.available(order.currency)
+        let (shares, amount) = taken(draft.side, draft.price, draft.size, offer);
+        let is_enough = match (draft.side, draft.size) {
+            (Side::Buy, size) => {
+                self.cost(draft.price, size, offer) <= self.available(order.currency)
             }
-            Side::Sell => shares <= self.sellable(&order.symbol),
+            // Also those that have to wait for their price.
+            (Side::Sell, OrderSize::Shares(size)) => size <= self.sellable(&order.symbol),
+            (Side::Sell, OrderSize::Amount(_)) => shares <= self.sellable(&order.symbol),
         };
         let why = if !is_enough {
             Some("가격이 움직여 가진 돈이나 수량을 넘었습니다.")
@@ -294,7 +350,7 @@ impl Ledger {
                 Side::Buy => offer.price < limit,
                 Side::Sell => offer.price > limit,
             };
-            let met = offer.levels(order.side).iter();
+            let met = offer.levels(order.side).into_iter();
             let met = met.filter(|level| reaches(order.side, level.price, limit));
             if is_passed || met.map(|level| level.volume).sum::<Decimal>() >= shares {
                 let mut order = order.clone();
@@ -464,9 +520,8 @@ fn reaches(side: Side, price: Decimal, limit: Decimal) -> bool {
 }
 
 /// How many shares a new order gets at once, and for how much in total.
-fn taken(order: &Order, offer: &Offer) -> (Decimal, Decimal) {
-    let side = order.side;
-    let limit = match order.price {
+fn taken(side: Side, price: OrderPrice, size: OrderSize, offer: &Offer) -> (Decimal, Decimal) {
+    let limit = match price {
         OrderPrice::Limit(limit) => Some(limit),
         OrderPrice::Market => None,
     };
@@ -482,7 +537,7 @@ fn taken(order: &Order, offer: &Offer) -> (Decimal, Decimal) {
     let met = all.filter(|l| limit.is_none_or(|limit| reaches(side, l.price, limit)));
     let (mut shares, mut amount) = (Decimal::ZERO, Decimal::ZERO);
     for level in met {
-        let part = match order.size {
+        let part = match size {
             OrderSize::Shares(size) => (size - shares).min(level.volume),
             OrderSize::Amount(size) => {
                 let part = (size - amount) / level.price;
@@ -518,7 +573,7 @@ mod tests {
             symbol: Symbol::new("AAPL"),
             asks: levels(asks),
             bids: levels(bids),
-            at: None,
+            at: Some(at(TEN)),
             origin: Origin::Live,
         }
     }
@@ -558,6 +613,37 @@ mod tests {
 
     fn limit(price: Decimal) -> OrderPrice {
         OrderPrice::Limit(price)
+    }
+
+    #[test]
+    fn a_book_that_is_older_than_the_last_trade_isnt_trusted() {
+        let mut old = book(&[(dec!(200), 9)], &[(dec!(199), 9)]);
+        let buy = draft("AAPL", Side::Buy, MARKET, shares(1));
+        let sell = draft("AAPL", Side::Sell, MARKET, shares(1));
+        for (when, price, paid) in [
+            // The price has jumped since.
+            ("2026-07-02T22:39:59+09:00", dec!(210), dec!(210)),
+            ("2026-07-02T22:39:59+09:00", dec!(190), dec!(200)),
+            // The last trade was long ago, and the book is what counts.
+            ("2026-07-02T22:40:01+09:00", dec!(210), dec!(200)),
+        ] {
+            old.at = Some(at(when));
+            let order = place(&mut Ledger::new(), &buy, &offer("AAPL", price, Some(&old)));
+            assert_eq!(order.average_fill, Some(paid), "{when} {price}");
+        }
+        let mut ledger = Ledger::new();
+        place(&mut ledger, &buy, &offer("AAPL", dec!(199), None));
+        old.at = Some(at("2026-07-02T22:39:59+09:00"));
+        let order = place(&mut ledger, &sell, &offer("AAPL", dec!(180), Some(&old)));
+        assert_eq!(order.average_fill, Some(dec!(180)));
+        // One that waits isn't filled by offers that are gone.
+        let wait = draft("AAPL", Side::Buy, limit(dec!(195)), shares(1));
+        place(&mut ledger, &wait, &offer("AAPL", dec!(210), None));
+        let mut gone = book(&[(dec!(190), 9)], &[]);
+        gone.at = None;
+        let symbol = Symbol::new("AAPL");
+        let fills = ledger.work(&symbol, &offer("AAPL", dec!(210), Some(&gone)));
+        assert!(fills.is_empty(), "{fills:?}");
     }
 
     #[test]

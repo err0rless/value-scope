@@ -8,22 +8,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as Span, NaiveDate};
+use chrono::{DateTime, Datelike, Duration as Span, NaiveDate, NaiveTime};
 use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
-use vs_core::{Country, Time};
+use vs_core::{Country, Secret, Time};
 
 use crate::client::{Addresses, Keys};
+use crate::hours::{new_york, trading_date};
 use crate::wire::{Fields, seoul};
-use vs_core::Secret;
 
 pub const ID: &str = "test-client-id";
 pub const SECRET: &str = "test-client-secret";
 /// The number of no real account.
 pub const NUMBER: &str = "00000001234";
 pub const ACCOUNT: i64 = 3;
+/// A Thursday evening in Korea, one hour into the regular session in America. The next day
+/// is a holiday there.
+pub const EVENING: &str = "2026-07-02T23:30:00+09:00";
+/// In the day market of America and the regular session of Korea.
+pub const MORNING: &str = "2026-07-02T10:00:00+09:00";
 
 pub fn keys() -> Keys {
     Keys {
@@ -76,6 +81,7 @@ struct Trouble {
 #[derive(Clone, Debug)]
 pub struct Order {
     pub id: String,
+    pub account: i64,
     pub client: Option<String>,
     pub body: Value,
     pub status: String,
@@ -101,17 +107,17 @@ pub struct World {
     pub rate: Option<Decimal>,
     pub warnings: HashMap<String, Value>,
     pub halted: HashSet<String>,
-    /// When the regular sessions start and end, in minutes from now.
-    pub hours: HashMap<Country, (i64, i64)>,
-    pub closed: HashSet<Country>,
+    pub holidays: HashSet<(Country, NaiveDate)>,
     /// Daily closes, oldest first, the last one is today.
     pub daily: HashMap<String, Vec<Decimal>>,
-    pub started: Time,
+    /// How many candles of a minute there are.
+    pub minutes: i64,
+    /// When a stock was traded last, if not now.
+    pub traded: HashMap<String, Time>,
+    /// How many orders or rules fit on a page.
+    pub page: usize,
+    clock: (Time, Instant),
     next: u64,
-}
-
-pub fn now() -> Time {
-    chrono::Utc::now().with_timezone(&seoul())
 }
 
 impl World {
@@ -150,12 +156,23 @@ impl World {
             rate: Some(dec!(1_400)),
             warnings: HashMap::new(),
             halted: HashSet::new(),
-            hours: [(Country::Us, (-120, 240)), (Country::Kr, (-120, 240))].into(),
-            closed: HashSet::new(),
+            holidays: [(Country::Us, "2026-07-03".parse().unwrap())].into(),
             daily: HashMap::new(),
-            started: now(),
+            minutes: 30,
+            traded: HashMap::new(),
+            page: 100,
+            clock: (time(EVENING), Instant::now()),
             next: 1,
         }
+    }
+
+    /// The time that it tells everyone.
+    pub fn now(&self) -> Time {
+        self.clock.0 + Span::from_std(self.clock.1.elapsed()).unwrap()
+    }
+
+    pub fn set_clock(&mut self, text: &str) {
+        self.clock = (time(text), Instant::now());
     }
 
     fn id(&mut self, kind: &str) -> String {
@@ -178,6 +195,17 @@ impl World {
         self.seen.iter().filter(wanted).cloned().collect()
     }
 
+    /// Somebody takes all of an order.
+    pub fn fill(&mut self, id: &str, price: Decimal) {
+        let order = self.orders.iter_mut().find(|o| o.id == id).unwrap();
+        order.status = "FILLED".into();
+        order.average = Some(price);
+        order.filled = match order.body.number("quantity") {
+            Some(quantity) => quantity,
+            None => (order.body.number("orderAmount").unwrap() / price).round_dp(6),
+        };
+    }
+
     fn act(&mut self, method: &str, path: &str) -> Option<Act> {
         let trouble = self
             .troubles
@@ -195,36 +223,54 @@ impl World {
         if Self::is_us(symbol) { "USD" } else { "KRW" }
     }
 
-    fn day(&self, country: Country, days: i64) -> Value {
-        let date = self.started.date_naive() + Span::days(days);
-        let part = |from: i64, to: i64| {
-            let at = |minutes| {
-                let time = self.started + Span::days(days) + Span::minutes(minutes);
-                time.to_rfc3339()
+    fn is_open(&self, country: Country, date: NaiveDate) -> bool {
+        date.weekday().num_days_from_monday() < 5 && !self.holidays.contains(&(country, date))
+    }
+
+    /// The next day with sessions in this direction.
+    fn open_day(&self, country: Country, date: NaiveDate, step: i64) -> NaiveDate {
+        let mut day = date + Span::days(step);
+        while !self.is_open(country, day) {
+            day += Span::days(step);
+        }
+        day
+    }
+
+    fn day(&self, country: Country, date: NaiveDate) -> Value {
+        let part = |from: &str, to: &str| {
+            let at = |text: &str| {
+                let (is_next, text) = match text.strip_prefix('+') {
+                    Some(text) => (true, text),
+                    None => (false, text),
+                };
+                let day = date + Span::days(is_next.into());
+                let time = day.and_time(format!("{text}:00").parse::<NaiveTime>().unwrap());
+                time.and_local_timezone(seoul()).unwrap().to_rfc3339()
             };
-            json!({"startTime": at(from), "endTime": at(to)})
+            let is_open = self.is_open(country, date);
+            is_open.then(|| json!({"startTime": at(from), "endTime": at(to)}))
         };
-        if days == 0 && self.closed.contains(&country) {
-            return match country {
-                Country::Us => json!({"date": date, "dayMarket": null, "preMarket": null,
-                    "regularMarket": null, "afterMarket": null}),
-                Country::Kr => json!({"date": date, "integrated": null}),
-            };
-        }
-        let (from, to) = self.hours[&country];
-        let mut day = json!({
-            "preMarket": part(from - 60, from),
-            "regularMarket": part(from, to),
-            "afterMarket": part(to, to + 60),
-        });
         match country {
-            Country::Us => {
-                day["date"] = json!(date);
-                day["dayMarket"] = part(from - 180, from - 70);
-                day
-            }
-            Country::Kr => json!({"date": date, "integrated": day}),
+            // In summer.
+            Country::Us => json!({"date": date, "dayMarket": part("09:00", "16:50"),
+                "preMarket": part("17:00", "22:30"), "regularMarket": part("22:30", "+05:00"),
+                "afterMarket": part("+05:00", "+07:00")}),
+            Country::Kr => json!({"date": date,
+                "integrated": self.is_open(country, date).then(|| json!({
+                    "preMarket": part("08:00", "09:00"), "regularMarket": part("09:00", "15:30"),
+                    "afterMarket": part("15:30", "20:00")}))}),
         }
+    }
+
+    fn calendar(&self, country: Country, date: Option<NaiveDate>) -> Value {
+        let today = match country {
+            Country::Us => new_york(self.now()).date(),
+            Country::Kr => self.now().date_naive(),
+        };
+        let date = date.unwrap_or(today);
+        json!({"today": self.day(country, date),
+            "previousBusinessDay": self.day(country, self.open_day(country, date, -1)),
+            "nextBusinessDay": self.day(country, self.open_day(country, date, 1))})
     }
 
     fn stock(&self, symbol: &str) -> Value {
@@ -269,45 +315,55 @@ impl World {
         status.starts_with("PENDING") || status == "PARTIAL_FILLED"
     }
 
-    fn candles(&self, symbol: &str, interval: &str, before: Option<Time>) -> Value {
+    /// The close before the one of today.
+    fn close_before(&self, symbol: &str) -> Decimal {
+        if let Some([.., before, _]) = self.daily.get(symbol).map(Vec::as_slice) {
+            return *before;
+        }
         let price = self.prices.get(symbol).copied().unwrap_or(dec!(100));
+        price - price / dec!(50)
+    }
+
+    /// Newest first. The last one of a page is the first one of the next.
+    fn candles(&self, query: &HashMap<String, String>, symbol: &str) -> Value {
+        let price = self.prices.get(symbol).copied().unwrap_or(dec!(100));
+        let close = self.close_before(symbol);
+        let before = query.get("before").map(|b| time(b));
+        let count = query.get("count").map_or(100, |c| c.parse().unwrap());
+        assert!((1..=200).contains(&count));
         let candle = |at: Time, close: Decimal| {
             json!({"timestamp": at.to_rfc3339(), "openPrice": close.to_string(),
                 "highPrice": close.to_string(), "lowPrice": close.to_string(),
                 "closePrice": close.to_string(), "volume": "1000", "currency": "USD"})
         };
-        let mut candles: Vec<Value> = if interval == "1d" {
+        let mut candles: Vec<Value> = if query["interval"] == "1d" {
             let closes = self.daily.get(symbol).cloned();
-            let closes = closes.unwrap_or_else(|| vec![price - price / dec!(50), price]);
-            let today = crate::hours::trading_date(
-                if Self::is_us(symbol) {
-                    Country::Us
-                } else {
-                    Country::Kr
-                },
-                self.started,
-            );
-            closes
-                .iter()
-                .rev()
-                .enumerate()
-                .map(|(i, close)| {
-                    let date: NaiveDate = today - Span::days(i as i64);
-                    let hour = if Self::is_us(symbol) { 13 } else { 0 };
-                    let at = date.and_hms_opt(hour, 0, 0).unwrap();
-                    candle(at.and_local_timezone(seoul()).unwrap(), *close)
-                })
-                .collect()
+            let closes = closes.unwrap_or_else(|| vec![close, price]);
+            let (country, hour) = match Self::is_us(symbol) {
+                true => (Country::Us, 13),
+                false => (Country::Kr, 0),
+            };
+            let mut date = trading_date(country, self.now()) + Span::days(1);
+            let days = closes.iter().rev().map(|close| {
+                date = self.open_day(country, date, -1);
+                let at = date.and_hms_opt(hour, 0, 0).unwrap();
+                candle(at.and_local_timezone(seoul()).unwrap(), *close)
+            });
+            days.collect()
         } else {
-            let end = before.unwrap_or(self.started);
-            (0..30)
-                .map(|i| candle(end - Span::minutes(i), price - price / dec!(50)))
-                .collect()
+            let end = before.unwrap_or(self.now()).timestamp() / 60 * 60;
+            let end = DateTime::from_timestamp(end, 0).unwrap();
+            let end = end.with_timezone(&seoul());
+            let minute = |i| candle(end - Span::minutes(i), close);
+            (0..self.minutes).map(minute).collect()
         };
         if let Some(before) = before {
             candles.retain(|c| c.time("timestamp").unwrap() <= before);
         }
-        json!({"candles": candles, "nextBefore": null})
+        let has_more = candles.len() > count;
+        candles.truncate(count);
+        let next = candles.last().filter(|_| has_more);
+        json!({"candles": candles, "nextBefore": next.map(|c| &c["timestamp"])})
     }
 
     fn rankings(&self, query: &HashMap<String, String>) -> Value {
@@ -318,15 +374,16 @@ impl World {
             .take(3)
             .enumerate()
             .map(|(i, (symbol, price))| {
+                let base = self.close_before(symbol);
                 json!({"rank": i + 1, "symbol": symbol, "currency": Self::currency(symbol),
-                    "price": {"lastPrice": price.to_string(),
-                        "basePrice": (price / dec!(1.25)).to_string(), "changeRate": "0.25"},
+                    "price": {"lastPrice": price.to_string(), "basePrice": base.to_string(),
+                        "changeRate": ((price - base) / base).to_string()},
                     "tradingVolume": "1000", "tradingAmount": "123456"})
             })
             .collect();
         let is_known = matches!(kind, "MARKET_TRADING_AMOUNT" | "TOP_GAINERS" | "TOP_LOSERS");
         assert!(is_known && !(kind.starts_with("TOP") && query["duration"] == "realtime"));
-        json!({"rankedAt": now().to_rfc3339(), "rankings": rankings})
+        json!({"rankedAt": self.now().to_rfc3339(), "rankings": rankings})
     }
 
     /// What the API does with a request that is allowed in.
@@ -349,9 +406,12 @@ impl World {
                 | "conditional-orders"
                 | "strategies"
         );
-        if needs_account && seen.account.as_deref() != Some(&ACCOUNT.to_string()) {
+        let account: i64 = seen.account.as_deref().unwrap_or("0").parse().unwrap();
+        let mut accounts = self.accounts.as_array().unwrap().iter();
+        if needs_account && !accounts.any(|a| a["accountSeq"] == account) {
             return no(400, "account-not-found");
         }
+        let now = self.now();
         match (seen.method.as_str(), parts.as_slice()) {
             ("GET", ["accounts"]) => ok(self.accounts.clone()),
             ("GET", ["prices"]) => {
@@ -361,7 +421,8 @@ impl World {
                     return no(404, "stock-not-found");
                 }
                 let price = |s: &&str| {
-                    json!({"symbol": s, "timestamp": now().to_rfc3339(),
+                    let at = self.traded.get(*s).unwrap_or(&now);
+                    json!({"symbol": s, "timestamp": at.to_rfc3339(),
                         "lastPrice": self.prices[*s].to_string(), "currency": Self::currency(s)})
                 };
                 ok(wanted.iter().map(price).collect())
@@ -382,7 +443,7 @@ impl World {
                     };
                     (1..=5).map(level).collect()
                 };
-                ok(json!({"timestamp": now().to_rfc3339(), "currency": "USD",
+                ok(json!({"timestamp": now.to_rfc3339(), "currency": "USD",
                     "asks": side(dec!(1)), "bids": side(dec!(-1))}))
             }
             ("GET", ["price-limits"]) => {
@@ -395,10 +456,7 @@ impl World {
                     json!({"upperLimitPrice": limit(dec!(1.3)), "lowerLimitPrice": limit(dec!(0.7))}),
                 )
             }
-            ("GET", ["candles"]) => {
-                let before = json!({"b": query("before")}).time("b");
-                ok(self.candles(&query("symbol"), &query("interval"), before))
-            }
+            ("GET", ["candles"]) => ok(self.candles(&seen.query, &query("symbol"))),
             ("GET", ["stocks"]) => {
                 let wanted = query("symbols");
                 let known = wanted.split(',').filter(|s| self.prices.contains_key(*s));
@@ -427,7 +485,7 @@ impl World {
             }
             ("GET", ["exchange-rate"]) => match self.rate {
                 Some(rate) => ok(json!({"rate": (rate + dec!(5)).to_string(),
-                    "midRate": rate.to_string(), "validFrom": now().to_rfc3339()})),
+                    "midRate": rate.to_string(), "validFrom": now.to_rfc3339()})),
                 None => no(404, "exchange-rate-not-found"),
             },
             ("GET", ["market-calendar", country]) => {
@@ -436,9 +494,7 @@ impl World {
                 } else {
                     Country::Kr
                 };
-                ok(json!({"today": self.day(country, 0),
-                    "previousBusinessDay": self.day(country, -1),
-                    "nextBusinessDay": self.day(country, 1)}))
+                ok(self.calendar(country, query("date").parse().ok()))
             }
             ("GET", ["rankings"]) => ok(self.rankings(&seen.query)),
             ("GET", ["rankings", "investor-trading"]) => {
@@ -455,7 +511,7 @@ impl World {
                 if symbol.starts_with("KR_BOND") && query("interval") == "1m" {
                     return no(400, "invalid-request");
                 }
-                ok(self.candles("INDEX", &query("interval"), None))
+                ok(self.candles(&seen.query, "INDEX"))
             }
             ("GET", ["holdings"]) => {
                 let item = |(symbol, (quantity, average)): (&String, &(Decimal, Decimal))| {
@@ -470,7 +526,8 @@ impl World {
                         "profitLoss": {"amount": (value - cost).to_string(), "rate": "0.1"},
                         "dailyProfitLoss": {"amount": "0", "rate": "0"}})
                 };
-                let items: Vec<Value> = self.holdings.iter().map(item).collect();
+                let mine = self.holdings.iter().filter(|_| account == ACCOUNT);
+                let items: Vec<Value> = mine.map(item).collect();
                 ok(
                     json!({"marketValue": {"amount": {"krw": "1400000", "usd": "2100"}},
                     "profitLoss": {"amount": {"krw": "200000", "usd": "525"}},
@@ -491,13 +548,14 @@ impl World {
                 {"marketCountry": "US", "commissionRate": "0.001", "startDate": null}])),
             ("GET", ["orders"]) => {
                 let is_open = query("status") == "OPEN";
-                let orders = self.orders.iter().rev();
+                let from = query("from").parse().unwrap_or(NaiveDate::MIN);
+                let orders = self.orders.iter().rev().filter(|o| o.account == account);
                 let orders: Vec<Value> = orders
-                    .filter(|o| Self::open(&o.status) == is_open)
-                    .filter(|o| query("symbol").is_empty() || o.body["symbol"] == query("symbol"))
+                    .filter(|o| Self::open(&o.status) == is_open && o.at.date_naive() >= from)
                     .map(|o| self.placed(o))
                     .collect();
-                ok(json!({"orders": orders, "nextCursor": null, "hasNext": false}))
+                let size = if is_open { orders.len() } else { self.page };
+                ok(paged("orders", &orders, &query("cursor"), size))
             }
             ("GET", ["orders", id]) => match self.orders.iter().find(|o| o.id == *id) {
                 Some(order) => ok(self.placed(order)),
@@ -518,12 +576,13 @@ impl World {
                 let id = self.id("order");
                 self.orders.push(Order {
                     id: id.clone(),
+                    account,
                     client: client.clone(),
                     body: seen.body.clone(),
                     status: "PENDING".into(),
                     filled: dec!(0),
                     average: None,
-                    at: now(),
+                    at: now,
                 });
                 ok(json!({"orderId": id, "clientOrderId": client}))
             }
@@ -544,8 +603,13 @@ impl World {
                 let over = |v: &&Value| {
                     matches!(v.text("status"), Some("COMPLETED" | "EXPIRED")) != is_open
                 };
-                let all: Vec<&Value> = self.conditionals.iter().filter(over).collect();
-                ok(json!({"conditionalOrders": all, "nextCursor": null, "hasNext": false}))
+                let all: Vec<Value> = self.conditionals.iter().filter(over).cloned().collect();
+                ok(paged(
+                    "conditionalOrders",
+                    &all,
+                    &query("cursor"),
+                    self.page,
+                ))
             }
             ("POST", ["conditional-orders"]) => {
                 let key = seen.body.text("clientOrderId").unwrap_or_default();
@@ -568,7 +632,7 @@ impl World {
                     "market": if Self::is_us(b.text("symbol").unwrap_or("A")) { "US" } else { "KR" },
                     "quantity": b["quantity"], "orderType": b["orderType"],
                     "expireDate": b["expireDate"], "first": leg(&b["first"]),
-                    "second": leg(&b["second"]), "createdAt": now().to_rfc3339()}));
+                    "second": leg(&b["second"]), "createdAt": now.to_rfc3339()}));
                 ok(json!({"conditionalOrderId": id, "clientOrderId": key}))
             }
             ("DELETE", ["conditional-orders", id]) => {
@@ -583,8 +647,15 @@ impl World {
                 let is_open = query("status") == "OPEN";
                 let wanted =
                     |s: &&Value| matches!(s.text("status"), Some("ACTIVE" | "PAUSED")) == is_open;
-                let all: Vec<&Value> = self.strategies.iter().filter(wanted).collect();
-                ok(json!({"strategies": all, "nextCursor": null, "hasNext": false}))
+                let all = self.strategies.iter().filter(wanted).cloned();
+                // What they do is only on their own page.
+                let all: Vec<Value> = all
+                    .map(|mut s| {
+                        s.as_object_mut().unwrap().remove("tradingRules");
+                        s
+                    })
+                    .collect();
+                ok(paged("strategies", &all, &query("cursor"), self.page))
             }
             ("GET", ["strategies", id]) => {
                 match self.strategies.iter().find(|s| s["strategyId"] == *id) {
@@ -606,21 +677,38 @@ impl World {
                 self.strategies
                     .push(json!({"key": key, "strategyId": id, "name": b["name"],
                     "status": "ACTIVE", "baseMarket": b["baseMarket"], "endDate": b["endDate"],
-                    "tradingRules": b["tradingRules"], "createdAt": now().to_rfc3339()}));
+                    "tradingRules": b["tradingRules"], "createdAt": now.to_rfc3339()}));
                 ok(json!({"strategyId": id, "clientStrategyId": key}))
             }
             ("DELETE", ["strategies", id]) => {
                 match self.strategies.iter_mut().find(|s| s["strategyId"] == *id) {
-                    Some(strategy) => {
+                    Some(strategy)
+                        if matches!(strategy.text("status"), Some("ACTIVE" | "PAUSED")) =>
+                    {
                         strategy["status"] = json!("DELETED");
                         (204, Value::Null)
                     }
+                    Some(_) => no(422, "modify-restricted"),
                     None => no(404, "strategy-not-found"),
                 }
             }
             _ => no(404, "edge-blocked"),
         }
     }
+}
+
+pub fn time(text: &str) -> Time {
+    DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&seoul())
+}
+
+/// One page of a list. The cursor is the place of its first item.
+fn paged(key: &str, all: &[Value], cursor: &str, size: usize) -> Value {
+    let start: usize = cursor.parse().unwrap_or(0);
+    let end = all.len().min(start + size);
+    let next = (end < all.len()).then(|| end.to_string());
+    json!({key: all[start..end], "nextCursor": next, "hasNext": next.is_some()})
 }
 
 /// A socket of a client and what it has subscribed to.
@@ -855,9 +943,9 @@ fn respond(
             }
         }
     };
+    let date = world.now().to_utc().format("%a, %d %b %Y %H:%M:%S GMT");
     drop(world);
     let body = if status == 204 { String::new() } else { body };
-    let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nDate: {date}\r\n\
          X-RateLimit-Limit: 1000\r\n{extra}Content-Length: {}\r\n\r\n",

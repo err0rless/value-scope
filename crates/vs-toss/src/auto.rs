@@ -17,7 +17,7 @@ use crate::client::{Call, encoded};
 use crate::limiter::Group;
 use crate::signals::{Averages, rsi};
 use crate::ticks::Scale;
-use crate::wire::{Fields, grouped, money, number, side, side_name};
+use crate::wire::{Fields, grouped, money, number, side, side_name, side_word};
 
 /// What the broker may charge more for a market order than the price that starts it.
 const MARGIN: Decimal = dec!(1.01);
@@ -219,11 +219,7 @@ fn crossed(short: u16, long: u16, direction: &str, is_met: bool) -> String {
 
 /// How a rule is described in a sentence, for messages and the history.
 pub fn action(draft: &RuleDraft) -> String {
-    let side = match draft.side {
-        Side::Buy => "매수",
-        Side::Sell => "매도",
-    };
-    format!("{side} {}주", grouped(draft.quantity))
+    format!("{} {}주", side_word(draft.side), grouped(draft.quantity))
 }
 
 /// The request that makes a rule at the broker, and the field of the answer with its id.
@@ -354,6 +350,8 @@ pub struct Listed {
     /// `None` if it is of a kind that this app doesn't have.
     pub draft: Option<RuleDraft>,
     pub state: RuleState,
+    /// Somebody has deleted it, in this app or in the one of the broker.
+    pub is_deleted: bool,
     pub created: Time,
     /// What it has ordered.
     pub orders: Vec<String>,
@@ -420,6 +418,8 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
         remote: Remote::Conditional(v.text("conditionalOrderId")?.into()),
         draft: draft(),
         state,
+        // Those just disappear from the list.
+        is_deleted: false,
         created: v.time("createdAt")?,
         orders: orders.map(Into::into).collect(),
     })
@@ -435,6 +435,7 @@ pub fn read_strategy(v: &Value) -> Option<Listed> {
             "FINISHED" | "DELETED" => RuleState::Expired,
             _ => RuleState::Watching,
         },
+        is_deleted: v.text("status") == Some("DELETED"),
         created: v.time("createdAt")?,
         orders: Vec::new(),
     })

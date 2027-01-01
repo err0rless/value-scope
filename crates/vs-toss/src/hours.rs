@@ -12,7 +12,7 @@ const DAILY_RULES: Duration = Duration::minutes(90);
 const LAST_PARTS: Duration = Duration::hours(1);
 
 /// The time on a clock in New York.
-fn new_york(at: Time) -> NaiveDateTime {
+pub fn new_york(at: Time) -> NaiveDateTime {
     let utc = at.naive_utc();
     let sunday = |month: u32, nth: u32, hour: u32| {
         let first = NaiveDate::from_ymd_opt(utc.year(), month, 1)?;

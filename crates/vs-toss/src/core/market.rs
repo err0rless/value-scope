@@ -1,0 +1,1308 @@
+//! Prices and everything else about the market, American stocks first.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, Days, NaiveDate};
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+use vs_core::{
+    Candle, Country, Currency, Event, Filing, Indicator, Interval, MarketHours, Notable, OrderBook,
+    Origin, Quote, Reason, ReasonKind, Stock, Symbol, Time, sample,
+};
+
+use super::look::{calendar_call, rate_call};
+use super::{Core, Known, Phase, Task};
+use crate::client::{Call, Client, encoded};
+use crate::directory::{Directory, Entry};
+use crate::failure::Failure;
+use crate::hours::{Calendar, trading_date};
+use crate::limiter::Group;
+use crate::paper::Offer;
+use crate::ticks::Scale;
+use crate::wire::{self, Fields, Listing, Price, Ranked, Rate, seoul};
+
+const DIRECTORY: &str = "stocks.json";
+/// What a request for several stocks takes.
+const MOST: usize = 200;
+/// Charts that are asked for in one go.
+const CHARTS: usize = 10;
+/// A book says what an order would meet, but only for a moment.
+const BOOK_AGE: Duration = Duration::from_secs(5);
+/// Seconds after which a rate isn't good enough any more to count an order with.
+const RATE_AGE: u32 = 300;
+
+/// The API has no American index, so funds that follow one stand in for it.
+pub const INDICATORS: [(&str, &str); 6] = [
+    ("SPY", "S&P 500 ETF (SPY)"),
+    ("QQQ", "나스닥 100 ETF (QQQ)"),
+    (DOLLAR, "달러/원"),
+    ("KOSPI", "코스피"),
+    ("KOSDAQ", "코스닥"),
+    ("KR_BOND_3Y", "국고채 3년"),
+];
+const FUNDS: [&str; 2] = ["SPY", "QQQ"];
+const DOLLAR: &str = "USDKRW";
+const INDICES: [&str; 3] = ["KOSPI", "KOSDAQ", "KR_BOND_3Y"];
+
+/// Which rankings make a stock notable, and down to which place.
+const RANKINGS: [(&str, ReasonKind, &str, usize); 3] = [
+    (
+        "MARKET_TRADING_AMOUNT",
+        ReasonKind::Turnover,
+        "거래대금",
+        10,
+    ),
+    ("TOP_GAINERS", ReasonKind::Gain, "상승률", 5),
+    ("TOP_LOSERS", ReasonKind::Loss, "하락률", 5),
+];
+const BOUGHT: usize = 5;
+const NOTABLE: usize = 10;
+
+struct Chart {
+    candles: Vec<Candle>,
+    /// It goes back more than a year.
+    is_long: bool,
+    /// Older candles change with a split, so they are read again on another day.
+    day: NaiveDate,
+    asked: Instant,
+}
+
+/// A chart that is missing or old.
+struct Wish {
+    symbol: Symbol,
+    interval: Interval,
+    is_long: bool,
+    /// How many candles are needed at least.
+    count: usize,
+}
+
+/// A stock in a ranking.
+struct Place {
+    symbol: Symbol,
+    price: Option<Decimal>,
+    change_rate: Option<Decimal>,
+    reasons: Vec<Reason>,
+}
+
+#[derive(Default)]
+pub struct Market {
+    /// The stock on screen.
+    pub open: Option<Symbol>,
+    pub watched: Vec<Symbol>,
+    pub quotes: HashMap<Symbol, Quote>,
+    pub listings: HashMap<Symbol, Listing>,
+    pub calendars: HashMap<Country, Calendar>,
+    pub(super) rate: Option<Known<Rate>>,
+    books: HashMap<Symbol, Known<OrderBook>>,
+    charts: HashMap<(Symbol, Interval), Chart>,
+    /// Charts that the screen waits for.
+    awaited: Vec<(Symbol, Interval)>,
+    notices: HashMap<Symbol, Known<Vec<Filing>>>,
+    /// The close before a trading day.
+    bases: HashMap<Symbol, (NaiveDate, Decimal)>,
+    /// When a close couldn't be found.
+    baseless: HashMap<Symbol, Instant>,
+    /// Volume and turnover of a trading day.
+    traded: HashMap<Symbol, (NaiveDate, Option<Decimal>, Option<Decimal>)>,
+    /// The broker doesn't know these.
+    unknown: HashSet<Symbol>,
+    places: Vec<Place>,
+    /// Indices and when they were as high.
+    levels: HashMap<Symbol, (NaiveDate, Decimal)>,
+    /// Daily closes of everything in [`INDICATORS`] that isn't a stock.
+    closes: HashMap<String, Vec<(NaiveDate, Decimal)>>,
+    directory: Directory,
+    /// What was searched for before the list of stocks was there.
+    wanted: Option<String>,
+    /// The samples and the prices that they stay close to.
+    pub samples: Vec<(Symbol, f64)>,
+    /// Changed since the screen was told.
+    fresh: BTreeSet<Symbol>,
+    fresh_book: Option<Symbol>,
+}
+
+fn scale(listing: &Listing) -> Scale {
+    Scale {
+        country: listing.stock.symbol.country(),
+        is_etf: listing.stock.is_etf,
+    }
+}
+
+/// The API takes nothing else, and one wrong code would spoil the whole request.
+fn is_askable(symbol: &Symbol) -> bool {
+    let is_right = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
+    !symbol.as_str().is_empty() && symbol.as_str().bytes().all(is_right)
+}
+
+fn joined(symbols: &[Symbol]) -> String {
+    let all: Vec<&str> = symbols.iter().map(Symbol::as_str).collect();
+    all.join(",")
+}
+
+/// One unknown stock makes the whole request fail, so then each half is asked for alone.
+fn read_prices(
+    client: &Client,
+    symbols: &[Symbol],
+    found: &mut Vec<Price>,
+    unknown: &mut Vec<Symbol>,
+) -> Result<(), Failure> {
+    let call = Call::get(Group::MarketData, "/api/v1/prices").with("symbols", joined(symbols));
+    match (client.read(&call), symbols) {
+        (Ok(prices), _) => found.extend(wire::prices(&prices)),
+        (Err(failure), [one]) if failure.is("stock-not-found") => unknown.push(one.clone()),
+        (Err(failure), _) if failure.is("stock-not-found") => {
+            let (first, second) = symbols.split_at(symbols.len() / 2);
+            read_prices(client, first, found, unknown)?;
+            read_prices(client, second, found, unknown)?;
+        }
+        (Err(failure), _) => return Err(failure),
+    }
+    Ok(())
+}
+
+pub fn candle_call(symbol: &str, interval: Interval, count: usize) -> Call {
+    let interval = match interval {
+        Interval::Minute => "1m",
+        Interval::Day => "1d",
+    };
+    Call::get(Group::Chart, "/api/v1/candles")
+        .with("symbol", symbol)
+        .with("interval", interval)
+        .with("count", count.to_string())
+}
+
+/// Daily or minute candles, oldest first. Goes on with older ones until there are enough.
+pub fn read_candles(
+    client: &Client,
+    symbol: &Symbol,
+    interval: Interval,
+    count: usize,
+) -> Result<Vec<Candle>, Failure> {
+    let mut all: Vec<Candle> = Vec::new();
+    let mut before: Option<String> = None;
+    while all.len() < count {
+        let mut call = candle_call(symbol.as_str(), interval, MOST);
+        if let Some(before) = &before {
+            call = call.with("before", before);
+        }
+        let page = client.read(&call)?;
+        let mut candles = wire::candles(&page);
+        // The last one of a page is the first one of the next.
+        if let Some(first) = all.first() {
+            candles.retain(|c| c.at < first.at);
+        }
+        let is_end = candles.is_empty();
+        candles.append(&mut all);
+        all = candles;
+        before = page.text("nextBefore").map(Into::into);
+        if is_end || before.is_none() {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// The close before a trading day. That of a Korean stock is its price at the end of the
+/// regular session, as its daily candle goes on until the evening.
+fn read_base(
+    client: &Client,
+    symbol: &Symbol,
+    day: NaiveDate,
+    calendar: Option<&Calendar>,
+) -> Result<Option<Decimal>, Failure> {
+    let other;
+    let mut calendar = calendar.filter(|c| c.knows_before(day));
+    if calendar.is_none() {
+        // The price is from another time than now.
+        let call = calendar_call(symbol.country()).with("date", day.to_string());
+        other = Calendar::read(&client.read(&call)?, symbol.country());
+        calendar = other.as_ref();
+    }
+    let Some(before) = calendar.and_then(|c| c.regular_before(day)) else {
+        return Ok(None);
+    };
+    match symbol.country() {
+        Country::Us => {
+            let call = candle_call(symbol.as_str(), Interval::Day, 5);
+            let candles = wire::candles(&client.read(&call)?);
+            let close = candles.iter().find(|c| c.at.date_naive() == before.date);
+            Ok(close.map(|c| c.close))
+        }
+        Country::Kr => {
+            // The closing auction may be counted to the minute after the end.
+            let end = before.end + chrono::Duration::minutes(1);
+            let call = candle_call(symbol.as_str(), Interval::Minute, 1);
+            let call = call.with("before", end.to_rfc3339());
+            Ok(wire::candles(&client.read(&call)?).last().map(|c| c.close))
+        }
+    }
+}
+
+/// An answer about one thing of many. Only trouble with the connection spoils the others.
+pub fn or_none<T>(answer: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    match answer {
+        Ok(value) => Ok(Some(value)),
+        Err(failure) if failure.is_general() || failure == Failure::Stopped => Err(failure),
+        Err(_) => Ok(None),
+    }
+}
+
+impl Market {
+    pub fn has_news(&self) -> bool {
+        !self.fresh.is_empty() || self.fresh_book.is_some()
+    }
+
+    /// The calendar of a market if it says something about this moment.
+    pub fn calendar(&self, country: Country, at: Time) -> Option<&Calendar> {
+        self.calendars.get(&country).filter(|c| c.covers(at))
+    }
+
+    pub fn scale(&self, symbol: &Symbol) -> Option<Scale> {
+        self.listings.get(symbol).map(scale)
+    }
+
+    pub fn name(&self, symbol: &Symbol) -> String {
+        let listing = self.listings.get(symbol);
+        listing.map_or_else(|| symbol.to_string(), |l| l.stock.name.clone())
+    }
+
+    /// As long as it is new.
+    pub fn book(&self, symbol: &Symbol) -> Option<&OrderBook> {
+        let book = self.books.get(symbol).filter(|b| b.age() < BOOK_AGE);
+        book.map(|b| &b.value)
+    }
+
+    /// What an order on paper would meet.
+    pub fn offer(&self, symbol: &Symbol) -> Option<Offer<'_>> {
+        let quote = self.quotes.get(symbol)?;
+        Some(Offer {
+            price: quote.price,
+            at: quote.at?,
+            book: self.book(symbol),
+            scale: self.scale(symbol)?,
+        })
+    }
+
+    /// Daily closes up to a day, without that day.
+    pub fn closes_before(&self, symbol: &Symbol, day: NaiveDate) -> Vec<Decimal> {
+        let chart = self.charts.get(&(symbol.clone(), Interval::Day));
+        let candles = chart.map_or(&[][..], |c| c.candles.as_slice());
+        let before = candles.iter().filter(|c| c.at.date_naive() < day);
+        before.map(|c| c.close).collect()
+    }
+
+    fn day_of(&self, symbol: &Symbol, now: Time) -> NaiveDate {
+        let at = self.quotes.get(symbol).and_then(|q| q.at);
+        trading_date(symbol.country(), at.unwrap_or(now))
+    }
+
+    /// The close before a day if the chart of an American stock has it.
+    fn base_in_chart(&self, symbol: &Symbol, day: NaiveDate) -> Option<Decimal> {
+        if symbol.country() == Country::Kr {
+            return None;
+        }
+        let calendar = self.calendars.get(&Country::Us)?;
+        let calendar = calendar.knows_before(day).then_some(calendar)?;
+        let before = calendar.regular_before(day)?.date;
+        let chart = self.charts.get(&(symbol.clone(), Interval::Day))?;
+        let mut candles = chart.candles.iter().rev();
+        let last = candles.find(|c| c.at.date_naive() == before)?;
+        Some(last.close)
+    }
+
+    fn set_base(&mut self, symbol: &Symbol, day: NaiveDate, close: Decimal, now: Time) {
+        self.bases.insert(symbol.clone(), (day, close));
+        if self.day_of(symbol, now) == day
+            && let Some(quote) = self.quotes.get_mut(symbol)
+            && quote.base != Some(close)
+        {
+            quote.base = Some(close);
+            self.fresh.insert(symbol.clone());
+        }
+    }
+
+    fn set_traded(
+        &mut self,
+        symbol: &Symbol,
+        day: NaiveDate,
+        volume: Option<Decimal>,
+        turnover: Option<Decimal>,
+        now: Time,
+    ) {
+        self.traded.insert(symbol.clone(), (day, volume, turnover));
+        if self.day_of(symbol, now) == day
+            && let Some(quote) = self.quotes.get_mut(symbol)
+            && (quote.volume, quote.turnover) != (volume, turnover)
+        {
+            (quote.volume, quote.turnover) = (volume, turnover);
+            self.fresh.insert(symbol.clone());
+        }
+    }
+
+    pub fn set_sample(&mut self, quote: Quote) {
+        self.fresh.insert(quote.symbol.clone());
+        self.quotes.insert(quote.symbol.clone(), quote);
+    }
+
+    /// Made-up candles that end with the price of now.
+    pub fn sample_chart(&mut self, symbol: &Symbol, interval: Interval) -> Vec<Candle> {
+        let now = sample::now();
+        let chart = self.charts.entry((symbol.clone(), interval));
+        let chart = chart.or_insert_with(|| Chart {
+            candles: sample::candles(symbol, interval),
+            is_long: true,
+            day: now.date_naive(),
+            asked: Instant::now(),
+        });
+        chart.asked = Instant::now();
+        let price = self.quotes.get(symbol).map(|q| q.price);
+        if let (Some(price), Some(mut last)) = (price, chart.candles.last().cloned()) {
+            let minute = chrono::Duration::minutes(1);
+            // A few hours are enough, if the computer has slept for long.
+            let mut left = 300;
+            while interval == Interval::Minute && now - last.at >= minute && left > 0 {
+                left -= 1;
+                last = Candle {
+                    at: last.at + minute,
+                    open: last.close,
+                    high: last.close,
+                    low: last.close,
+                    ..last
+                };
+                chart.candles.push(last.clone());
+            }
+            if let Some(last) = chart.candles.last_mut() {
+                last.close = price;
+                last.high = last.high.max(price);
+                last.low = last.low.min(price);
+            }
+        }
+        chart.candles.clone()
+    }
+
+    pub fn is_old_chart(&self, symbol: &Symbol, age: Duration) -> bool {
+        let chart = self.charts.get(&(symbol.clone(), Interval::Minute));
+        chart.is_some_and(|c| c.asked.elapsed() > age)
+    }
+
+    fn indicators(&self, now: Time, origin: Origin) -> Vec<Indicator> {
+        let of = |(id, name): &(&str, &str)| {
+            let symbol = Symbol::new(*id);
+            let (value, closes) = if FUNDS.contains(id) {
+                let quote = self.quotes.get(&symbol)?;
+                let day = self.day_of(&symbol, now);
+                (quote.price, self.closes_before(&symbol, day))
+            } else {
+                let (day, value) = match *id {
+                    DOLLAR => (now.date_naive(), self.rate.as_ref()?.value.middle),
+                    _ => *self.levels.get(&symbol)?,
+                };
+                let closes = self.closes.get(*id).into_iter().flatten();
+                let before = closes.filter(|(d, _)| *d < day).map(|(_, close)| *close);
+                (value, before.collect())
+            };
+            let base = match self.quotes.get(&symbol) {
+                Some(quote) => quote.base,
+                None => closes.last().copied(),
+            };
+            let base = base.filter(|b| !b.is_zero());
+            let recent = closes.iter().skip(closes.len().saturating_sub(39));
+            let recent = recent.chain([&value]);
+            Some(Indicator {
+                id: (*id).into(),
+                name: (*name).into(),
+                value,
+                change_rate: base.map(|b| ((value - b) / b).round_dp(6)),
+                trend: recent.filter_map(ToPrimitive::to_f32).collect(),
+                origin,
+            })
+        };
+        INDICATORS.iter().filter_map(of).collect()
+    }
+
+    fn notable(&self) -> Vec<Notable> {
+        let notable = self.places.iter().map(|place| {
+            let quote = self.quotes.get(&place.symbol);
+            Notable {
+                symbol: place.symbol.clone(),
+                name: self.name(&place.symbol),
+                price: quote.map(|q| q.price).or(place.price),
+                change_rate: quote.and_then(Quote::change_rate).or(place.change_rate),
+                reasons: place.reasons.clone(),
+                origin: Origin::Live,
+            }
+        });
+        notable.collect()
+    }
+}
+
+/// Rankings of one country merged by stock. The first ranking counts the most.
+#[derive(Default)]
+struct Places(Vec<Place>);
+
+impl Places {
+    fn add(&mut self, symbol: &Symbol, kind: ReasonKind, text: String) -> Option<&mut Place> {
+        let reason = Reason { kind, text };
+        if let Some(at) = self.0.iter().position(|p| p.symbol == *symbol) {
+            self.0[at].reasons.push(reason);
+            return self.0.get_mut(at);
+        }
+        if self.0.len() < NOTABLE + BOUGHT {
+            self.0.push(Place {
+                symbol: symbol.clone(),
+                price: None,
+                change_rate: None,
+                reasons: vec![reason],
+            });
+            return self.0.last_mut();
+        }
+        None
+    }
+}
+
+/// The rankings of a country, in the order of [`RANKINGS`], with the time of the first.
+struct Ranks {
+    country: Country,
+    at: Option<Time>,
+    lists: Vec<Vec<Ranked>>,
+}
+
+impl Core {
+    /// Every stock whose price matters to anything.
+    fn followed(&self) -> Vec<Symbol> {
+        let market = &self.market;
+        let real = self.real.symbols().chain(self.kept_symbols());
+        let all = market.open.iter().chain(&market.watched).chain(real);
+        let all = all.chain(self.ledger().symbols());
+        let all = all.chain(market.places.iter().map(|p| &p.symbol));
+        let all: BTreeSet<Symbol> = all.cloned().chain(FUNDS.map(Symbol::new)).collect();
+        let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
+        all.into_iter().filter(is_known).collect()
+    }
+
+    /// Stocks whose small charts are on the first page.
+    fn lined(&self) -> Vec<Symbol> {
+        let market = &self.market;
+        let held = self.real.held().chain(self.ledger().held_symbols());
+        let all = market.watched.iter().chain(held);
+        let all: BTreeSet<Symbol> = all.cloned().chain(FUNDS.map(Symbol::new)).collect();
+        let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
+        all.into_iter().filter(is_known).collect()
+    }
+
+    // --- What is learned ------------------------------------------------------
+
+    pub(super) fn see(&mut self, symbol: &Symbol, price: Decimal, at: Option<Time>) {
+        let now = self.now();
+        let market = &mut self.market;
+        let old = market.quotes.get(symbol);
+        // The list of prices may be behind the socket.
+        if old.is_some_and(|old| matches!((old.at, at), (Some(old), Some(at)) if at < old)) {
+            return;
+        }
+        let at = at.unwrap_or(now);
+        let day = trading_date(symbol.country(), at);
+        let base = market.bases.get(symbol).filter(|(d, _)| *d == day);
+        let traded = market.traded.get(symbol).filter(|(d, ..)| *d == day);
+        let quote = Quote {
+            symbol: symbol.clone(),
+            price,
+            base: base.map(|(_, close)| *close),
+            volume: traded.and_then(|t| t.1),
+            turnover: traded.and_then(|t| t.2),
+            at: Some(at),
+            origin: Origin::Live,
+        };
+        let minute = chrono::Duration::minutes(1);
+        let is_news = old.is_none_or(|old| {
+            let is_same = Quote {
+                at: old.at,
+                ..quote.clone()
+            } == *old;
+            !is_same || old.at.is_none_or(|old| at - old > minute)
+        });
+        let is_trade = old.is_none_or(|old| (old.price, old.at) != (price, Some(at)));
+        if is_news {
+            market.fresh.insert(symbol.clone());
+        }
+        market.quotes.insert(symbol.clone(), quote);
+        if is_trade {
+            self.on_price(symbol);
+        }
+    }
+
+    pub(super) fn see_book(&mut self, book: OrderBook) {
+        let symbol = book.symbol.clone();
+        let old = self.market.books.get(&symbol);
+        if old.is_none_or(|old| old.value != book) {
+            self.market.fresh_book = Some(symbol.clone());
+        }
+        self.market.books.insert(symbol.clone(), Known::new(book));
+        self.on_price(&symbol);
+    }
+
+    pub(super) fn learn_rate(&mut self, rate: Rate) {
+        self.market.rate = Some(Known::new(rate));
+        self.stale.indicators = true;
+        self.stale.real = true;
+        self.stale.paper = true;
+    }
+
+    /// Won for a unit of a currency, as long as it is known well enough to count with.
+    pub(super) fn rate_of(&self, currency: Currency) -> Option<Decimal> {
+        if currency == Currency::Krw {
+            return Some(Decimal::ONE);
+        }
+        let rate = self.market.rate.as_ref()?;
+        let limit = self.setup.pace.second * RATE_AGE;
+        let is_good = self.is_sample || rate.age() < limit;
+        // The dearer one, so that an order never costs more than it was counted with.
+        is_good.then(|| rate.value.buying.max(rate.value.middle))
+    }
+
+    pub(super) fn usd_krw(&self) -> Option<Decimal> {
+        self.market.rate.as_ref().map(|r| r.value.middle)
+    }
+
+    pub(super) fn learn_calendar(&mut self, country: Country, calendar: Calendar) {
+        self.market.calendars.insert(country, calendar);
+    }
+
+    pub(super) fn learn_listings(&mut self, listings: Vec<Listing>) {
+        for listing in listings {
+            let symbol = listing.stock.symbol.clone();
+            let old = self.market.listings.insert(symbol, listing.clone());
+            if old.is_none_or(|old| old.stock != listing.stock) {
+                self.tell(Event::Stock(listing.stock));
+                // They show names.
+                self.stale.orders = true;
+                self.stale.notable = true;
+            }
+        }
+    }
+
+    // --- What the user does ---------------------------------------------------
+
+    pub(super) fn open(&mut self, symbol: Symbol) {
+        self.market.open = Some(symbol.clone());
+        if self.is_sample {
+            return self.show_sample(&symbol);
+        }
+        if symbol.country() == Country::Us {
+            // Nobody publishes them.
+            self.tell(Event::Flows(symbol.clone(), Vec::new()));
+        }
+        for interval in [Interval::Day, Interval::Minute] {
+            self.tell_chart(&symbol, interval);
+        }
+        self.follow();
+        self.hurry(&[
+            Task::Listings,
+            Task::Prices,
+            Task::Charts,
+            Task::Book,
+            Task::Flows,
+            Task::Notices,
+        ]);
+    }
+
+    pub(super) fn load_candles(&mut self, symbol: Symbol, interval: Interval) {
+        if self.is_sample {
+            return self.show_sample_chart(&symbol, interval);
+        }
+        self.tell_chart(&symbol, interval);
+        self.market.awaited.push((symbol, interval));
+        self.hurry(&[Task::Charts]);
+    }
+
+    fn tell_chart(&self, symbol: &Symbol, interval: Interval) {
+        if let Some(chart) = self.market.charts.get(&(symbol.clone(), interval)) {
+            let candles = chart.candles.clone();
+            self.tell(Event::Candles(
+                symbol.clone(),
+                interval,
+                candles,
+                Origin::Live,
+            ));
+        }
+    }
+
+    pub(super) fn watch(&mut self, symbol: Symbol, is_on: bool) {
+        let watched = &mut self.market.watched;
+        watched.retain(|s| *s != symbol);
+        if is_on {
+            watched.push(symbol);
+        }
+        self.settings.watched = Some(watched.clone());
+        self.save_settings();
+        self.tell(Event::Watched(self.market.watched.clone()));
+        self.hurry(&[Task::Listings, Task::Prices, Task::Charts]);
+    }
+
+    pub(super) fn tell_watched(&mut self) {
+        self.market.watched = self.settings.watched.clone().unwrap_or_default();
+        self.tell(Event::Watched(self.market.watched.clone()));
+    }
+
+    pub(super) fn refresh(&mut self) {
+        match self.phase {
+            Phase::Up => {
+                for chart in self.market.charts.values_mut() {
+                    chart.day = NaiveDate::MIN;
+                }
+                self.market.notices.clear();
+                self.market.baseless.clear();
+                self.hurry(&Task::SHOWN);
+            }
+            Phase::Connecting | Phase::Down => self.hurry(&[Task::Probe]),
+            Phase::Idle => {}
+        }
+    }
+
+    pub(super) fn search(&mut self, text: String) {
+        let market = &mut self.market;
+        let found = if market.directory.entries.is_empty() {
+            market.wanted = Some(text.clone());
+            let known = market.listings.values().map(|l| Entry::of(&l.stock));
+            let known = Directory {
+                day: None,
+                entries: known.collect(),
+            };
+            known.find(&text)
+        } else {
+            market.wanted = None;
+            market.directory.find(&text)
+        };
+        self.tell(Event::Found(text, found));
+    }
+
+    pub(super) fn set_directory(&mut self, stocks: &[Stock]) {
+        let entries = stocks.iter().map(Entry::of).collect();
+        self.market.directory = Directory { day: None, entries };
+    }
+
+    /// The list of the last start is good enough until there is a new one.
+    pub(super) fn load_directory(&mut self) {
+        self.market.directory = self.folder.load(DIRECTORY).value().unwrap_or_default();
+    }
+
+    // --- What is shown --------------------------------------------------------
+
+    pub(super) fn show_market(&mut self) {
+        for symbol in std::mem::take(&mut self.market.fresh) {
+            if let Some(quote) = self.market.quotes.get(&symbol) {
+                self.tell(Event::Quote(quote.clone()));
+            }
+            self.stale.indicators |= FUNDS.contains(&symbol.as_str());
+        }
+        let book = self.market.fresh_book.take();
+        if let Some(book) = book.and_then(|s| self.market.books.get(&s)) {
+            self.tell(Event::Book(book.value.clone()));
+        }
+        if self.is_sample {
+            return;
+        }
+        if std::mem::take(&mut self.stale.indicators) {
+            let indicators = self.market.indicators(self.now(), Origin::Live);
+            self.tell(Event::Indicators(indicators));
+        }
+        if std::mem::take(&mut self.stale.notable) {
+            self.tell(Event::Notable(self.market.notable()));
+        }
+    }
+
+    pub(super) fn show_hours(&mut self, now: Time) {
+        let of = |country| {
+            let calendar = self.market.calendar(country, now)?;
+            Some(calendar.state(country, now))
+        };
+        let hours = [Country::Us, Country::Kr].into_iter().filter_map(of);
+        let hours: Vec<MarketHours> = hours.collect();
+        if hours != self.shown.hours {
+            self.shown.hours = hours.clone();
+            self.tell(Event::Hours(hours));
+        }
+    }
+
+    // --- What is asked --------------------------------------------------------
+
+    pub(super) fn ask_calendars(&mut self) {
+        self.ask(
+            Task::Calendars,
+            |client| {
+                let mut found = Vec::new();
+                for country in [Country::Us, Country::Kr] {
+                    let result = client.read(&calendar_call(country))?;
+                    found.extend(Calendar::read(&result, country).map(|c| (country, c)));
+                }
+                Ok(found)
+            },
+            |core, found| {
+                for (country, calendar) in found {
+                    core.learn_calendar(country, calendar);
+                }
+                let now = core.now();
+                let is_known = |c| core.market.calendar(c, now).is_some();
+                if !(is_known(Country::Us) && is_known(Country::Kr)) {
+                    core.settle_for(Task::Calendars, 60);
+                }
+                // Now it is known which day was before.
+                core.hurry(&[Task::Bases]);
+            },
+        );
+    }
+
+    pub(super) fn ask_rate(&mut self) {
+        self.ask(
+            Task::Rate,
+            |client| Ok(wire::rate(&client.read(&rate_call())?)),
+            |core, rate| {
+                if let Some(rate) = rate {
+                    core.learn_rate(rate);
+                }
+            },
+        );
+    }
+
+    pub(super) fn ask_prices(&mut self) {
+        let symbols = self.followed();
+        self.ask(
+            Task::Prices,
+            move |client| {
+                let (mut found, mut unknown) = (Vec::new(), Vec::new());
+                for part in symbols.chunks(MOST) {
+                    read_prices(client, part, &mut found, &mut unknown)?;
+                }
+                Ok((found, unknown))
+            },
+            |core, (found, unknown)| {
+                core.market.unknown.extend(unknown);
+                for price in found {
+                    core.see(&price.symbol, price.price, price.at);
+                }
+            },
+        );
+    }
+
+    pub(super) fn ask_listings(&mut self) {
+        let mut symbols = self.followed();
+        symbols.retain(|s| !self.market.listings.contains_key(s));
+        symbols.truncate(MOST);
+        if symbols.is_empty() {
+            return self.settle(Task::Listings);
+        }
+        self.ask(
+            Task::Listings,
+            move |client| {
+                let call = Call::get(Group::Stock, "/api/v1/stocks");
+                let result = client.read(&call.with("symbols", joined(&symbols)))?;
+                Ok((symbols, wire::listings(&result)))
+            },
+            |core, (symbols, listings)| {
+                let is_found = |s: &Symbol| listings.iter().any(|l| l.stock.symbol == *s);
+                let missing = symbols.into_iter().filter(|s| !is_found(s));
+                core.market.unknown.extend(missing);
+                core.learn_listings(listings);
+            },
+        );
+    }
+
+    /// Which charts are missing or old, the most wanted first.
+    fn due_charts(&self) -> Vec<Wish> {
+        let market = &self.market;
+        let (second, now) = (self.setup.pace.second, self.now());
+        let of_open = |interval, seconds| market.open.iter().map(move |s| (s, interval, seconds));
+        let awaited = market.awaited.iter().map(|(s, i)| (s, *i, 60));
+        let lined = self.lined();
+        let lined = lined.iter().map(|s| (s, Interval::Day, 3600));
+        let wanted = awaited
+            .chain(of_open(Interval::Day, 60))
+            .chain(of_open(Interval::Minute, 20))
+            .chain(lined);
+        let mut due: Vec<Wish> = Vec::new();
+        for (symbol, interval, seconds) in wanted {
+            if due
+                .iter()
+                .any(|w| (&w.symbol, w.interval) == (symbol, interval))
+            {
+                continue;
+            }
+            let is_long = interval == Interval::Day && market.open.as_ref() == Some(symbol);
+            let day = trading_date(symbol.country(), now);
+            let known = market.charts.get(&(symbol.clone(), interval));
+            // Of a day before, or without the candles of the year before.
+            let known = known.filter(|c| c.day == day && (c.is_long || !is_long));
+            if known.is_some_and(|c| c.asked.elapsed() < second * seconds) {
+                continue;
+            }
+            let is_open = market.open.as_ref() == Some(symbol);
+            due.push(Wish {
+                symbol: symbol.clone(),
+                interval,
+                is_long,
+                // A year and some months, or a whole American session of minutes. After that
+                // only the newest candles can have changed during a day.
+                count: match is_open && known.is_none() {
+                    true => 2 * MOST,
+                    false => 1,
+                },
+            });
+        }
+        due
+    }
+
+    pub(super) fn ask_charts(&mut self) {
+        let mut due = self.due_charts();
+        let has_more = due.len() > CHARTS;
+        due.truncate(CHARTS);
+        if due.is_empty() {
+            self.market.awaited.clear();
+            return self.settle(Task::Charts);
+        }
+        self.ask(
+            Task::Charts,
+            move |client| {
+                let mut found = Vec::new();
+                for wish in due {
+                    let candles = read_candles(client, &wish.symbol, wish.interval, wish.count);
+                    found.push((wish, or_none(candles)?.unwrap_or_default()));
+                }
+                Ok(found)
+            },
+            move |core, found| {
+                for (wish, candles) in found {
+                    core.take_chart(&wish.symbol, wish.interval, wish.is_long, candles);
+                }
+                if has_more {
+                    core.settle_for(Task::Charts, 0);
+                }
+            },
+        );
+    }
+
+    fn take_chart(
+        &mut self,
+        symbol: &Symbol,
+        interval: Interval,
+        is_long: bool,
+        mut candles: Vec<Candle>,
+    ) {
+        let now = self.now();
+        let day = trading_date(symbol.country(), now);
+        let key = (symbol.clone(), interval);
+        self.market.awaited.retain(|awaited| *awaited != key);
+        let old = self.market.charts.remove(&key).filter(|c| c.day == day);
+        let was_long = old.as_ref().is_some_and(|c| c.is_long);
+        // If they don't meet, such as after a long sleep, there would be a hole in the chart.
+        let old = old.filter(|old| {
+            let meets = |last: &Candle| candles.first().is_none_or(|first| first.at <= last.at);
+            old.candles.last().is_some_and(meets)
+        });
+        if let Some(mut old) = old {
+            if let Some(first) = candles.first() {
+                old.candles.retain(|c| c.at < first.at);
+            }
+            old.candles.append(&mut candles);
+            candles = old.candles;
+        }
+        // A stock that isn't in a ranking gets its volume from here.
+        let last = candles.last().filter(|_| interval == Interval::Day);
+        if let Some(last) = last {
+            let (date, volume) = (last.at.date_naive(), last.volume);
+            let traded = self.market.traded.get(symbol);
+            if traded.is_none_or(|t| t.0 != date || t.2.is_none()) {
+                self.market
+                    .set_traded(symbol, date, Some(volume), None, now);
+            }
+        }
+        let chart = Chart {
+            candles,
+            is_long: is_long || was_long,
+            day,
+            asked: Instant::now(),
+        };
+        self.market.charts.insert(key, chart);
+        self.tell_chart(symbol, interval);
+        self.stale.indicators |= FUNDS.contains(&symbol.as_str());
+    }
+
+    pub(super) fn ask_book(&mut self) {
+        let Some(symbol) = self.market.open.clone().filter(is_askable) else {
+            return self.settle(Task::Book);
+        };
+        let heard = self.heard.as_ref().and_then(|t| t.symbol.as_ref());
+        // The socket tells about every change, but not how it was before the first one.
+        if heard == Some(&symbol) && self.market.books.contains_key(&symbol) {
+            return self.settle(Task::Book);
+        }
+        self.ask(
+            Task::Book,
+            move |client| {
+                let call = Call::get(Group::MarketData, "/api/v1/orderbook");
+                let result = or_none(client.read(&call.with("symbol", symbol.as_str())))?;
+                Ok(result.map(|v| wire::book(&v, &symbol)))
+            },
+            |core, book| {
+                if let Some(book) = book {
+                    core.see_book(book);
+                }
+            },
+        );
+    }
+
+    pub(super) fn ask_bases(&mut self) {
+        const ROUND: usize = 10;
+        let now = self.now();
+        let second = self.setup.pace.second;
+        let missing: Vec<Symbol> = {
+            let quotes = self.market.quotes.values().filter(|q| q.base.is_none());
+            quotes.map(|q| q.symbol.clone()).collect()
+        };
+        let mut due = Vec::new();
+        for symbol in missing {
+            let day = self.market.day_of(&symbol, now);
+            if let Some(close) = self.market.base_in_chart(&symbol, day) {
+                self.market.set_base(&symbol, day, close, now);
+                continue;
+            }
+            let tried = self.market.baseless.get(&symbol);
+            if tried.is_none_or(|at| at.elapsed() > second * 600) {
+                due.push((symbol, day));
+            }
+        }
+        let has_more = due.len() > ROUND;
+        due.truncate(ROUND);
+        if due.is_empty() {
+            return self.settle(Task::Bases);
+        }
+        let calendars = self.market.calendars.clone();
+        self.ask(
+            Task::Bases,
+            move |client| {
+                let mut found = Vec::new();
+                for (symbol, day) in due {
+                    let calendar = calendars.get(&symbol.country());
+                    let base = or_none(read_base(client, &symbol, day, calendar))?;
+                    found.push((symbol, day, base.flatten()));
+                }
+                Ok(found)
+            },
+            move |core, found| {
+                for (symbol, day, close) in found {
+                    match close {
+                        Some(close) => core.market.set_base(&symbol, day, close, now),
+                        None => {
+                            core.market.baseless.insert(symbol, Instant::now());
+                        }
+                    }
+                }
+                if has_more {
+                    core.settle_for(Task::Bases, 0);
+                }
+            },
+        );
+    }
+
+    pub(super) fn ask_rankings(&mut self) {
+        self.ask(
+            Task::Rankings,
+            |client| {
+                let mut all = Vec::new();
+                for (country, code) in [(Country::Us, "US"), (Country::Kr, "KR")] {
+                    let (mut at, mut lists) = (None, Vec::new());
+                    for (kind, ..) in RANKINGS {
+                        let call = Call::get(Group::Ranking, "/api/v1/rankings")
+                            .with("type", kind)
+                            .with("marketCountry", code)
+                            .with("duration", "1d")
+                            .with("excludeInvestmentCaution", "true")
+                            .with("count", "100");
+                        let result = or_none(client.read(&call))?.unwrap_or_default();
+                        at = at.or(result.time("rankedAt"));
+                        lists.push(wire::ranked(&result));
+                    }
+                    all.push(Ranks { country, at, lists });
+                }
+                let call = Call::get(Group::Ranking, "/api/v1/rankings/investor-trading");
+                let call = call.with("count", BOUGHT.to_string());
+                let bought = or_none(client.read(&call))?.unwrap_or_default();
+                let bought = ["foreigner", "institution"].map(|who| wire::bought(&bought, who));
+                Ok((all, bought))
+            },
+            |core, (all, bought)| core.take_rankings(all, &bought),
+        );
+    }
+
+    fn take_rankings(&mut self, all: Vec<Ranks>, bought: &[Vec<(usize, Symbol)>; 2]) {
+        let now = self.now();
+        let mut notable = Vec::new();
+        for ranks in all {
+            let mut places = Places::default();
+            let country = match ranks.country {
+                Country::Us => "미국 ",
+                Country::Kr => "",
+            };
+            for ((_, kind, name, most), list) in RANKINGS.iter().zip(&ranks.lists) {
+                for ranked in list.iter().filter(|r| r.rank <= *most) {
+                    let text = format!("{country}{name} {}위", ranked.rank);
+                    if let Some(place) = places.add(&ranked.symbol, *kind, text) {
+                        place.price = place.price.or(ranked.price);
+                        place.change_rate = place.change_rate.or(ranked.change_rate);
+                    }
+                }
+            }
+            if ranks.country == Country::Kr {
+                let kinds = [
+                    (ReasonKind::ForeignBuying, "외국인"),
+                    (ReasonKind::InstitutionBuying, "기관"),
+                ];
+                for ((kind, who), list) in kinds.into_iter().zip(bought) {
+                    for (rank, symbol) in list.iter().filter(|(rank, _)| *rank <= BOUGHT) {
+                        places.add(symbol, kind, format!("{who} 순매수 {rank}위"));
+                    }
+                }
+            }
+            // More reasons first, and otherwise the order of the rankings.
+            let mut places = places.0;
+            places.sort_by_key(|p| std::cmp::Reverse(p.reasons.len()));
+            places.truncate(NOTABLE);
+            notable.extend(places);
+
+            // The turnover comes with the close of the day before and the volume. Only
+            // during a session it is clear which day that is.
+            let calendar = self.market.calendars.get(&ranks.country);
+            let part = ranks.at.and_then(|at| calendar?.part(at));
+            if let (Some(day), Some(list)) = (part.map(|p| p.date), ranks.lists.first()) {
+                for ranked in list {
+                    let symbol = &ranked.symbol;
+                    if let Some(base) = ranked.base {
+                        self.market.set_base(symbol, day, base, now);
+                    }
+                    let (volume, turnover) = (ranked.volume, ranked.turnover);
+                    self.market.set_traded(symbol, day, volume, turnover, now);
+                }
+            }
+        }
+        self.market.places = notable;
+        self.stale.notable = true;
+        self.hurry(&[Task::Listings, Task::Prices]);
+    }
+
+    pub(super) fn ask_indices(&mut self) {
+        self.ask(
+            Task::Indices,
+            |client| {
+                let call = Call::get(Group::Indicator, "/api/v1/market-indicators/prices");
+                let call = call.with("symbols", INDICES.join(","));
+                Ok(wire::prices(&client.read(&call)?))
+            },
+            |core, levels| {
+                let today = core.now().date_naive();
+                for level in levels {
+                    let day = level.at.map_or(today, |at| at.date_naive());
+                    let old = core.market.levels.insert(level.symbol, (day, level.price));
+                    core.stale.indicators |= old != Some((day, level.price));
+                }
+            },
+        );
+    }
+
+    /// Closes of the last weeks, to draw a line and to compare with the day before.
+    pub(super) fn ask_trends(&mut self) {
+        let today = self.now().date_naive();
+        let known = self.market.closes.get(DOLLAR).and_then(|c| c.last());
+        // The dollar has no candles. Its rates of the past don't change, so once a day does.
+        let days = match known {
+            Some((day, _)) if Some(*day) == weekdays_before(today, 1).first().copied() => vec![],
+            _ => weekdays_before(today, 12),
+        };
+        self.ask(
+            Task::Trends,
+            move |client| {
+                let mut found = Vec::new();
+                for id in INDICES {
+                    let path = format!("/api/v1/market-indicators/{id}/candles");
+                    let call = Call::get(Group::IndicatorChart, path);
+                    let call = call.with("interval", "1d").with("count", "40");
+                    let candles = or_none(client.read(&call))?.unwrap_or_default();
+                    let closes = wire::candles(&candles).into_iter();
+                    let closes = closes.map(|c| (c.at.date_naive(), c.close));
+                    found.push((id, closes.collect::<Vec<_>>()));
+                }
+                let mut dollar = Vec::new();
+                for day in days {
+                    // When the Korean market for dollars closes.
+                    let end = day.and_hms_opt(15, 30, 0).unwrap_or_default();
+                    let end = end.and_local_timezone(seoul()).single();
+                    let Some(end) = end else { continue };
+                    let call = rate_call().with("dateTime", end.to_rfc3339());
+                    let rate = or_none(client.read(&call))?.and_then(|v| wire::rate(&v));
+                    dollar.extend(rate.map(|r| (day, r.middle)));
+                }
+                found.push((DOLLAR, dollar));
+                Ok(found)
+            },
+            |core, found| {
+                for (id, closes) in found {
+                    if !closes.is_empty() {
+                        core.market.closes.insert(id.into(), closes);
+                    }
+                }
+                core.stale.indicators = true;
+            },
+        );
+    }
+
+    pub(super) fn ask_flows(&mut self) {
+        let is_korean = |s: &Symbol| s.country() == Country::Kr && is_askable(s);
+        let Some(symbol) = self.market.open.clone().filter(is_korean) else {
+            return self.settle(Task::Flows);
+        };
+        self.ask(
+            Task::Flows,
+            move |client| {
+                let code = encoded(symbol.as_str());
+                let path = format!("/api/v1/stocks/{code}/investor-trading");
+                let call = Call::get(Group::TradingTrend, path).with("count", "30");
+                let result = or_none(client.read(&call))?.unwrap_or_default();
+                Ok((symbol, wire::flows(&result)))
+            },
+            |core, (symbol, flows)| core.tell(Event::Flows(symbol, flows)),
+        );
+    }
+
+    /// Warnings of the broker, often for the stock on screen and sometimes for the others
+    /// that the user cares about.
+    pub(super) fn ask_notices(&mut self) {
+        const ROUND: usize = 5;
+        let second = self.setup.pace.second;
+        let open = self.market.open.clone().filter(is_askable);
+        let all = open.into_iter().map(|s| (s, 60));
+        let all = all.chain(self.lined().into_iter().map(|s| (s, 3600)));
+        let mut due: Vec<Symbol> = Vec::new();
+        for (symbol, seconds) in all {
+            let known = self.market.notices.get(&symbol);
+            let is_old = known.is_none_or(|k| k.age() > second * seconds);
+            if is_old && !due.contains(&symbol) {
+                due.push(symbol);
+            }
+        }
+        let has_more = due.len() > ROUND;
+        due.truncate(ROUND);
+        if due.is_empty() {
+            return self.settle(Task::Notices);
+        }
+        let today = self.now().date_naive();
+        self.ask(
+            Task::Notices,
+            move |client| {
+                let mut found = Vec::new();
+                for symbol in due {
+                    let code = encoded(symbol.as_str());
+                    let path = format!("/api/v1/stocks/{code}/warnings");
+                    let result = or_none(client.read(&Call::get(Group::Stock, path)))?;
+                    let notices = result.map(|v| wire::notices(&v, &symbol, today));
+                    found.push((symbol, notices.unwrap_or_default()));
+                }
+                Ok(found)
+            },
+            move |core, found| {
+                for (symbol, notices) in found {
+                    let known = core.market.notices.get(&symbol);
+                    if known.is_none_or(|k| k.value != notices) {
+                        core.tell(Event::Filings(symbol.clone(), notices.clone()));
+                    }
+                    core.market.notices.insert(symbol, Known::new(notices));
+                }
+                if has_more {
+                    core.settle_for(Task::Notices, 0);
+                }
+            },
+        );
+    }
+
+    /// The list of all stocks, once a day.
+    pub(super) fn ask_stocks(&mut self) {
+        const MARKETS: [&str; 7] = [
+            "NASDAQ", "NYSE", "AMEX", "US_ETC", "KOSPI", "KOSDAQ", "KR_ETC",
+        ];
+        let today = self.now().date_naive();
+        if self.market.directory.day == Some(today) {
+            return self.settle(Task::Stocks);
+        }
+        self.ask(
+            Task::Stocks,
+            |client| {
+                let mut entries = Vec::new();
+                for market in MARKETS {
+                    let call = Call::get(Group::StockAll, "/api/v1/stocks/all");
+                    let result = client.read(&call.with("market", market))?;
+                    let listed = wire::listed(&result).into_iter();
+                    entries.extend(listed.map(|(symbol, name, is_etf)| Entry {
+                        symbol,
+                        name,
+                        market: market.into(),
+                        is_etf,
+                        english: None,
+                    }));
+                }
+                Ok(entries)
+            },
+            move |core, entries| {
+                // An empty list is a mistake, and an older one better than that.
+                if entries.is_empty() {
+                    return;
+                }
+                core.market.directory.renew(today, entries);
+                core.save(DIRECTORY, &core.market.directory);
+                if let Some(text) = core.market.wanted.take() {
+                    core.search(text);
+                }
+                core.hurry(&[Task::English]);
+            },
+        );
+    }
+
+    /// English names come in small parts, as there are many and nobody waits for them.
+    pub(super) fn ask_english(&mut self) {
+        let symbols = self.market.directory.nameless(MOST);
+        if symbols.is_empty() {
+            return self.settle_for(Task::English, 3600);
+        }
+        self.ask(
+            Task::English,
+            move |client| {
+                let call = Call::get(Group::Stock, "/api/v1/stocks");
+                let result = client.read(&call.with("symbols", joined(&symbols)))?;
+                Ok((symbols, wire::listings(&result)))
+            },
+            |core, (symbols, listings)| {
+                let directory = &mut core.market.directory;
+                directory.learn(&symbols, &listings);
+                // Not after every part, as the file is large.
+                let left = directory.nameless(usize::MAX).len() / MOST;
+                if left % 16 == 0 {
+                    core.save(DIRECTORY, &core.market.directory);
+                }
+            },
+        );
+    }
+}
+
+/// The last days before this one on which offices are open, oldest first.
+fn weekdays_before(day: NaiveDate, count: usize) -> Vec<NaiveDate> {
+    let mut days = Vec::new();
+    let mut day = day;
+    while days.len() < count {
+        let Some(before) = day.checked_sub_days(Days::new(1)) else {
+            break;
+        };
+        day = before;
+        if day.weekday().num_days_from_monday() < 5 {
+            days.push(day);
+        }
+    }
+    days.reverse();
+    days
+}

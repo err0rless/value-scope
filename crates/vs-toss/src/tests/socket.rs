@@ -13,14 +13,16 @@ use super::server::{ACCOUNT, Server, keys};
 use crate::client::Client;
 use crate::socket::{News, Socket, Topics};
 
-fn open(server: &Server) -> (Socket, Receiver<News>, Arc<Client>) {
-    let client = Client::new(server.addresses.clone(), keys(), hurry()).unwrap();
-    let client = Arc::new(client);
+fn client(server: &Server) -> Arc<Client> {
+    Arc::new(Client::new(server.addresses.clone(), keys(), hurry()).unwrap())
+}
+
+fn open(client: Arc<Client>) -> (Socket, Receiver<News>) {
     let (sender, news) = channel();
-    let socket = Socket::open(client.clone(), move |n| {
+    let socket = Socket::open(client, move |n| {
         let _ = sender.send(n);
     });
-    (socket, news, client)
+    (socket, news)
 }
 
 fn topics(symbol: &str) -> Topics {
@@ -50,7 +52,7 @@ fn trade(price: &str) -> serde_json::Value {
 #[test]
 fn prices_come_as_they_change() {
     let server = Server::start();
-    let (socket, news, _client) = open(&server);
+    let (socket, news) = open(client(&server));
     socket.follow(topics("AAPL"));
     wait(&news, |n| *n == News::Up(topics("AAPL")));
     server.publish("trade:us:AAPL", trade("201.5"));
@@ -68,7 +70,7 @@ fn prices_come_as_they_change() {
 #[test]
 fn a_lost_connection_comes_back_with_the_same_topics() {
     let server = Server::start();
-    let (socket, news, _client) = open(&server);
+    let (socket, news) = open(client(&server));
     socket.follow(topics("AAPL"));
     wait(&news, |n| *n == News::Up(topics("AAPL")));
     server.cut();
@@ -81,9 +83,10 @@ fn a_lost_connection_comes_back_with_the_same_topics() {
 #[test]
 fn a_revoked_token_is_replaced_for_the_connection_too() {
     let server = Server::start();
-    let (socket, news, client) = open(&server);
+    let client = client(&server);
     client.token().unwrap();
     server.world().token = Some("someone-elses".into());
+    let (socket, news) = open(client);
     socket.follow(topics("AAPL"));
     wait(&news, |n| *n == News::Up(topics("AAPL")));
     assert_eq!(server.world().issued, 2);
@@ -92,7 +95,7 @@ fn a_revoked_token_is_replaced_for_the_connection_too() {
 #[test]
 fn nothing_goes_on_after_the_end() {
     let server = Server::start();
-    let (socket, news, _client) = open(&server);
+    let (socket, news) = open(client(&server));
     socket.follow(topics("AAPL"));
     wait(&news, |n| matches!(n, News::Up(_)));
     drop(socket);

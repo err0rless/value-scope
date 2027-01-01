@@ -1,0 +1,507 @@
+//! Prices and what else the screen shows of the market, American stocks first.
+
+use rust_decimal::{Decimal, dec};
+use serde_json::json;
+use vs_core::{Command, Country, Event, FilingKind, Interval, Origin, ReasonKind, Session, Store};
+
+use super::screen::{Screen, symbol, won};
+use super::server::{EVENING, Seen, time};
+
+fn base(store: &Store, text: &str) -> Option<Decimal> {
+    store.quotes.get(&symbol(text))?.base
+}
+
+fn asked(screen: &Screen, path: &str) -> Vec<Seen> {
+    screen.server.world().calls("GET", path)
+}
+
+fn ids(screen: &Screen) -> Vec<String> {
+    let seen = screen.seen();
+    seen.store.indicators.iter().map(|i| i.id.clone()).collect()
+}
+
+#[test]
+fn a_change_counts_from_the_regular_close_of_the_day_before() {
+    let screen = Screen::connected();
+    screen.wait("the closes", |s| {
+        base(&s.store, "AAPL").is_some() && base(&s.store, "005930").is_some()
+    });
+    let seen = screen.seen();
+    assert_eq!(base(&seen.store, "AAPL"), Some(dec!(196)));
+    assert_eq!(base(&seen.store, "005930"), Some(won(68_600)));
+    let quote = &seen.store.quotes[&symbol("005930")];
+    assert_eq!(quote.change_rate().unwrap().round_dp(4), dec!(0.0204));
+    assert_eq!(quote.origin, Origin::Live);
+    drop(seen);
+    // A daily candle of a Korean stock goes on until the evening, so it is the price at the
+    // end of the regular session.
+    let all = asked(&screen, "/api/v1/candles");
+    let mut minutes = all.iter().filter(|s| s.query["interval"] == "1m");
+    let minute = minutes.find(|s| s.query["symbol"] == "005930").unwrap();
+    assert_eq!(minute.query["before"], "2026-07-01T15:31:00+09:00");
+}
+
+#[test]
+fn after_a_holiday_the_change_counts_from_the_last_open_day() {
+    let mut screen = Screen::off();
+    let mut world = screen.server.world();
+    // The Monday after the free Friday, before the regular session.
+    world.set_clock("2026-07-06T18:00:00+09:00");
+    world
+        .daily
+        .insert("AAPL".into(), [180, 190, 200].map(won).into());
+    drop(world);
+    screen.connect();
+    screen.wait("the close of Thursday", |s| {
+        base(&s.store, "AAPL") == Some(won(190))
+    });
+}
+
+#[test]
+fn at_the_weekend_the_change_is_the_one_of_the_last_trading_day() {
+    let mut screen = Screen::off();
+    let mut world = screen.server.world();
+    world.set_clock("2026-07-05T12:00:00+09:00");
+    world
+        .daily
+        .insert("AAPL".into(), [180, 190, 200].map(won).into());
+    for stock in ["AAPL", "SPY", "QQQ", "NVDA", "PENY"] {
+        world
+            .traded
+            .insert(stock.into(), time("2026-07-03T06:59:00+09:00"));
+    }
+    drop(world);
+    screen.connect();
+    // From Wednesday to Thursday. Today, a Sunday, there was none.
+    screen.wait("the close of Wednesday", |s| {
+        base(&s.store, "AAPL") == Some(won(190))
+    });
+    let hours = screen.seen().store.hours.clone();
+    assert!(
+        hours.iter().all(|h| h.session == Session::Closed),
+        "{hours:?}"
+    );
+    let opens = hours[0].until.unwrap();
+    assert_eq!(
+        (hours[0].country, opens),
+        (Country::Us, time("2026-07-06T09:00:00+09:00"))
+    );
+}
+
+#[test]
+fn notable_stocks_are_american_first_and_only_say_what_is_known() {
+    let screen = Screen::connected();
+    screen.wait("names", |s| {
+        let notable = &s.store.notable;
+        notable.len() == 6 && notable.iter().all(|n| n.name.starts_with("종목"))
+    });
+    let notable = screen.seen().store.notable.clone();
+    let countries: Vec<Country> = notable.iter().map(|n| n.symbol.country()).collect();
+    let (us, kr) = (Country::Us, Country::Kr);
+    assert_eq!(countries, [us, us, us, kr, kr, kr]);
+    let reasons =
+        |i: usize| -> Vec<&str> { notable[i].reasons.iter().map(|r| r.text.as_str()).collect() };
+    assert_eq!(
+        reasons(0),
+        ["미국 거래대금 1위", "미국 상승률 1위", "미국 하락률 1위"]
+    );
+    // The one with the most reasons of its country.
+    let expected = [
+        "거래대금 2위",
+        "상승률 2위",
+        "하락률 2위",
+        "외국인 순매수 1위",
+        "기관 순매수 1위",
+    ];
+    assert_eq!(
+        (notable[3].symbol.as_str(), reasons(3)),
+        ("005930", expected.into())
+    );
+    assert_eq!(notable[3].reasons[3].kind, ReasonKind::ForeignBuying);
+    assert!(
+        notable
+            .iter()
+            .all(|n| n.price.is_some() && n.change_rate.is_some())
+    );
+    // Risky ones are left out where the API can do that.
+    let all = asked(&screen, "/api/v1/rankings");
+    assert!(
+        all.iter()
+            .all(|s| s.query["excludeInvestmentCaution"] == "true")
+    );
+}
+
+#[test]
+fn indicators_begin_with_america() {
+    let screen = Screen::connected();
+    let all = ["SPY", "QQQ", "USDKRW", "KOSPI", "KOSDAQ", "KR_BOND_3Y"];
+    screen.wait("all lines", |s| {
+        let indicators = &s.store.indicators;
+        indicators.len() == all.len()
+            && indicators
+                .iter()
+                .all(|i| i.change_rate.is_some() && i.trend.len() > 1)
+    });
+    assert_eq!(ids(&screen), all);
+    let seen = screen.seen();
+    let of = |id: &str| seen.store.indicators.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(of("SPY").value, dec!(600));
+    assert_eq!(of("SPY").change_rate.unwrap(), dec!(0.020408));
+    // The middle rate, without what the broker takes.
+    assert_eq!(of("USDKRW").value, dec!(1_400));
+    assert_eq!(of("KOSPI").value, dec!(2_812.45));
+}
+
+#[test]
+fn stocks_have_names_and_funds_are_known_as_such() {
+    let screen = Screen::connected();
+    screen.wait("the names", |s| {
+        ["AAPL", "SPY", "005930"]
+            .iter()
+            .all(|t| s.store.stocks.contains_key(&symbol(t)))
+    });
+    let seen = screen.seen();
+    let stock = |text| &seen.store.stocks[&symbol(text)];
+    assert_eq!(
+        (stock("AAPL").name.as_str(), stock("AAPL").is_etf),
+        ("종목 AAPL", false)
+    );
+    assert!(stock("SPY").is_etf);
+    assert_eq!(stock("AAPL").market, "NASDAQ");
+}
+
+/// Searches until the list has come.
+#[track_caller]
+fn find(screen: &Screen, text: &str) -> Vec<String> {
+    for _ in 0..200 {
+        screen.send(Command::Search(text.into()));
+        screen.wait("an answer", |s| {
+            s.store.found.as_ref().is_some_and(|(t, _)| t == text)
+        });
+        let found = screen.seen().store.found.take().unwrap().1;
+        if !found.is_empty() {
+            return found.iter().map(|s| s.symbol.to_string()).collect();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("nothing found for {text}");
+}
+
+#[test]
+fn stocks_are_found_by_code_and_by_both_names() {
+    let mut screen = Screen::connected();
+    assert_eq!(find(&screen, "nvd"), ["NVDA"]);
+    assert_eq!(find(&screen, "tsla inc"), ["TSLA"]);
+    assert_eq!(find(&screen, "종목 0006"), ["000660"]);
+    // The list is kept for the day.
+    let count = asked(&screen, "/api/v1/stocks/all").len();
+    assert_eq!(count, 7);
+    screen.stop();
+    screen.start();
+    assert_eq!(find(&screen, "nvd"), ["NVDA"]);
+    screen.wait("the connection", |s| !s.store.hours.is_empty());
+    screen.rest();
+    assert_eq!(asked(&screen, "/api/v1/stocks/all").len(), count);
+}
+
+#[test]
+fn a_stock_that_nobody_knows_doesnt_stop_the_others() {
+    let screen = Screen::connected();
+    screen.send(Command::Watch(symbol("NOPE"), true));
+    screen.send(Command::Watch(symbol("BAD CODE,X"), true));
+    screen.send(Command::Watch(symbol("TSLA"), true));
+    screen.wait("the price", |s| {
+        s.store.quotes.contains_key(&symbol("TSLA"))
+    });
+    screen.rest();
+    let before = screen.server.world().seen.len();
+    screen
+        .server
+        .world()
+        .prices
+        .insert("TSLA".into(), dec!(301));
+    screen.wait("the next price", |s| {
+        s.store.quotes[&symbol("TSLA")].price == dec!(301)
+    });
+    screen.rest();
+    let world = screen.server.world();
+    let has = |s: &Seen, text: &str| s.query.values().any(|v| v.contains(text));
+    assert!(
+        !world
+            .seen
+            .iter()
+            .any(|s| has(s, "BAD") || s.path.contains("BAD"))
+    );
+    // It was asked for once and isn't again.
+    assert!(world.seen.iter().any(|s| has(s, "NOPE")));
+    assert!(!world.seen[before..].iter().any(|s| has(s, "NOPE")));
+    drop(world);
+    // They stay in the list, which belongs to the user.
+    assert_eq!(screen.seen().store.watched.len(), 3);
+}
+
+#[test]
+fn what_the_user_watches_is_kept() {
+    let mut screen = Screen::connected();
+    for (text, is_on) in [
+        ("TSLA", true),
+        ("005930", true),
+        ("TSLA", false),
+        ("NVDA", true),
+    ] {
+        screen.send(Command::Watch(symbol(text), is_on));
+    }
+    let expected = [symbol("005930"), symbol("NVDA")];
+    screen.wait("the list", |s| s.store.watched == expected);
+    screen.stop();
+    screen.start();
+    screen.wait("the list", |s| s.store.watched == expected);
+}
+
+#[test]
+fn small_charts_come_without_asking_and_large_ones_when_a_stock_is_opened() {
+    let screen = Screen::connected();
+    let day = |text: &str| (symbol(text), Interval::Day);
+    // For everything in the account, and for what the user watches.
+    screen.wait("small charts", |s| {
+        ["AAPL", "005930", "SPY"]
+            .iter()
+            .all(|t| s.store.candles.contains_key(&day(t)))
+    });
+    assert!(!screen.seen().store.candles.contains_key(&day("NVDA")));
+    let closes: Vec<Decimal> = (1..=450).map(Decimal::from).collect();
+    screen
+        .server
+        .world()
+        .daily
+        .insert("NVDA".into(), closes.clone());
+    screen.server.world().minutes = 500;
+    screen.send(Command::Watch(symbol("NVDA"), true));
+    screen.wait("one page", |s| {
+        s.store
+            .candles
+            .get(&day("NVDA"))
+            .is_some_and(|(c, _)| c.len() == 200)
+    });
+    screen.send(Command::Open(symbol("NVDA")));
+    screen.wait("more than a year", |s| {
+        s.store.candles[&day("NVDA")].0.len() > 390
+    });
+    let minute = (symbol("NVDA"), Interval::Minute);
+    screen.wait("a whole session", |s| {
+        s.store
+            .candles
+            .get(&minute)
+            .is_some_and(|(c, _)| c.len() > 390)
+    });
+    // Newer candles are added, and everything stays in order.
+    screen.server.world().set_clock("2026-07-02T23:40:00+09:00");
+    screen.wait("new minutes", |s| {
+        let last = s.store.candles[&minute].0.last().unwrap();
+        last.at >= time("2026-07-02T23:40:00+09:00")
+    });
+    let seen = screen.seen();
+    for key in [day("NVDA"), minute] {
+        let (candles, origin) = &seen.store.candles[&key];
+        assert!(candles.windows(2).all(|w| w[0].at < w[1].at), "{key:?}");
+        assert_eq!(*origin, Origin::Live);
+    }
+    assert_eq!(
+        seen.store.candles[&day("NVDA")].0.last().unwrap().close,
+        dec!(450)
+    );
+}
+
+#[test]
+fn a_chart_has_no_hole_after_a_long_sleep() {
+    let screen = Screen::connected();
+    screen.send(Command::Open(symbol("NVDA")));
+    let minute = (symbol("NVDA"), Interval::Minute);
+    screen.wait("minutes", |s| s.store.candles.contains_key(&minute));
+    // Three hours later the newest page doesn't reach back to the old one.
+    screen.server.world().set_clock("2026-07-03T02:30:00+09:00");
+    screen.wait("new minutes", |s| {
+        let last = s.store.candles[&minute].0.last().unwrap();
+        last.at >= time("2026-07-03T02:30:00+09:00")
+    });
+    let seen = screen.seen();
+    let candles = &seen.store.candles[&minute].0;
+    let step = chrono::Duration::minutes(1);
+    assert!(
+        candles.windows(2).all(|w| w[1].at - w[0].at == step),
+        "{}",
+        candles.len()
+    );
+}
+
+#[test]
+fn the_stock_on_screen_follows_every_trade() {
+    let screen = Screen::connected();
+    screen.send(Command::Open(symbol("AAPL")));
+    screen.server.wait("nothing", |_| true);
+    let start = std::time::Instant::now();
+    while !screen.server.is_heard("trade:us:AAPL") {
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let now = || screen.server.world().now().to_rfc3339();
+    let price = |s: &super::screen::Seen| s.store.quotes[&symbol("AAPL")].price;
+    // The list of prices is behind the socket for a while and doesn't undo it.
+    let old = time("2026-07-02T23:00:00+09:00");
+    screen.server.world().traded.insert("AAPL".into(), old);
+    screen.server.publish(
+        "trade:us:AAPL",
+        json!({"price": "201.5", "volume": "3", "timestamp": now()}),
+    );
+    screen.wait("the trade", |s| price(s) == dec!(201.5));
+    screen.rest();
+    assert_eq!(price(&screen.seen()), dec!(201.5));
+    let level = |price: &str| json!([{"price": price, "volume": "7"}]);
+    screen.server.publish(
+        "orderbook:us:AAPL",
+        json!({"timestamp": now(), "asks": level("201.6"), "bids": level("201.4")}),
+    );
+    screen.wait("the book", |s| {
+        s.store
+            .books
+            .get(&symbol("AAPL"))
+            .is_some_and(|b| b.asks[0].price == dec!(201.6))
+    });
+    // As long as it tells everything, the book isn't asked for.
+    let count = || asked(&screen, "/api/v1/orderbook").len();
+    let before = count();
+    screen.rest();
+    assert_eq!(count(), before);
+
+    // Without it everything goes on a little slower.
+    screen.server.set_deaf(true);
+    screen.server.cut();
+    screen.server.world().traded.clear();
+    screen
+        .server
+        .world()
+        .prices
+        .insert("AAPL".into(), dec!(203));
+    screen.wait("the price", |s| price(s) == dec!(203));
+    screen.wait("the book", |s| {
+        s.store.books[&symbol("AAPL")].asks[0].price == dec!(203.01)
+    });
+    assert!(count() > before);
+    screen.server.set_deaf(false);
+    let start = std::time::Instant::now();
+    while !screen.server.is_heard("trade:us:AAPL") {
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // Every list named all topics, as a new one replaces the one before.
+    let last = screen.server.declared().pop().unwrap();
+    assert_eq!(last.as_array().unwrap().len(), 5, "{last}");
+}
+
+#[test]
+fn warnings_of_the_broker_are_notices() {
+    let screen = Screen::connected();
+    let stock = symbol("035420");
+    let warning = json!([{"warningType": "INVESTMENT_WARNING", "exchange": "KRX",
+        "startDate": "2026-07-01", "endDate": null}]);
+    screen
+        .server
+        .world()
+        .warnings
+        .insert("035420".into(), warning);
+    screen.send(Command::Open(stock.clone()));
+    screen.wait("the notice", |s| {
+        s.store.filings.get(&stock).is_some_and(|f| !f.is_empty())
+    });
+    let notice = screen.seen().store.filings[&stock][0].clone();
+    assert_eq!(
+        (notice.kind, notice.source.as_str()),
+        (FilingKind::Notice, "토스증권")
+    );
+    assert_eq!(notice.title, "투자경고 종목 지정");
+    assert!(notice.is_critical && notice.url.is_none());
+    // Once it is over, an empty list says so.
+    screen.server.world().warnings.clear();
+    screen.wait("no notice", |s| s.store.filings[&stock].is_empty());
+}
+
+#[test]
+fn investors_are_only_known_for_korean_stocks() {
+    let screen = Screen::connected();
+    screen.send(Command::Open(symbol("005930")));
+    screen.wait("who bought", |s| {
+        s.store.flows.contains_key(&symbol("005930"))
+    });
+    let flows = screen.seen().store.flows[&symbol("005930")].clone();
+    assert_eq!(flows[0].foreigner, Some(won(119_900)));
+    assert_eq!(flows[0].individual, None);
+    screen.send(Command::Open(symbol("AAPL")));
+    screen.wait("nobody", |s| {
+        s.store
+            .flows
+            .get(&symbol("AAPL"))
+            .is_some_and(Vec::is_empty)
+    });
+    screen.rest();
+    assert!(asked(&screen, "/api/v1/stocks/AAPL/investor-trading").is_empty());
+}
+
+#[test]
+fn the_hours_of_both_markets_are_told_as_they_change() {
+    let screen = Screen::connected_at(EVENING);
+    let hours = |screen: &Screen| {
+        let hours = screen.seen().store.hours.clone();
+        hours
+            .iter()
+            .map(|h| (h.country, h.session, h.until.unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        (
+            Country::Us,
+            Session::Regular,
+            time("2026-07-03T05:00:00+09:00"),
+        ),
+        (
+            Country::Kr,
+            Session::Closed,
+            time("2026-07-03T08:00:00+09:00"),
+        ),
+    ];
+    assert_eq!(hours(&screen), expected);
+    screen.server.world().set_clock("2026-07-03T05:10:00+09:00");
+    screen.wait("the next session", |s| {
+        s.store.hours[0].session == Session::After
+    });
+    // The next day is a holiday in America only.
+    screen.server.world().set_clock("2026-07-03T10:00:00+09:00");
+    screen.wait("the Korean session", |s| {
+        s.store.hours[1].session == Session::Regular
+    });
+    let expected = (
+        Country::Us,
+        Session::Closed,
+        time("2026-07-06T09:00:00+09:00"),
+    );
+    assert_eq!(hours(&screen)[0], expected);
+}
+
+#[test]
+fn asking_for_new_data_asks_for_everything_that_is_shown() {
+    let screen = Screen::connected();
+    screen.rest();
+    let paths = [
+        "/api/v1/rankings",
+        "/api/v1/market-calendar/US",
+        "/api/v1/conditional-orders",
+    ];
+    let before = paths.map(|path| asked(&screen, path).len());
+    screen.send(Command::Refresh);
+    screen.server.wait("new answers", |w| {
+        let mut all = paths.iter().zip(before);
+        all.all(|(path, before)| w.calls("GET", path).len() > before)
+    });
+    // Nothing goes dark meanwhile.
+    let log = &screen.seen().log;
+    assert!(!log.iter().any(|e| matches!(e, Event::NoAccount)));
+}

@@ -161,6 +161,14 @@ pub fn side_name(side: Side) -> &'static str {
     }
 }
 
+/// For the screen.
+pub fn side_word(side: Side) -> &'static str {
+    match side {
+        Side::Buy => "매수",
+        Side::Sell => "매도",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Price {
     pub symbol: Symbol,
@@ -418,7 +426,8 @@ pub fn portfolio(result: &Value, cash: Money, usd_krw: Option<Decimal>, at: Time
             quantity,
             average_price: v.number("averagePurchasePrice").unwrap_or_default(),
             price,
-            value: of(value, ["amount", "amount"]).unwrap_or(quantity * price),
+            value: of(value, ["amount", "amount"])
+                .unwrap_or_else(|| quantity.saturating_mul(price)),
             profit: of(profit, ["amountAfterCost", "amount"]).unwrap_or_default(),
             profit_rate: of(profit, ["rateAfterCost", "rate"]).unwrap_or_default(),
             day_profit: of(day, ["amount", "amount"]).unwrap_or_default(),

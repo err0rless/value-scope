@@ -53,11 +53,15 @@ pub struct Entry {
     /// Won for a unit of the currency, when it was sent.
     pub rate: Decimal,
     /// What it counts for the day, in won. Nothing for a sale. The full amount until it is
-    /// known what was really bought.
+    /// known what was really bought. For a rule, what its order may cost.
     pub counted: Decimal,
     pub fate: Fate,
     /// Filled, canceled or refused, so it doesn't change any more.
     pub is_over: bool,
+    /// Everything was stopped before it was known whether it exists. If it does, it has to
+    /// be canceled.
+    #[serde(default)]
+    pub is_unwanted: bool,
     pub note: Option<String>,
 }
 
@@ -107,6 +111,8 @@ pub struct Journal {
     entries: Vec<Entry>,
     /// A day whose orders aren't all known, because the files were damaged.
     gap: Option<NaiveDate>,
+    /// That was found out at this start.
+    is_lost: bool,
 }
 
 impl Journal {
@@ -153,6 +159,7 @@ impl Journal {
             version: saved.version,
             entries,
             gap: saved.gap,
+            is_lost,
         };
         if is_lost {
             journal.gap = Some(limit_day(now));
@@ -213,15 +220,26 @@ impl Journal {
         self.entries.iter().find(|e| e.id() == Some(id))
     }
 
-    /// Everything that was sent, or may have been, on the day of this moment.
+    /// All orders that were sent, or may have been, on the day of this moment. Rules only
+    /// count once they have ordered something.
     pub fn usage(&self, now: Time) -> Usage {
         let day = limit_day(now);
-        let sent = self.entries.iter();
+        let sent = self.entries.iter().filter(|e| e.order().is_some());
         let sent = sent.filter(|e| limit_day(e.at) == day && e.fate != Fate::Unsent);
         sent.fold(Usage::default(), |sum, e| Usage {
             amount: sum.amount + e.counted,
             orders: sum.orders + 1,
         })
+    }
+
+    /// The clock of the computer may be wrong, so the day of a gap that was found at the start
+    /// is set again by the one of the broker.
+    pub fn date_gap(&mut self, now: Time) {
+        if self.is_lost && self.gap != Some(limit_day(now)) {
+            self.gap = Some(limit_day(now));
+            let _ = self.write(now);
+        }
+        self.is_lost = false;
     }
 
     /// Whether orders of this day are missing, so that the limits can't be checked.
@@ -264,6 +282,7 @@ pub mod tests {
             counted,
             fate: Fate::Sending,
             is_over: false,
+            is_unwanted: false,
             note: None,
         }
     }

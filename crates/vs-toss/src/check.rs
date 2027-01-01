@@ -346,8 +346,15 @@ fn enough(draft: &OrderDraft, currency: Currency, facts: &Facts, verdict: &mut V
 }
 
 /// What of the limits an order breaks. Asked when it is checked and again right before it
-/// is sent.
-pub fn over_limits(side: Side, won: Decimal, usage: Usage, limits: &Limits) -> Vec<String> {
+/// is sent. `reserved` is what rules at the broker may still order by themselves today:
+/// nobody asks this app when they do.
+pub fn over_limits(
+    side: Side,
+    won: Decimal,
+    usage: Usage,
+    reserved: Usage,
+    limits: &Limits,
+) -> Vec<String> {
     let mut broken = Vec::new();
     let show = |won| money(won, Currency::Krw);
     if won > limits.per_order {
@@ -357,17 +364,29 @@ pub fn over_limits(side: Side, won: Decimal, usage: Usage, limits: &Limits) -> V
             show(won)
         ));
     }
-    if side == Side::Buy && usage.amount + won > limits.per_day {
+    if side == Side::Buy && usage.amount + reserved.amount + won > limits.per_day {
+        let parts = [
+            ("이 주문", won),
+            ("오늘 쓴 금액", usage.amount),
+            ("켜 둔 규칙 몫", reserved.amount),
+        ];
+        let parts = parts.iter().filter(|(_, won)| !won.is_zero());
+        let parts: Vec<String> = parts
+            .map(|(what, won)| format!("{what} 약 {}", show(*won)))
+            .collect();
         broken.push(format!(
-            "하루 매수 한도 {}을 넘습니다. 오늘 이미 약 {}을 썼습니다. 한도는 매일 오전 8시에 \
-             새로 시작합니다.",
+            "하루 매수 한도 {}을 넘습니다. {}입니다. 한도는 매일 오전 8시에 새로 시작합니다.",
             show(limits.per_day),
-            show(usage.amount)
+            parts.join(", ")
         ));
     }
-    if usage.orders >= limits.orders_per_day {
+    if usage.orders + reserved.orders >= limits.orders_per_day {
+        let rules = match reserved.orders {
+            0 => String::new(),
+            count => format!(" 켜 둔 규칙 {count}개도 1회씩 포함합니다."),
+        };
         broken.push(format!(
-            "하루 주문 횟수 {}회를 모두 썼습니다. 횟수는 매일 오전 8시에 새로 시작합니다.",
+            "하루 주문 횟수 {}회를 모두 썼습니다.{rules} 횟수는 매일 오전 8시에 새로 시작합니다.",
             limits.orders_per_day
         ));
     }
@@ -655,12 +674,28 @@ mod tests {
     fn limits_count_sales_only_as_a_number() {
         let limits = Limits::default();
         let used = |amount, orders| Usage { amount, orders };
-        let broken = |side, won, usage| over_limits(side, won, usage, &limits).len();
+        let none = Usage::default();
+        let broken = |side, won, usage| over_limits(side, won, usage, none, &limits).len();
         assert_eq!(broken(Side::Buy, dec!(100_000), used(dec!(200_000), 9)), 0);
         assert_eq!(broken(Side::Buy, dec!(100_001), used(dec!(100_000), 0)), 1);
         assert_eq!(broken(Side::Buy, dec!(100_000), used(dec!(200_001), 0)), 1);
         assert_eq!(broken(Side::Sell, dec!(100_000), used(dec!(300_000), 9)), 0);
         assert_eq!(broken(Side::Sell, dec!(1), used(dec!(0), 10)), 1);
         assert_eq!(broken(Side::Sell, dec!(100_001), used(dec!(0), 0)), 1);
+    }
+
+    #[test]
+    fn rules_at_the_broker_keep_their_part_of_the_limits() {
+        let limits = Limits::default();
+        let used = |amount, orders| Usage { amount, orders };
+        let broken =
+            |won, usage, rules| over_limits(Side::Buy, won, usage, rules, &limits).join(" ");
+        let rules = used(dec!(150_000), 2);
+        assert_eq!(broken(dec!(50_000), used(dec!(100_000), 7), rules), "");
+        let why = broken(dec!(50_001), used(dec!(100_000), 7), rules);
+        let parts = "이 주문 약 50,001원, 오늘 쓴 금액 약 100,000원, 켜 둔 규칙 몫 약 150,000원";
+        assert!(why.contains(parts), "{why}");
+        let why = broken(dec!(1), used(dec!(0), 8), rules);
+        assert!(why.contains("규칙 2개"), "{why}");
     }
 }
