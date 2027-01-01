@@ -13,7 +13,7 @@
 | Economic news | RSS of Yonhap News, Hankyung, Maeil Business Newspaper, the Bank of Korea, the Federal Reserve and the Bureau of Economic Analysis | None |
 | News about a stock | RSS search of Google News | None |
 
-`docs/toss/` is a local copy of the API documents and isn't in the repository. Get it with:
+`docs/toss/` is a local copy of the API documents and isn't in the repository. If it is there, the tests compare every order and rule that they send with the schemas in it. Otherwise they say so and go on. Get it with:
 
 ```sh
 mkdir -p docs/toss && cd docs/toss

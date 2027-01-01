@@ -1,21 +1,42 @@
 //! Looks at what the app sends with the eyes of the API: by the schemas in its own documents.
+//! Those aren't in the repository. Whoever doesn't have them tests without that look.
 
+use std::io::Write;
 use std::sync::OnceLock;
 
 use chrono::NaiveDate;
 use serde_json::Value;
 
-const DOCUMENT: &str = include_str!("../../../../docs/toss/latest_openapi.json");
+const DOCUMENT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/toss/latest_openapi.json"
+);
+
+fn schemas() -> Option<&'static Value> {
+    static ALL: OnceLock<Option<Value>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let Ok(text) = std::fs::read_to_string(DOCUMENT) else {
+            // Not with a macro, as the output of tests that pass isn't shown.
+            let _ = writeln!(
+                std::io::stderr(),
+                "note: {DOCUMENT} is missing, so requests aren't compared with the schemas of the API"
+            );
+            return None;
+        };
+        let mut whole: Value = serde_json::from_str(&text).unwrap();
+        Some(whole["components"]["schemas"].take())
+    });
+    all.as_ref()
+}
 
 fn schema(name: &str) -> &'static Value {
-    static ALL: OnceLock<Value> = OnceLock::new();
-    let all = ALL.get_or_init(|| serde_json::from_str(DOCUMENT).unwrap());
-    &all["components"]["schemas"][name]
+    &schemas().expect("looked for before")[name]
 }
 
 /// What is wrong with a body, with the path to it.
 pub fn trouble(name: &str, body: &Value) -> Option<String> {
-    look(schema(name), body, "").err().or_else(|| match name {
+    let found = schemas().and_then(|all| look(&all[name], body, "").err());
+    found.or_else(|| match name {
         "OrderCreateRequest" => priced(body, "price"),
         "ConditionalOrderCreateRequest" => conditional(body),
         _ => None,
@@ -151,6 +172,9 @@ fn conditional(body: &Value) -> Option<String> {
 #[test]
 fn bodies_that_the_api_refuses_are_found() {
     use serde_json::json;
+    if schemas().is_none() {
+        return;
+    }
     let order = json!({"symbol": "AAPL", "side": "BUY", "orderType": "LIMIT", "price": "190",
         "quantity": "1", "clientOrderId": "vs-1"});
     assert_eq!(trouble("OrderCreateRequest", &order), None);
