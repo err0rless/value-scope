@@ -13,7 +13,7 @@ const HEART: &[&str] = &[
 ];
 
 /// Removes `<tag …>…</tag>` with everything inside, which isn't meant to be read.
-fn without(text: &str, tag: &str) -> String {
+pub fn without(text: &str, tag: &str) -> String {
     // Lowercase letters of ASCII have the same length, so positions fit both.
     let lower = text.to_ascii_lowercase();
     let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
@@ -32,7 +32,7 @@ fn without(text: &str, tag: &str) -> String {
 
 /// Removes tags that only change how letters look. They may be in the middle of a word, where
 /// other tags become spaces.
-fn joined(text: &str) -> String {
+pub fn joined(text: &str) -> String {
     const LOOKS: &[&str] = &["span", "font", "b", "i", "u", "strong", "em"];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -167,6 +167,37 @@ pub fn press_release(index: &[u8]) -> Option<String> {
     names.into_iter().find(is_release).map(String::from)
 }
 
+/// The pages of a filing that are long enough for a table of figures, those first that sound
+/// like one.
+pub fn pages(index: &[u8]) -> Vec<String> {
+    const SIZES: std::ops::Range<usize> = 20_000..8_000_000;
+    let index: serde_json::Value = serde_json::from_slice(index).unwrap_or_default();
+    let files = index["directory"]["item"].as_array();
+    let page = |file: &serde_json::Value| {
+        let name = file["name"].as_str()?;
+        let size: usize = file["size"].as_str()?.parse().ok()?;
+        let lower = name.to_ascii_lowercase();
+        let is_plain = lower
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        // The SEC makes `R2.htm` and the index itself.
+        let is_made = lower.contains("-index")
+            || lower
+                .strip_prefix('r')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        let is_page = lower.ends_with(".htm") && is_plain && !is_made;
+        let sounds = [
+            "financ", "result", "earn", "report", "ex99", "ex-99", "guidance",
+        ]
+        .iter()
+        .any(|word| lower.contains(word));
+        (is_page && SIZES.contains(&size)).then(|| (!sounds, name.to_owned()))
+    };
+    let mut pages: Vec<_> = files.into_iter().flatten().filter_map(page).collect();
+    pages.sort_by_key(|(rank, _)| *rank);
+    pages.into_iter().map(|(_, name)| name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +283,17 @@ mod tests {
     fn the_press_release_is_found() {
         let index = br#"{"directory":{"item":[{"name":"a8k.htm"},{"name":"../ex99.htm"},{"name":"a-ex991.htm"}]}}"#;
         assert_eq!(press_release(index).as_deref(), Some("a-ex991.htm"));
+    }
+
+    #[test]
+    fn only_pages_with_room_for_figures_are_read() {
+        let index = br#"{"directory":{"item":[
+            {"name":"0001-26-1-index.htm","size":"90000"}, {"name":"R2.htm","size":"90000"},
+            {"name":"6k.htm","size":"9000"}, {"name":"slides.htm","size":"40000"},
+            {"name":"financial-statements.htm","size":"28110"}, {"name":"book.htm","size":"90000000"},
+            {"name":"../results.htm","size":"40000"}, {"name":"logo.jpg","size":"40000"}
+        ]}}"#;
+        assert_eq!(pages(index), ["financial-statements.htm", "slides.htm"]);
+        assert!(pages(b"not json").is_empty());
     }
 }

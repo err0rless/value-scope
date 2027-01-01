@@ -1,10 +1,12 @@
 //! Figures and filings of the stock on screen.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -18,12 +20,14 @@ use crate::dart::{Dart, Trouble};
 use crate::document;
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
+use crate::quarterly::{self, Told, What};
 use crate::statements::{Statements, assess};
 use crate::{Emit, Input, Settings, economy, sec};
 
 const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
 const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
+const FOREVER: Duration = Duration::MAX;
 const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
 const RATIOS_EVERY: Duration = Duration::from_secs(5);
@@ -120,6 +124,7 @@ struct American {
     cik: u32,
     filings: Vec<Filing>,
     reports: Vec<sec::Report>,
+    releases: Vec<sec::Release>,
 }
 
 #[derive(Deserialize)]
@@ -384,6 +389,7 @@ impl Desk<'_> {
         let company = American {
             cik,
             reports: found.reports(cik),
+            releases: found.releases(cik, now().date_naive()),
             filings: sec::filings(found, symbol, cik),
         };
         self.american
@@ -393,7 +399,12 @@ impl Desk<'_> {
 
     /// What the SEC has collected, and what only the reports themselves say.
     fn american_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
-        let American { cik, reports, .. } = self.american(symbol)?;
+        let American {
+            cik,
+            reports,
+            releases,
+            ..
+        } = self.american(symbol)?;
         let path = format!("api/xbrl/companyfacts/CIK{cik:010}.json");
         let mut facts: sec::Facts = self.ask_sec(&path)?;
         let mut unread = None;
@@ -405,9 +416,17 @@ impl Desk<'_> {
             }
         }
         let told = facts.receipt();
-        let (mut statements, currency) = sec::statements(facts, symbol)?;
-        // Only those from abroad file this form, and only their stocks may be receipts.
         let annual = reports.iter().find(|r| r.form != "10-Q");
+        let (mut statements, currency) = sec::statements(facts.clone(), symbol, &[])?;
+        // Those from abroad tell the SEC the numbers of a year only. Their quarters stand in
+        // what they publish.
+        let is_abroad = annual.is_some_and(|r| r.form != "10-K");
+        let is_old = |end: NaiveDate| (now().date_naive() - end).num_days() > 110;
+        if is_abroad && statements.as_of.is_none_or(is_old) && !self.kept.sec_contact.is_empty() {
+            let pages = self.pages(releases, &currency);
+            statements = sec::statements(facts, symbol, &pages)?.0;
+        }
+        // Only those from abroad file this form, and only their stocks may be receipts.
         if let Some(report) = annual.filter(|r| r.form == "20-F") {
             let told = told.or_else(|| sec::known_receipt(symbol));
             let told = told.or_else(|| {
@@ -433,6 +452,54 @@ impl Desk<'_> {
             statements.is_behind = true;
         }
         Ok(statements)
+    }
+
+    /// What the releases of a company tell of its quarters, newest first.
+    fn pages(&self, releases: Vec<sec::Release>, currency: &str) -> Vec<Vec<Told>> {
+        /// Two years of quarters, as each release sets them against the year before.
+        const ENOUGH: usize = 8;
+        /// Most companies publish much else. What has been read once is kept.
+        const MOST: usize = 40;
+        let mut all: Vec<(NaiveDate, Vec<Told>)> = Vec::new();
+        let mut quarters = HashSet::new();
+        let mut asked = 0;
+        for release in releases {
+            let name = format!("sec-told-{}-{}", quarterly::VERSION, release.number);
+            let told = self.cache.get::<Vec<Told>>(&name, FOREVER).or_else(|| {
+                asked += 1;
+                let told = (asked <= MOST).then(|| self.release(&release, currency))??;
+                self.cache.put(&name, &told);
+                Some(told)
+            });
+            let Some(told) = told.filter(|told| !told.is_empty()) else {
+                continue;
+            };
+            let sales = told.iter().filter(|t| t.what == What::Revenue);
+            quarters.extend(sales.filter(|t| t.months == Some(3)).map(|t| t.end));
+            all.push((release.filed, told));
+            if quarters.len() >= ENOUGH {
+                break;
+            }
+        }
+        all.sort_by_key(|(filed, _)| Reverse(*filed));
+        all.into_iter().map(|(_, told)| told).collect()
+    }
+
+    /// None if it could not be asked for.
+    fn release(&self, release: &sec::Release, currency: &str) -> Option<Vec<Told>> {
+        /// A release has an appendix or two.
+        const MOST: usize = 4;
+        let get = |file: &str| {
+            // The SEC wants to be asked ten times a second at most.
+            std::thread::sleep(Duration::from_millis(60));
+            self.sec_document(&format!("{}/{file}", release.folder))
+                .ok()
+        };
+        let mut all = Vec::new();
+        for name in document::pages(&get("index.json")?).iter().take(MOST) {
+            all.extend(quarterly::read(&get(name)?, currency, release.filed));
+        }
+        Some(all)
     }
 
     /// Unlike the figures, documents are only for those who say how to reach them.
@@ -749,7 +816,10 @@ mod tests {
     #[ignore = "uses the internet"]
     fn real_ratios() {
         let var = |name| std::env::var(name).unwrap();
+        // With `VS_KEPT=…` what has been read stays there.
+        let kept = std::env::var_os("VS_KEPT").map(PathBuf::from);
         let dir = std::env::temp_dir().join(format!("value-scope-far-{}", std::process::id()));
+        let dir = kept.clone().unwrap_or(dir);
         let emit: Emit = Arc::new(|_| {});
         let settings = Settings {
             dir: dir.clone(),
@@ -768,6 +838,12 @@ mod tests {
                     continue;
                 }
             };
+            for q in s.years.iter().rev().take(1).chain(&s.quarters) {
+                println!(
+                    "  {} {:?} {:?} {:?}",
+                    q.period, q.revenue, q.operating_income, q.net_income
+                );
+            }
             let f = assess(&s, &symbol, price.parse().unwrap(), None);
             println!(
                 "{symbol} {} to {:?}: cap {:?} eps {:?} per {:?} pbr {:?} psr {:?} ev/ebitda {:?} \
@@ -795,7 +871,9 @@ mod tests {
                 f.notes
             );
         }
-        let _ = std::fs::remove_dir_all(dir);
+        if kept.is_none() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Keeps the latest annual and quarterly reports in a directory for `reports_look`:

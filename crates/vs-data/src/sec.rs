@@ -5,21 +5,22 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use vs_core::{Basis, Currency, Figures, Filing, FilingKind, Origin, Symbol};
 
 use crate::instance;
+use crate::quarterly::{Told, What};
 use crate::statements::{Statements, UNKNOWN_EBITDA, add, derive, subtract};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Facts {
     #[serde(default)]
     facts: HashMap<String, HashMap<String, Concept>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Concept {
     #[serde(default)]
     units: HashMap<String, Vec<Fact>>,
@@ -432,6 +433,20 @@ impl Series {
                 quarters.insert(span.1, quarter);
             }
         }
+        // Some tell three quarters alone and then the whole year.
+        for (span, value) in &self.flows {
+            if !is_year(*span) || quarters.keys().any(|end| near(*end, span.1, 8)) {
+                continue;
+            }
+            let inside = quarters.range(span.0 + Duration::days(60)..span.1);
+            let inside: Vec<Decimal> = inside.map(|(_, value)| *value).collect();
+            if let [first, second, third] = inside[..] {
+                let sum = first.checked_add(second).and_then(|v| v.checked_add(third));
+                if let Some(quarter) = sum.and_then(|sum| value.checked_sub(sum)) {
+                    quarters.insert(span.1, quarter);
+                }
+            }
+        }
         quarters
     }
 }
@@ -772,6 +787,175 @@ impl Book {
     }
 }
 
+/// The names that a number from the pages of a company may go by.
+fn names(what: What) -> &'static [&'static str] {
+    match what {
+        What::Revenue => REVENUE,
+        What::Cost => COST,
+        What::Gross => GROSS,
+        What::Research => RESEARCH,
+        What::Operating => OPERATING,
+        What::Taxes => TAXES,
+        What::Income => &INCOME[..2],
+        What::Whole => &["ProfitLoss", "NetIncomeLoss"],
+        What::Shares => SHARES,
+        What::Depreciation => DEPRECIATION,
+        What::Worn => &["Depreciation"],
+        What::Amortized => &["AmortizationOfIntangibleAssets"],
+        What::CashFlow => CASH_FLOW,
+        What::Invested => INVESTED,
+        What::Dividends => DIVIDENDS,
+        What::Buybacks => BUYBACKS,
+        What::Cash => &["CashAndCashEquivalentsAtCarryingValue"],
+        What::Investments => INVESTMENTS,
+        What::CurrentAssets => &["AssetsCurrent"],
+        What::Assets => &["Assets"],
+        What::CurrentLiabilities => &["LiabilitiesCurrent"],
+        What::Liabilities => &["Liabilities"],
+        What::Equity => &["StockholdersEquity"],
+    }
+}
+
+/// How many times larger or smaller sales and income may be than in the last year.
+const WIDEST: Decimal = Decimal::from_parts(6, 0, 0, false, 0);
+
+/// What numbers may be counted in.
+const UNITS: [Decimal; 3] = [
+    Decimal::ONE,
+    Decimal::from_parts(1_000, 0, 0, false, 0),
+    Decimal::from_parts(1_000_000, 0, 0, false, 0),
+];
+
+/// Whether two numbers are of the same size.
+fn is_like(value: Decimal, expected: Decimal, by: Decimal) -> bool {
+    let (value, expected) = (value.abs(), expected.abs());
+    value < expected.saturating_mul(by) && value.saturating_mul(by) > expected
+}
+
+impl Book {
+    /// How a figure was called in the last business year, and what it was.
+    fn expected(&self, what: What, year: NaiveDate) -> Option<(&'static str, Decimal)> {
+        names(what).iter().find_map(|name| {
+            let series = self.series(name)?;
+            let value = if what.is_level() {
+                series.levels.get(&year).copied()
+            } else {
+                series.years().get(&year).copied()
+            };
+            Some((*name, value?))
+        })
+    }
+
+    /// Adds what a company told on its pages. `year` is the last day of the last business year
+    /// that the SEC has numbers of. They show what to expect, as a table may be about
+    /// a part of the company, and a heading may have been misread.
+    fn tell(&mut self, told: &[Told], year: NaiveDate) {
+        let sales: Vec<&Told> = told.iter().filter(|t| t.what == What::Revenue).collect();
+        // Each quarter ends some months after the year did.
+        let is_quarter_end = |end: NaiveDate| {
+            let end = end + Duration::days(8);
+            let months = (end.year() - year.year()) * 12 + end.month() as i32;
+            let months = (months - (year + Duration::days(8)).month() as i32).rem_euclid(12);
+            months % 3 == 0 && end.day() <= 17
+        };
+        // The same sales twice belong to the longer period, and else to the one told first.
+        let is_repeated = |i: usize, t: &Told| {
+            let mut others = sales.iter().enumerate();
+            others.any(|(j, other)| {
+                let is_better = other.months > t.months || (other.months == t.months && j < i);
+                other.value == t.value && is_better
+            })
+        };
+        // Novartis calls its sales by a name of its own.
+        let anchors = [What::Revenue, What::Operating, What::Income, What::Whole];
+        let anchors = anchors.map(|what| (what, self.expected(what, year)));
+        let is_expected = |t: &Told, unit: Decimal| {
+            let of_year = anchors.iter().find(|(what, _)| *what == t.what);
+            let of_year = of_year.and_then(|(_, of_year)| of_year.as_ref());
+            let of_year = of_year.zip(t.months).map(|((_, value), months)| {
+                let months = Decimal::from(months) / Decimal::from(12);
+                *value * months
+            });
+            let value = t.value.checked_mul(unit);
+            let both = value.zip(of_year);
+            both.is_some_and(|(value, of_year)| is_like(value, of_year, WIDEST))
+        };
+        // Some say in which unit they count where nobody looks for it.
+        let mut bare = told.iter().filter(|t| t.is_bare);
+        let bare = bare.find_map(|t| UNITS.into_iter().find(|unit| is_expected(t, *unit)));
+        let unit = |t: &Told| if t.is_bare { bare } else { Some(Decimal::ONE) };
+        let of_period = |what: What, months: Option<u32>, end: NaiveDate| {
+            let mut told = told.iter();
+            told.find(|t| (t.what, t.months, t.end) == (what, months, end))
+        };
+        // The periods that hold together.
+        let sound = sales.iter().enumerate().filter(|(i, sale)| {
+            let known = anchors.iter().filter(|(_, of_year)| of_year.is_some());
+            let mut known = known.filter_map(|(what, _)| of_period(*what, sale.months, sale.end));
+            let is_sound = known
+                .next()
+                .is_some_and(|anchor| unit(anchor).is_some_and(|unit| is_expected(anchor, unit)));
+            is_sound && is_quarter_end(sale.end) && !is_repeated(*i, sale)
+        });
+        let periods: Vec<_> = sound.map(|(_, sale)| (sale.months, sale.end)).collect();
+        if periods.is_empty() {
+            return;
+        }
+        let mut counted = Vec::new();
+        for t in told {
+            let of_year = self.expected(t.what, year);
+            let is_sound = if t.what.is_level() {
+                is_quarter_end(t.end)
+            } else {
+                periods.contains(&(t.months, t.end))
+            };
+            if !is_sound {
+                continue;
+            }
+            let value = if t.what == What::Shares {
+                // The line may be about earnings per share.
+                let mut all = UNITS.iter().filter_map(|unit| t.value.checked_mul(*unit));
+                let near = Decimal::new(14, 1);
+                let value = all.find(|v| of_year.is_some_and(|(_, y)| is_like(*v, y, near)));
+                let value = value.filter(|_| !counted.contains(&(t.months, t.end)));
+                if value.is_some() {
+                    counted.push((t.months, t.end));
+                }
+                value
+            } else {
+                unit(t).and_then(|unit| t.value.checked_mul(unit))
+            };
+            // Without other costs next to them nothing tells that a minus means paid taxes.
+            let value = value.map(|value| {
+                let of = |what| of_period(what, t.months, t.end).map(|t| t.value);
+                let is_less = of(What::Whole) < of(What::Operating) && of(What::Whole).is_some();
+                if t.what == What::Taxes && is_less && value.is_sign_negative() {
+                    -value
+                } else {
+                    value
+                }
+            });
+            let Some(value) = value else { continue };
+            let name = of_year.map_or(names(t.what)[0], |(name, _)| name);
+            let series = self.0.entry(name.to_owned()).or_default();
+            let Some(start) = t.start() else {
+                series.levels.entry(t.end).or_insert(value);
+                continue;
+            };
+            let mut known = series.flows.keys();
+            if known.any(|(from, to)| near(*from, start, 8) && near(*to, t.end, 8)) {
+                continue;
+            }
+            series.flows.insert((start, t.end), value);
+            // A year that is over, before its annual report is out.
+            let days = (t.end - year).num_days();
+            if t.months == Some(12) && days > 300 && near(t.end, year + Duration::days(365), 10) {
+                series.year_ends.insert(t.end);
+            }
+        }
+    }
+}
+
 /// Quarters for five years of prices, and the one before.
 const PAST: usize = 22;
 
@@ -782,7 +966,13 @@ enum Period {
 }
 
 /// In the currency that the company reports in, which comes with them.
-pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String), String> {
+///
+/// `pages` is what the company told in between, newest first, where the SEC has no numbers.
+pub fn statements(
+    facts: Facts,
+    symbol: &Symbol,
+    pages: &[Vec<Told>],
+) -> Result<(Statements, String), String> {
     let standard = facts.standard();
     let mut facts = facts.facts;
     let Some(known) = standard.and_then(|name| facts.remove(name)) else {
@@ -812,11 +1002,24 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
         }
     }
 
-    let end = INCOME
+    let last_end = |book: &Book| {
+        let ends = INCOME
+            .iter()
+            .filter_map(|name| book.series(name)?.last_end());
+        ends.max().ok_or("공시에서 손익계산서를 찾지 못했습니다.")
+    };
+    // The last day that the SEC has numbers of.
+    let collected = last_end(&book)?;
+    let years = INCOME
         .iter()
-        .filter_map(|name| book.series(name)?.last_end())
-        .max()
-        .ok_or("공시에서 손익계산서를 찾지 못했습니다.")?;
+        .filter_map(|name| book.series(name)?.years().into_keys().last());
+    if let Some(year) = years.max() {
+        for page in pages {
+            book.tell(page, year);
+        }
+    }
+    let end = last_end(&book)?;
+    let is_told = end > collected + Duration::days(8);
     let mut notes = Vec::new();
 
     let last = |names: &[&str]| book.four_quarters(names, end);
@@ -831,8 +1034,49 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
     }
     latest.dividends = book.paid(DIVIDENDS, end);
     latest.buybacks = book.paid(BUYBACKS, end);
+    if is_told {
+        // A page tells less than a report. What it leaves out is taken from the report, if it
+        // is only set against the price.
+        let before = book.figures(String::new(), collected, |names| {
+            book.four_quarters(names, collected)
+        });
+        let (paid, bought) = (
+            book.paid(DIVIDENDS, collected),
+            book.paid(BUYBACKS, collected),
+        );
+        let mut older = Vec::new();
+        let mut take =
+            |name: &'static str, value: &mut Option<Decimal>, before: Option<Decimal>| {
+                if value.is_none() && before.is_some() {
+                    *value = before;
+                    older.push(name);
+                }
+            };
+        take("감가상각비", &mut latest.depreciation, before.depreciation);
+        if latest.operating_cash_flow.is_none() || latest.capital_expenditure.is_none() {
+            latest.operating_cash_flow = None;
+            latest.capital_expenditure = None;
+            take(
+                "현금흐름",
+                &mut latest.operating_cash_flow,
+                before.operating_cash_flow,
+            );
+            latest.capital_expenditure = before.capital_expenditure;
+        }
+        take("배당", &mut latest.dividends, paid);
+        take("자사주 매입", &mut latest.buybacks, bought);
+        if !older.is_empty() {
+            let day = collected.format("%Y년 %-m월");
+            notes.push(format!(
+                "{}은 분기 자료에 없어 {day}까지의 1년을 기준으로 했습니다.",
+                older.join(", ")
+            ));
+        }
+        derive(&mut latest);
+    }
     // A statement of cash flows without such a line means that there was nothing.
     if latest.operating_cash_flow.is_some() {
+        let end = if is_told { collected } else { end };
         if latest.dividends.is_none() && !book.has_any(end, |name| name.contains("Dividend")) {
             latest.dividends = Some(Decimal::ZERO);
         }
@@ -871,17 +1115,25 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
     };
     let years = ends(Period::Year, 6);
     let mut past = ends(Period::Quarter, PAST);
-    let mut quarters = past[past.len().saturating_sub(8)..].to_vec();
+    // Without one in between, the others would look as if they followed each other.
+    let apart = |pair: &[NaiveDate]| (pair[1] - pair[0]).num_days() > 110;
+    let first = past.windows(2).rposition(apart).map_or(0, |i| i + 1);
+    let mut quarters = past[first.max(past.len().saturating_sub(8))..].to_vec();
     // Companies from abroad mostly file a year only. Old quarters say nothing about now.
     if past
         .last()
         .is_none_or(|last| *last + Duration::days(300) < end)
     {
-        latest.period = end.format("%Y.%m").to_string();
-        notes.push(
-            "분기 실적은 SEC에 숫자 자료로 올라오지 않아 마지막 사업연도를 기준으로 계산했습니다."
-                .into(),
-        );
+        if years.iter().any(|year| near(*year, end, 8)) {
+            latest.period = end.format("%Y.%m").to_string();
+            notes.push(
+                "SEC에 낸 문서에서 분기 손익을 찾지 못해 마지막 사업연도를 기준으로 계산했습니다."
+                    .into(),
+            );
+        } else {
+            latest.period = "최근 1년".into();
+            notes.push("분기 손익이 없어 반기 실적으로 최근 1년을 계산했습니다.".into());
+        }
         past.clone_from(&years);
         quarters.clear();
     }
@@ -917,7 +1169,15 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
             figures
         }
     };
-    let level = |name| book.level(name, end);
+    // The press learns of sales before anybody counts what there is.
+    let counted = if is_told && book.equity(end).is_none() {
+        let days = book.series("StockholdersEquity").into_iter();
+        let mut days = days.flat_map(|series| series.levels.keys().rev());
+        days.find(|day| **day < end).copied().unwrap_or(end)
+    } else {
+        end
+    };
+    let level = |name| book.level(name, counted);
     let assets = level("Assets");
     let whole = level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest");
     let liabilities = level("Liabilities")
@@ -932,7 +1192,17 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
         }
         cash.checked_add(invested.unwrap_or_default())
     });
-    let debt = book.debt(end, &mut notes);
+    let debt = if is_told {
+        // The lines of a page have too many names to tell what is missing.
+        let debt = book.debt(collected, &mut notes);
+        if debt.is_some() {
+            let day = collected.format("%Y년 %-m월");
+            notes.push(format!("차입금은 {day} 말 기준입니다."));
+        }
+        debt
+    } else {
+        book.debt(end, &mut notes)
+    };
     let is_two_priced = matches!(symbol.as_str(), "BRK.B" | "BRK.A");
     if is_two_priced {
         notes.push("종류별로 가치가 다른 주식이 있어 주당 지표가 정확하지 않습니다.".into());
@@ -946,7 +1216,7 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
             .map(of_period(Period::Quarter))
             .collect(),
         history,
-        equity: book.equity(end),
+        equity: book.equity(counted),
         assets,
         liabilities,
         current_assets: level("AssetsCurrent"),
@@ -958,6 +1228,8 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String),
             None
         } else {
             book.shares(end)
+                .or_else(|| count(end))
+                .or_else(|| book.shares(collected))
         },
         source: "SEC EDGAR".into(),
         as_of: Some(end),
@@ -1004,6 +1276,45 @@ impl Submissions {
         let all = all.form.iter().enumerate();
         all.filter_map(report).take(2 * LATE).collect()
     }
+
+    /// What a company from abroad filed in the last months that is long enough for the figures
+    /// of a quarter, those first that say which period they are about.
+    pub fn releases(&self, cik: u32, today: NaiveDate) -> Vec<Release> {
+        /// A letter and a page, without any pictures or tables.
+        const SHORT: u64 = 150_000;
+        let all = &self.filings.recent;
+        let release = |(i, form): (usize, &String)| {
+            if form != "6-K" || all.size.get(i).is_some_and(|size| *size < SHORT) {
+                return None;
+            }
+            let filed: NaiveDate = all.filing_date.get(i)?.parse().ok()?;
+            if (today - filed).num_days() > 480 {
+                return None;
+            }
+            let about: Option<NaiveDate> = all.report_date.get(i).and_then(|d| d.parse().ok());
+            let is_period = about.is_some_and(|day| (filed - day).num_days() > 8);
+            let number = all.accession_number.get(i)?;
+            let release = Release {
+                number: number.clone(),
+                filed,
+                folder: address(cik, number, "").trim_end_matches('/').to_owned(),
+            };
+            Some((!is_period, release))
+        };
+        let all = all.form.iter().enumerate();
+        let mut all: Vec<_> = all.filter_map(release).collect();
+        all.sort_by_key(|(is_unsure, _)| *is_unsure);
+        all.into_iter().map(|(_, release)| release).collect()
+    }
+}
+
+/// Something that a company from abroad told.
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub number: String,
+    pub filed: NaiveDate,
+    /// The address of what belongs to it.
+    pub folder: String,
 }
 
 #[derive(Deserialize)]
@@ -1023,6 +1334,8 @@ struct Columns {
     primary_document: Vec<String>,
     #[serde(default)]
     report_date: Vec<String>,
+    #[serde(default)]
+    size: Vec<u64>,
     #[serde(default, rename = "isInlineXBRL")]
     is_inline_xbrl: Vec<u8>,
 }
@@ -1223,7 +1536,7 @@ mod tests {
 
     /// Without the currency, which is the dollar in most tests.
     fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
-        super::statements(facts, symbol).map(|(statements, _)| statements)
+        super::statements(facts, symbol, &[]).map(|(statements, _)| statements)
     }
 
     #[test]
@@ -1260,7 +1573,7 @@ mod tests {
             },
         } }))
         .unwrap();
-        let (s, currency) = super::statements(facts, &Symbol::new("TSM")).unwrap();
+        let (s, currency) = super::statements(facts, &Symbol::new("TSM"), &[]).unwrap();
         assert_eq!(currency, "TWD");
         assert_eq!(s.latest.period, "2025.12");
         assert_eq!(s.latest.net_income, Some(dec!(900)));
@@ -1271,6 +1584,157 @@ mod tests {
         assert_eq!(s.debt, Some(dec!(600)));
         assert_eq!(s.years.len(), 2);
         assert!(s.quarters.is_empty());
+    }
+
+    fn told(what: What, months: u32, end: &str, value: i64) -> Told {
+        Told {
+            what,
+            months: (months > 0).then_some(months),
+            end: end.parse().unwrap(),
+            value: value.into(),
+            is_bare: false,
+        }
+    }
+
+    /// A company that tells the SEC the numbers of 2025, and the rest only on its pages.
+    fn from_abroad(pages: &[Vec<Told>]) -> Statements {
+        let year = |val: i64| {
+            json!({ "units": { "EUR": [
+                { "start": "2025-01-01", "end": "2025-12-31", "val": val, "form": "20-F" }
+            ] } })
+        };
+        let facts: Facts = serde_json::from_value(json!({ "facts": { "ifrs-full": {
+            "Revenue": year(4_000_000_000),
+            "ProfitLoss": year(800_000_000),
+            "ProfitLossFromOperatingActivities": year(1_000_000_000),
+            "DepreciationExpense": year(100_000_000),
+            "CashFlowsFromUsedInOperatingActivities": year(900_000_000),
+            "EquityAttributableToOwnersOfParent": { "units": { "EUR": [
+                { "end": "2025-12-31", "val": 5_000_000_000_i64, "form": "20-F" }
+            ] } },
+        } } }))
+        .unwrap();
+        super::statements(facts, &Symbol::new("X"), pages)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn quarters_come_from_what_a_company_publishes() {
+        let quarter = |end: &str, sales: i64, income: i64| {
+            [
+                told(What::Revenue, 3, end, sales * 1_000_000),
+                told(What::Whole, 3, end, income * 1_000_000),
+            ]
+        };
+        let third = [
+            quarter("2026-09-27", 1500, 400),
+            quarter("2025-09-28", 1000, 200),
+        ];
+        let mut third = third.concat();
+        third.push(told(What::Equity, 0, "2026-09-27", 6_000_000_000));
+        let second = [
+            quarter("2026-06-28", 1300, 300),
+            quarter("2025-06-29", 1000, 200),
+        ];
+        let first = [
+            quarter("2026-03-29", 1100, 250),
+            quarter("2025-03-30", 900, 150),
+        ];
+        // The half year below a heading that was misread, and a part of the company.
+        let wrong = [
+            quarter("2026-08-05", 2400, 550),
+            quarter("2024-12-31", 2, 1),
+        ];
+        let s = from_abroad(&[third, second.concat(), first.concat(), wrong.concat()]);
+        let quarters = s
+            .quarters
+            .iter()
+            .map(|q| (q.period.as_str(), q.revenue.unwrap()));
+        let quarters: Vec<_> = quarters.map(|(at, v)| (at, v / dec!(1_000_000))).collect();
+        assert_eq!(
+            quarters,
+            [
+                ("2025.03", dec!(900)),
+                ("2025.06", dec!(1000)),
+                ("2025.09", dec!(1000)),
+                // What is left of the year.
+                ("2025.12", dec!(1100)),
+                ("2026.03", dec!(1100)),
+                ("2026.06", dec!(1300)),
+                ("2026.09", dec!(1500)),
+            ]
+        );
+        assert_eq!(s.as_of, NaiveDate::from_ymd_opt(2026, 9, 27));
+        assert_eq!(s.latest.period, "최근 4분기");
+        assert_eq!(s.latest.revenue, Some(dec!(5_000_000_000)));
+        assert_eq!(s.latest.net_income, Some(dec!(1_200_000_000)));
+        assert_eq!(s.equity, Some(dec!(6_000_000_000)));
+        // The page said nothing about these.
+        assert_eq!(s.latest.operating_cash_flow, Some(dec!(900_000_000)));
+        assert!(s.notes.iter().any(|n| n.contains("감가상각비, 현금흐름")));
+        assert_eq!(s.latest.dividends, Some(Decimal::ZERO));
+    }
+
+    #[test]
+    fn a_missing_unit_is_found_by_the_last_year() {
+        let bare = |what, end: &str, value| Told {
+            is_bare: true,
+            ..told(what, 3, end, value)
+        };
+        let s = from_abroad(&[vec![
+            bare(What::Revenue, "2026-03-31", 1100),
+            bare(What::Whole, "2026-03-31", 250),
+            told(What::Operating, 3, "2026-03-31", 300_000_000),
+        ]]);
+        let quarter = s.quarters.last().unwrap();
+        assert_eq!(quarter.revenue, Some(dec!(1_100_000_000)));
+        assert_eq!(quarter.net_income, Some(dec!(250_000_000)));
+        assert_eq!(quarter.operating_income, Some(dec!(300_000_000)));
+    }
+
+    #[test]
+    fn a_year_counts_as_soon_as_it_is_announced() {
+        let s = from_abroad(&[vec![
+            told(What::Revenue, 12, "2026-12-31", 5_200_000_000),
+            told(What::Whole, 12, "2026-12-31", 1_300_000_000),
+        ]]);
+        let years: Vec<_> = s.years.iter().map(|y| y.period.as_str()).collect();
+        assert_eq!(years, ["2025.12", "2026.12"]);
+        assert_eq!(s.latest.net_income, Some(dec!(1_300_000_000)));
+    }
+
+    #[test]
+    fn halves_of_a_year_are_enough_for_the_last_twelve_months() {
+        let s = from_abroad(&[vec![
+            told(What::Revenue, 6, "2026-06-30", 2_300_000_000),
+            told(What::Whole, 6, "2026-06-30", 500_000_000),
+            told(What::Revenue, 6, "2025-06-30", 1_900_000_000),
+            told(What::Whole, 6, "2025-06-30", 300_000_000),
+        ]]);
+        assert_eq!(s.latest.period, "최근 1년");
+        assert_eq!(s.latest.net_income, Some(dec!(1_000_000_000)));
+        assert!(s.quarters.is_empty());
+    }
+
+    #[test]
+    fn releases_about_a_period_are_asked_for_first() {
+        let submissions: Submissions = serde_json::from_value(json!({
+            "filings": { "recent": {
+                "accessionNumber": ["0-26-5", "0-26-4", "0-26-3", "0-26-2", "0-25-1"],
+                "filingDate": ["2026-11-20", "2026-11-05", "2026-10-14", "2026-10-02", "2025-01-10"],
+                "reportDate": ["2026-11-20", "2026-11-05", "2026-09-27", "2026-09-30", "2024-12-31"],
+                "form": ["6-K", "6-K", "6-K", "6-K", "6-K"],
+                "size": [900_000, 20_000, 900_000, 900_000, 900_000],
+            } }
+        }))
+        .unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let releases = submissions.releases(7, today);
+        let numbers: Vec<_> = releases.iter().map(|r| r.number.as_str()).collect();
+        assert_eq!(numbers, ["0-26-3", "0-26-5", "0-26-2"]);
+        let folder = "https://www.sec.gov/Archives/edgar/data/7/0263";
+        assert_eq!(releases[0].folder, folder);
     }
 
     #[test]
@@ -1309,6 +1773,8 @@ mod tests {
         let income = usd(vec![
             flow("2025-01-01", "2025-09-30", 70),
             flow("2025-01-01", "2025-12-31", 100),
+            flow("2026-01-01", "2026-03-31", 25),
+            flow("2026-01-01", "2026-06-30", 55),
             flow("2026-01-01", "2026-09-30", 90),
             flow("2026-07-01", "2026-09-30", 35),
         ]);

@@ -11,6 +11,7 @@ mod http;
 mod instance;
 mod news;
 mod newsroom;
+mod quarterly;
 pub mod sec;
 pub mod statements;
 mod subject;
