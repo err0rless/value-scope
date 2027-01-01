@@ -11,8 +11,8 @@ use rust_decimal::{Decimal, dec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
-    Country, Interval, OrderDraft, OrderPrice, OrderSize, Rule, RuleDraft, RuleEntry, RuleState,
-    Side, Symbol, Time, TradeMode, Trigger,
+    Country, Event, Interval, OrderDraft, OrderPrice, OrderSize, Rule, RuleDraft, RuleEntry,
+    RuleState, RuleTicket, Side, Symbol, Time, TradeMode, Trigger,
 };
 
 use super::look::{Look, Purpose};
@@ -21,9 +21,9 @@ use super::trade::{Shared, new_key, whole};
 use super::{Core, RULES, Task, Undone};
 use crate::auto::{
     Listed, Remote, Run, action, bad_rule, bound, is_over, met, met_daily, needed, order_price,
-    read_conditional, read_runs, read_strategy, registration, worth,
+    read_conditional, read_runs, read_strategy, registration, warnings, worth,
 };
-use crate::check::over_limits;
+use crate::check::{noticed, over_limits};
 use crate::client::{Call, Client, encoded};
 use crate::deliver::Outcome;
 use crate::failure::Failure;
@@ -329,6 +329,55 @@ impl Core {
     }
 
     // --- What the user does ---------------------------------------------------
+
+    /// Says what a rule comes to and what speaks against it. Nothing is made or sent.
+    pub(super) fn check_rule(&mut self, draft: RuleDraft) {
+        let mode = self.mode;
+        if self.is_sample {
+            return self.show_rule_ticket(draft, mode, None);
+        }
+        let purpose = match mode {
+            TradeMode::Paper => Purpose::Paper,
+            TradeMode::Live => Purpose::Rule,
+        };
+        let symbol = draft.symbol.clone();
+        self.look(&symbol, purpose, move |core, look| {
+            core.show_rule_ticket(draft, mode, look);
+        });
+    }
+
+    fn show_rule_ticket(&self, draft: RuleDraft, mode: TradeMode, look: Option<Look>) {
+        let trouble = match &look {
+            Some(look) => look.trouble.clone(),
+            None => (!self.is_sample).then(|| self.no_connection()),
+        };
+        let why = trouble.or_else(|| match (mode, &look) {
+            (TradeMode::Live, Some(look)) => self.terms(&draft, look).err(),
+            (TradeMode::Live, None) => Some(self.no_connection()),
+            (TradeMode::Paper, _) => {
+                let held = self.ledger().held(&draft.symbol);
+                self.bad_start(&draft, Some(held), false)
+            }
+        });
+        let price = self.market.quotes.get(&draft.symbol).map(|q| q.price);
+        let (amount, profit_amount) = draft.amounts(price);
+        let notices = match &look {
+            Some(look) => look.notices.as_deref(),
+            None => Some(&[][..]),
+        };
+        self.tell(Event::RuleTicket(Box::new(RuleTicket {
+            mode,
+            currency: draft.symbol.country().currency(),
+            amount,
+            profit_amount,
+            warnings: noticed(notices)
+                .into_iter()
+                .chain(warnings(&draft))
+                .collect(),
+            blocks: why.into_iter().collect(),
+            draft,
+        })));
+    }
 
     pub(super) fn create_rule(&mut self, draft: RuleDraft) {
         self.start_rule(draft, self.mode, None);

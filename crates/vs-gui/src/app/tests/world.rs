@@ -78,7 +78,8 @@ impl Engine {
         self.0.sent.borrow_mut().clear();
     }
 
-    /// From now on questions to the assistant and about orders stay without an answer.
+    /// From now on questions to the assistant and about orders and rules stay without an
+    /// answer.
     pub fn think(&self) {
         self.0.is_thinking.set(true);
     }
@@ -123,13 +124,34 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The same for a rule.
+    pub fn live_rule_ticket(&self, draft: &RuleDraft) -> RuleTicket {
+        let now = sample::quote(&draft.symbol).map(|q| q.price);
+        let (amount, profit_amount) = draft.amounts(now);
+        RuleTicket {
+            mode: TradeMode::Live,
+            draft: draft.clone(),
+            currency: draft.symbol.country().currency(),
+            amount,
+            profit_amount,
+            warnings: vec!["투자 유의 사항: 단기과열 종목 지정".into()],
+            blocks: Vec::new(),
+        }
+    }
+}
+
 impl Service for Engine {
     fn send(&self, command: Command) {
         self.0.sent.borrow_mut().push(command.clone());
         match (self.0.world, &command) {
             (World::Broken, Command::SetAi(settings)) => self.push(Event::AiSettings(*settings)),
             (World::Empty | World::Broken, _) => {}
-            (_, Command::CheckOrder(_)) if self.0.is_thinking.get() => {}
+            (_, Command::CheckOrder(_) | Command::CheckRule(_)) if self.0.is_thinking.get() => {}
+            (World::Live, Command::CheckRule(draft)) => {
+                let ticket = self.live_rule_ticket(draft);
+                self.push(Event::RuleTicket(Box::new(ticket)));
+            }
             (_, Command::AskAi(id, task)) if self.0.is_thinking.get() => {
                 self.push(Event::Ai(AiJob {
                     id: *id,
@@ -176,6 +198,7 @@ impl Service for Engine {
                         true => RuleState::Watching,
                         false => RuleState::Paused,
                     };
+                    rule.is_registered = *is_active;
                 }
             }),
             (World::Live, Command::DeleteRule(id)) => {

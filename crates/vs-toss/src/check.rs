@@ -34,7 +34,8 @@ pub struct Facts<'a> {
     pub book: Option<&'a OrderBook>,
     /// The highest and the lowest price of the day, if there are any.
     pub range: (Option<Decimal>, Option<Decimal>),
-    pub notices: &'a [Filing],
+    /// What the broker and the exchange warn of, if that is known.
+    pub notices: Option<&'a [Filing]>,
     pub hours: Trading<'a>,
     /// Cash in the currency of the stock for a purchase, shares for a sale.
     pub available: Option<Decimal>,
@@ -152,12 +153,17 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
                     주문해 주세요.";
         verdict.blocks.push(text.into());
     }
-    if !facts.notices.is_empty() {
-        let titles: Vec<&str> = facts.notices.iter().map(|n| n.title.as_str()).collect();
-        let text = format!("투자 유의 사항: {}", titles.join(", "));
-        verdict.warnings.push(text);
-    }
+    verdict.warnings.extend(noticed(facts.notices));
     verdict
+}
+
+/// What to know about the stock itself. That nobody can say so is worth knowing, too.
+pub fn noticed(notices: Option<&[Filing]>) -> Option<String> {
+    let Some(notices) = notices else {
+        return Some("이 종목의 투자 유의 사항을 확인하지 못했습니다.".into());
+    };
+    let titles: Vec<&str> = notices.iter().map(|n| n.title.as_str()).collect();
+    (!titles.is_empty()).then(|| format!("투자 유의 사항: {}", titles.join(", ")))
 }
 
 /// Whether it is for an amount or for a part of a share.
@@ -442,7 +448,7 @@ mod tests {
             price: Some(dec!(200)),
             book: None,
             range: (None, None),
-            notices: &[],
+            notices: Some(&[]),
             hours,
             available: Some(dec!(10_000)),
             commission: Some(dec!(0.001)),

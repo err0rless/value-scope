@@ -1,4 +1,7 @@
-//! The form for a new rule. It only makes a draft, and nothing trades before it is created.
+//! The form for a new rule, and what a rule for real money is confirmed with. The form only
+//! makes a draft, and nothing trades before it is created.
+
+use std::time::Duration;
 
 use eframe::egui::{
     Align2, Color32, Context, CornerRadius, CursorIcon, Id, Key, Layout, Pos2, Rect, RectAlign,
@@ -6,8 +9,8 @@ use eframe::egui::{
 };
 use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{
-    AiState, AiTask, AiTool, Command, Country, Currency, Decimal, OrderPrice, RuleDraft, Side,
-    Store, Symbol, TradeMode, Trigger,
+    AiState, AiTask, AiTool, Command, Country, Currency, Decimal, OrderPrice, RuleDraft,
+    RuleTicket, Side, Store, Symbol, TradeMode, Trigger,
 };
 
 use super::ticket::{Note, head, note};
@@ -19,11 +22,15 @@ use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
 use crate::ui::menus;
 use crate::ui::motion::{self, Spring};
+use crate::ui::page;
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
 use crate::ui::widgets::{
     Button, Choice, Emphasis, Field, Touch, focus_ring, segmented, slide_to_confirm,
 };
+
+/// Seconds after which an answer doesn't come any more.
+const PATIENCE: f64 = 10.0;
 
 /// What can start an order, in everyday words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,10 +125,53 @@ pub(crate) struct Editor {
     until: Until,
     /// Empty as long as the user hasn't typed one. The rule then gets a fitting one.
     name: String,
-    /// A rule for real money is confirmed on a page of its own. What is shown there is what
-    /// is sent, whatever happens to the form.
-    confirming: Option<RuleDraft>,
+    /// A rule for real money is confirmed on a page of its own.
+    confirming: Option<Proposal>,
     wish: Wish,
+}
+
+/// A rule for real money that waits for a pull. What is shown with it is what starts, whatever
+/// happens to the form, and only after it was checked.
+pub(crate) struct Proposal {
+    draft: RuleDraft,
+    /// When it was asked for, in seconds.
+    asked_at: Option<f64>,
+    ticket: Option<RuleTicket>,
+}
+
+impl Proposal {
+    pub fn new(draft: RuleDraft) -> Self {
+        Self {
+            draft,
+            asked_at: None,
+            ticket: None,
+        }
+    }
+
+    /// The answer may be to a question that nobody asks any more.
+    pub fn take(&mut self, ticket: RuleTicket) {
+        if self.ticket.is_none() && ticket.draft == self.draft {
+            self.ticket = Some(ticket);
+        }
+    }
+
+    /// Asks once what there is to know. Returns whether the answer doesn't come any more.
+    fn ask(&mut self, ui: &Ui, cx: &mut Cx) -> bool {
+        let now = ui.input(|i| i.time);
+        if self.ticket.is_some() {
+            return false;
+        }
+        let asked_at = *self.asked_at.get_or_insert_with(|| {
+            cx.send(Command::CheckRule(self.draft.clone()));
+            now
+        });
+        let left = asked_at + PATIENCE - now;
+        if left > 0.0 {
+            let wait = Duration::from_secs_f64(left + 0.01);
+            ui.ctx().request_repaint_after(wait);
+        }
+        left <= 0.0
+    }
 }
 
 /// What the user has written in their own words, for an assistant that fills in the form.
@@ -137,6 +187,11 @@ struct Wish {
 }
 
 impl Editor {
+    /// What the user is asked about, after the form.
+    pub fn proposal(&mut self) -> Option<&mut Proposal> {
+        self.confirming.as_mut()
+    }
+
     /// With values near the present price, so the form is never empty.
     pub fn new(store: &Store, symbol: &Symbol) -> Self {
         let held = store.holding(symbol, store.mode);
@@ -458,8 +513,8 @@ pub(super) fn edit(
         let is_confirming = editor.confirming.is_some();
         sheet::scroll(ui, is_confirming, sheet::room(ctx), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-            match editor.confirming.clone() {
-                Some(draft) => confirm(ui, cx, editor, draft),
+            match editor.confirming.take() {
+                Some(proposal) => confirm(ui, cx, editor, proposal),
                 None => form(ui, cx, editor),
             }
         })
@@ -527,7 +582,7 @@ fn fields(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
     if is_live {
         // An answer that comes from now on has nothing to fill in any more.
         editor.cancel(cx);
-        editor.confirming = Some(draft);
+        editor.confirming = Some(Proposal::new(draft));
         return false;
     }
     cx.send(Command::CreateRule(draft));
@@ -598,10 +653,11 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
 }
 
 /// What a rule for real money means, and the slide that creates it.
-fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, draft: RuleDraft) -> bool {
-    let store = cx.store;
+fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal) -> bool {
     let stays = !head(ui, "실거래 규칙 확인");
-    well(ui, &sentence(&draft, store.name(&draft.symbol)), 17.0);
+    let draft = &proposal.draft;
+    well(ui, &sentence(draft, cx.store.name(&draft.symbol)), 17.0);
+    amounts(ui, cx.store, &proposal);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         let until = format::full_day(draft.until);
@@ -636,19 +692,125 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, draft: RuleDraft) -> b
         "밀어서 {} 규칙 시작",
         order_name(TradeMode::Live, draft.side)
     );
-    // A pull belongs to the rule that it was begun for.
-    let slide = ui.push_id(format!("{draft:?}"), |ui| {
-        slide_to_confirm(ui, &text, ui.available_width(), true)
-    });
-    if slide.inner {
-        cx.send(Command::CreateRule(draft));
+    if start(ui, cx, &mut proposal, &text) {
+        cx.send(Command::CreateRule(proposal.draft));
         return false;
     }
     let back = Button::new("뒤로").width(ui.available_width());
-    if back.show(ui).clicked() {
-        editor.confirming = None;
+    if !back.show(ui).clicked() {
+        editor.confirming = Some(proposal);
     }
     stays
+}
+
+/// A paused rule for real money goes on, which is as serious as a new one. Returns whether the
+/// sheet stays.
+pub(super) fn resume(
+    ctx: &Context,
+    cx: &mut Cx,
+    (id, proposal): (&str, &mut Proposal),
+    is_new: bool,
+    from: Option<Rect>,
+) -> bool {
+    let sheet = Sheet {
+        width: 440.0,
+        from,
+        is_new,
+        keeps_input: false,
+        top: None,
+    };
+    let shown = sheet::show(ctx, "resume", sheet, |ui| {
+        sheet::scroll(ui, "contents", sheet::room(ctx), |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
+            let stays = !head(ui, "실거래 규칙을 다시 시작할까요?");
+            let draft = &proposal.draft;
+            well(ui, &sentence(draft, cx.store.name(&draft.symbol)), 15.0);
+            amounts(ui, cx.store, proposal);
+            let about =
+                "앱을 닫아도 계속 실행되고, 조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.";
+            point(ui, Icon::Bolt, about);
+            if start(ui, cx, proposal, "밀어서 실거래 규칙 시작") {
+                cx.send(Command::SetRuleActive(id.to_owned(), true));
+                return false;
+            }
+            stays
+        })
+    });
+    shown.inner && !shown.is_left
+}
+
+/// What the order comes to, or both orders of a bracket.
+fn amounts(ui: &mut Ui, store: &Store, proposal: &Proposal) {
+    let rate = store.portfolio_of(TradeMode::Live).and_then(|p| p.usd_krw);
+    let text = |ticket: &RuleTicket, amount: Option<Decimal>| {
+        let amount = amount?;
+        let text = format::sum(ticket.currency, amount);
+        let won = match ticket.currency {
+            Currency::Usd => rate.and_then(|rate| amount.checked_mul(rate)),
+            Currency::Krw => None,
+        };
+        Some(match won {
+            Some(won) => format!("{text} · {}", format::sum(Currency::Krw, won.round())),
+            None => text,
+        })
+    };
+    let row = |ui: &mut Ui, label: &str, amount: fn(&RuleTicket) -> Option<Decimal>| {
+        let ticket = proposal.ticket.as_ref();
+        match ticket.map(|ticket| text(ticket, amount(ticket))) {
+            Some(Some(text)) => page::fact(ui, label, &text, theme::TEXT),
+            Some(None) => page::fact(ui, label, "알 수 없음", theme::QUIET),
+            None => page::fact(ui, label, "확인하는 중", theme::QUIET),
+        };
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if let Trigger::Bracket { .. } = proposal.draft.trigger {
+            row(ui, "손절 예상 금액 (수수료·세금 제외)", |t| {
+                t.amount
+            });
+            row(ui, "익절 예상 금액 (수수료·세금 제외)", |t| {
+                t.profit_amount
+            });
+        } else {
+            row(ui, "예상 금액 (수수료·세금 제외)", |t| t.amount);
+        }
+    });
+}
+
+/// What speaks against the rule and what to know about it, and the slide that starts it if it
+/// can start. Returns whether it was pulled.
+fn start(ui: &mut Ui, cx: &mut Cx, proposal: &mut Proposal, text: &str) -> bool {
+    let is_late = proposal.ask(ui, cx);
+    let blocks = proposal.ticket.iter().flat_map(|t| &t.blocks);
+    for text in blocks {
+        note(ui, text, Note::Block);
+    }
+    let warnings = proposal.ticket.iter().flat_map(|t| &t.warnings);
+    for text in warnings {
+        note(ui, text, Note::Warning);
+    }
+    if is_late {
+        let text = "규칙을 확인하지 못했습니다. 확인한 뒤에 시작할 수 있습니다.";
+        note(ui, text, Note::Problem);
+        let button = Button::new("다시 확인하기").icon(Icon::Refresh).large();
+        if button.width(ui.available_width()).show(ui).clicked() {
+            proposal.asked_at = None;
+        }
+        return false;
+    }
+    if proposal
+        .ticket
+        .as_ref()
+        .is_some_and(|t| !t.blocks.is_empty())
+    {
+        return false;
+    }
+    // A pull belongs to the rule that it was begun for.
+    let slide = ui.push_id(format!("{:?}", proposal.draft), |ui| {
+        let is_checked = proposal.ticket.is_some();
+        slide_to_confirm(ui, text, ui.available_width(), is_checked)
+    });
+    slide.inner
 }
 
 /// A line of an explanation.

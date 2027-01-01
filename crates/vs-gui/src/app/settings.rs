@@ -10,7 +10,7 @@ use vs_core::{
     TradeMode,
 };
 
-use super::rules::{point, well};
+use super::rules::point;
 use super::ticket::{Note, head, note};
 use super::{Act, Cx, Dialog, Page};
 use crate::format;
@@ -652,7 +652,6 @@ pub(super) fn ask(
 ) -> bool {
     let (name, width) = match dialog {
         Dialog::Mode => ("mode", 480.0),
-        Dialog::ResumeRule { .. } => ("resume", 440.0),
         _ => ("question", 400.0),
     };
     let sheet = Sheet {
@@ -666,7 +665,6 @@ pub(super) fn ask(
         ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
         match dialog {
             Dialog::Mode => mode(ui, cx),
-            Dialog::ResumeRule { id, text } => resume(ui, cx, id, text),
             Dialog::DeleteRule { id, name } => {
                 let text =
                     format!("'{name}' 규칙과 그 기록을 삭제합니다. 이미 낸 주문은 그대로입니다.");
@@ -693,7 +691,7 @@ pub(super) fn ask(
                 let action = (Icon::Trash, "키 삭제");
                 question(ui, cx, "OpenDART 키를 삭제할까요?", text, action, command)
             }
-            Dialog::Ticket(_) | Dialog::Rule(_) => false,
+            Dialog::Ticket(_) | Dialog::Rule(_) | Dialog::ResumeRule { .. } => false,
         }
     });
     shown.inner && !shown.is_left
@@ -718,18 +716,6 @@ fn question(
             stays = false;
         }
     });
-    stays
-}
-
-fn resume(ui: &mut Ui, cx: &mut Cx, id: &str, text: &str) -> bool {
-    let stays = !head(ui, "실거래 규칙을 다시 시작할까요?");
-    well(ui, text, 15.0);
-    let about = "앱을 닫아도 계속 실행되고, 조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.";
-    point(ui, Icon::Bolt, about);
-    if slide_to_confirm(ui, "밀어서 실거래 규칙 시작", ui.available_width(), true) {
-        cx.send(Command::SetRuleActive(id.to_owned(), true));
-        return false;
-    }
     stays
 }
 

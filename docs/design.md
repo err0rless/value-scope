@@ -90,6 +90,7 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 
 - Everything that can make an order says whose money it uses. The order panel starts with a line for it, titles and buttons say `실제 매수` or `모의 매수`, and the corner always shows the mode. That can be told apart without seeing any color.
 - **Real money only moves by sliding.** Sending a live order, turning live trading on, and starting a live rule need a knob to be pulled to the other end. No click, double click or Enter key does it. With the keyboard it takes five presses of the right arrow key.
+- **A live rule is confirmed like an order,** also a paused one that starts again. Its page has the rule as a sentence, what its order comes to (a bracket has two), and what the broker warns of. The knob can't be pulled before all of that is there, and there is none if something speaks against the rule.
 - `모두 중지` and `Ctrl+Shift+X` work whenever there is something with real money to stop, whatever the mode is, and above every sheet too.
 - The second click of a double click is ignored where something new has appeared under the pointer.
 - Only the ticket that was asked for last is shown, once. One that comes after the user has asked for something else or has left changes nothing on the screen.

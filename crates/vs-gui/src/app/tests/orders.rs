@@ -2,7 +2,7 @@
 //! a broker.
 
 use vs_core::rust_decimal::dec;
-use vs_core::{OrderPrice, OrderSize, RuleState, Trigger};
+use vs_core::{OrderPrice, OrderSize, RuleState, RuleTicket, Trigger};
 
 use super::tour::tour;
 use super::*;
@@ -331,6 +331,33 @@ fn whatever_can_order_says_whose_money_it_is() {
 }
 
 /// An order can say more than its state does, whether a rule has made it or not.
+/// Its order is done, or it is paused, but nobody knows that the broker has forgotten it.
+#[test]
+fn a_rule_that_the_broker_still_has_says_so() {
+    let mut hand = Hand::new(World::Live);
+    let mut rules = hand.app().store.rules.clone();
+    let rule = rules.iter_mut().find(|r| r.draft.name == "애플 손절·익절");
+    let rule = rule.expect("the rule");
+    (rule.state, rule.is_registered) = (RuleState::Done, true);
+    let texts = |hand: &mut Hand| {
+        hand.play("page 매매; scroll -99; rest");
+        hand.texts().join("\n")
+    };
+    hand.engine.push(vs_core::Event::Rules(rules.clone()));
+    let shown = texts(&mut hand);
+    assert!(shown.contains("토스증권에 아직 등록돼 있습니다"), "{shown}");
+    hand.engine.push(vs_core::Event::Orders(Vec::new()));
+    hand.engine.push(vs_core::Event::Mode(TradeMode::Paper));
+    hand.play("page 매매; rest");
+    assert!(hand.has("실거래 규칙 1개가 토스증권에 등록돼 있습니다."));
+    for rule in &mut rules {
+        rule.is_registered = false;
+    }
+    hand.engine.push(vs_core::Event::Rules(rules));
+    let shown = texts(&mut hand);
+    assert!(!shown.contains("등록돼 있습니다"), "{shown}");
+}
+
 #[test]
 fn what_is_known_about_an_order_is_shown() {
     const ELSEWHERE: &str = "다른 곳에서 낸 주문";
@@ -476,6 +503,102 @@ fn a_rule_for_real_money_is_explained_and_pulled() {
     assert_eq!(rules.count(), 1);
 }
 
+/// Like an order: with what it comes to, and with what the broker warns of.
+#[test]
+fn a_rule_is_checked_before_it_can_be_pulled() {
+    const SLIDE: &str = "밀어서 실제 매수 규칙 시작";
+    let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
+    let answer = |hand: &mut Hand, ticket: RuleTicket| {
+        hand.engine
+            .push(vs_core::Event::RuleTicket(Box::new(ticket)));
+        hand.rest();
+    };
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
+    let sent = hand.sent();
+    let Some(Command::CheckRule(draft)) = sent.last() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    // Nothing starts before it is known what it means.
+    hand.pull(SLIDE, 1.0);
+    hand.rest();
+    assert!(!hand.has_traded());
+    // Neither with the answer to another question.
+    let other = vs_core::RuleDraft {
+        quantity: dec!(77),
+        ..draft.clone()
+    };
+    let other = hand.engine.live_rule_ticket(&other);
+    answer(&mut hand, other);
+    hand.pull(SLIDE, 1.0);
+    hand.rest();
+    assert!(!hand.has_traded());
+    let ticket = RuleTicket {
+        amount: Some(dec!(163.68)),
+        warnings: vec!["투자 유의 사항: 투자경고 종목 지정".into()],
+        ..hand.engine.live_rule_ticket(draft)
+    };
+    answer(&mut hand, ticket);
+    assert!(says(&hand, "투자경고 종목 지정") && says(&hand, "$163.68"));
+    hand.pull(SLIDE, 1.0);
+    hand.rest();
+    assert_eq!(
+        hand.sent().last(),
+        Some(&Command::CreateRule(draft.clone()))
+    );
+}
+
+#[test]
+fn a_rule_that_nobody_could_check_is_asked_about_again() {
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
+    let asked = |hand: &Hand| {
+        let sent = hand.sent();
+        let asked = sent.iter().filter(|c| matches!(c, Command::CheckRule(_)));
+        asked.count()
+    };
+    assert_eq!((asked(&hand), hand.has("다시 확인하기")), (1, false));
+    hand.play("run 700; click 다시 확인하기; rest");
+    assert_eq!((asked(&hand), hand.has("다시 확인하기")), (2, false));
+    assert!(!hand.has_traded());
+}
+
+#[test]
+fn a_rule_that_cant_start_can_not_be_pulled() {
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    for (script, slide) in [
+        (
+            "open NVDA; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest",
+            "밀어서 실제 매수 규칙 시작",
+        ),
+        (
+            "key Escape; rest; page 매매; enter 애플 손절·익절 일시 정지; rest; \
+             enter 애플 손절·익절 다시 시작; rest",
+            "밀어서 실거래 규칙 시작",
+        ),
+    ] {
+        hand.play(script);
+        assert!(hand.has(slide), "{script}");
+        let sent = hand.sent();
+        let Some(Command::CheckRule(draft)) = sent.last() else {
+            panic!("the last command is {:?}", sent.last());
+        };
+        let why = "이미 조건을 충족합니다. 조건을 다시 정해 주세요.";
+        let ticket = RuleTicket {
+            blocks: vec![why.into()],
+            ..hand.engine.live_rule_ticket(draft)
+        };
+        hand.engine
+            .push(vs_core::Event::RuleTicket(Box::new(ticket)));
+        hand.rest();
+        assert!(hand.has(why) && !hand.has(slide), "{script}");
+        assert!(!hand.has_traded(), "{script}");
+    }
+}
+
 /// The broker takes both orders of a bracket only with a limit, and each has its own.
 #[test]
 fn a_bracket_for_real_money_names_the_prices_of_both_orders() {
@@ -510,6 +633,10 @@ fn a_rule_for_real_money_only_goes_on_after_a_pull() {
     let paused = Command::SetRuleActive("l-r".into(), false);
     assert_eq!(hand.sent().last(), Some(&paused));
     hand.play("enter 애플 손절·익절 다시 시작; rest");
+    // Both orders have their own amount.
+    for amount in ["$2,508.00", "$3,120.00"] {
+        assert!(hand.texts().iter().any(|t| t.contains(amount)), "{amount}");
+    }
     hand.try_everything_but_pulling("밀어서 실거래 규칙 시작");
     assert!(!hand.has_traded());
     hand.pull("밀어서 실거래 규칙 시작", 1.0);

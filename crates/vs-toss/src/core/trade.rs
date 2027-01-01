@@ -370,7 +370,8 @@ impl Core {
             price: quote.filter(|_| self.is_sample || look.price.is_some()),
             book: market.book(symbol).or(look.book.as_ref()),
             range: look.range,
-            notices: &look.notices,
+            // Nobody warns of samples.
+            notices: look.notices.as_deref().or(self.is_sample.then_some(&[])),
             hours: match market.calendar(country, now) {
                 _ if self.is_sample => Trading::Always,
                 Some(calendar) => Trading::Known(calendar),

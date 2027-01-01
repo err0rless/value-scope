@@ -92,7 +92,7 @@ pub(crate) enum Dialog {
     /// A paused rule for real money goes on.
     ResumeRule {
         id: String,
-        text: String,
+        proposal: Box<rules::Proposal>,
     },
     ResetPaper,
     ForgetToss,
@@ -213,6 +213,7 @@ impl App {
             }
             match self.store.apply(event) {
                 Some(Event::Ticket(ticket)) => self.show_ticket(*ticket),
+                Some(Event::RuleTicket(ticket)) => self.take_rule_ticket(*ticket),
                 Some(Event::Message {
                     tone,
                     title,
@@ -282,6 +283,18 @@ impl App {
         let from = self.order.button;
         self.open(Dialog::Ticket(state));
         self.dialog_from = from;
+    }
+
+    /// The rule is on a sheet already, and waits for this.
+    fn take_rule_ticket(&mut self, ticket: vs_core::RuleTicket) {
+        let proposal = match &mut self.dialog {
+            Some(Dialog::Rule(editor)) => editor.proposal(),
+            Some(Dialog::ResumeRule { proposal, .. }) => Some(&mut **proposal),
+            _ => None,
+        };
+        if let Some(proposal) = proposal.filter(|_| ticket.mode == self.store.mode) {
+            proposal.take(ticket);
+        }
     }
 
     fn open(&mut self, dialog: Dialog) {
@@ -711,6 +724,9 @@ impl App {
             let stays = match &mut dialog {
                 Dialog::Ticket(state) => ticket::show(ctx, &mut cx, state, is_new, from),
                 Dialog::Rule(editor) => rules::edit(ctx, &mut cx, editor, is_new, from),
+                Dialog::ResumeRule { id, proposal } => {
+                    rules::resume(ctx, &mut cx, (id, proposal), is_new, from)
+                }
                 other => settings::ask(ctx, &mut cx, other, is_new, from),
             };
             if stays {

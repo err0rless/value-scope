@@ -1176,6 +1176,20 @@ impl Service for SampleService {
                     "자동매매 규칙을 일시 정지했습니다.",
                 ));
             }
+            Command::CheckRule(draft) => {
+                let price = quote(&draft.symbol).map(|q| q.price);
+                let (amount, profit_amount) = draft.amounts(price);
+                let ticket = RuleTicket {
+                    mode: TradeMode::Paper,
+                    currency: draft.symbol.country().currency(),
+                    amount,
+                    profit_amount,
+                    warnings: Vec::new(),
+                    blocks: Vec::new(),
+                    draft,
+                };
+                inner.events.push(Event::RuleTicket(Box::new(ticket)));
+            }
             Command::CreateRule(draft) => {
                 inner.next += 1;
                 inner.rules.insert(

@@ -102,7 +102,9 @@ impl Store {
             Event::Rules(rules) => self.rules = rules,
             Event::Mode(mode) => self.mode = mode,
             Event::Limits(limits) => self.limits = limits,
-            event @ (Event::Ticket(_) | Event::Message { .. }) => return Some(event),
+            event @ (Event::Ticket(_) | Event::RuleTicket(_) | Event::Message { .. }) => {
+                return Some(event);
+            }
         }
         None
     }

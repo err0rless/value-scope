@@ -477,6 +477,7 @@ impl Core {
             Command::SetMode(mode) => self.choose_mode(mode),
             Command::SetLimits(limits) => self.set_limits(limits),
             Command::StopAll => self.stop_all(),
+            Command::CheckRule(draft) => self.check_rule(draft),
             Command::CreateRule(draft) => self.create_rule(draft),
             Command::SetRuleActive(id, is_on) => self.switch_rule(&id, is_on),
             Command::DeleteRule(id) => self.delete_rule(&id),

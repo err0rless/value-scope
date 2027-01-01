@@ -117,7 +117,8 @@ fn others(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         TradeMode::Live => TradeMode::Paper,
     };
     let is_open = |o: &&Order| o.mode == other && o.state.is_open();
-    let is_on = |r: &&Rule| r.mode == other && r.state == RuleState::Watching;
+    // One that the broker still has may order, whatever the app wants.
+    let is_on = |r: &&Rule| r.mode == other && (r.state == RuleState::Watching || r.is_registered);
     let orders = store.orders.iter().filter(is_open).count();
     let rules = store.rules.iter().filter(is_on).count();
     if orders + rules == 0 {
@@ -130,10 +131,18 @@ fn others(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     ui.painter().add(page::tray_shape(rect));
     let name = if is_live { "실거래" } else { "모의투자" };
     let text = match (orders, rules) {
-        (0, rules) => format!("{name} 규칙 {rules}개가 계속 실행 중입니다."),
+        (0, rules) if is_live => {
+            format!("실거래 규칙 {rules}개가 토스증권에 등록돼 있습니다.")
+        }
+        (0, rules) => format!("모의투자 규칙 {rules}개가 계속 실행 중입니다."),
         (orders, 0) => format!("{name} 미체결 주문이 {orders}건 있습니다."),
         (orders, rules) => {
-            format!("{name} 미체결 주문 {orders}건과 실행 중인 규칙 {rules}개가 있습니다.")
+            let what = if is_live {
+                "등록된"
+            } else {
+                "실행 중인"
+            };
+            format!("{name} 미체결 주문 {orders}건과 {what} 규칙 {rules}개가 있습니다.")
         }
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
@@ -664,6 +673,10 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
     };
     let until = format!("{}까지", format::short_day(rule.draft.until));
     let text = match rule.state {
+        // It may order until the broker has forgotten it.
+        state if rule.is_registered && state != RuleState::Watching => {
+            format!("토스증권에 아직 등록돼 있습니다 · {about}")
+        }
         RuleState::Watching | RuleState::Paused => format!("{until} · {about}"),
         _ => about,
     };
@@ -717,10 +730,9 @@ fn resume(cx: &mut Cx, rule: &Rule) {
         cx.send(Command::SetRuleActive(rule.id.clone(), true));
         return;
     }
-    let text = rules::sentence(&rule.draft, cx.store.name(&rule.draft.symbol));
     cx.act(Act::Ask(Dialog::ResumeRule {
         id: rule.id.clone(),
-        text,
+        proposal: Box::new(rules::Proposal::new(rule.draft.clone())),
     }));
 }
 

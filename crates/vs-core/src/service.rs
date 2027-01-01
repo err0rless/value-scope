@@ -47,6 +47,8 @@ pub enum Command {
     /// Stops everything: paper mode, all rules paused, open live orders canceled.
     StopAll,
 
+    /// Answered with [`Event::RuleTicket`]. Nothing is made.
+    CheckRule(RuleDraft),
     CreateRule(RuleDraft),
     SetRuleActive(String, bool),
     DeleteRule(String),
@@ -118,6 +120,7 @@ pub enum Event {
     Watched(Vec<Symbol>),
 
     Ticket(Box<Ticket>),
+    RuleTicket(Box<RuleTicket>),
     Orders(Vec<Order>),
     Rules(Vec<Rule>),
     Mode(TradeMode),

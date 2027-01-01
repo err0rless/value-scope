@@ -147,6 +147,22 @@ pub fn bad_rule(
     })
 }
 
+/// What is good to know about the order of a rule before it starts.
+pub fn warnings(draft: &RuleDraft) -> Vec<String> {
+    match (draft.trigger, draft.price) {
+        (_, OrderPrice::Market) => {
+            vec!["시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.".into()]
+        }
+        // The documents only promise that the other end goes, not that it comes back.
+        (Trigger::Bracket { .. }, OrderPrice::Limit(_)) => vec![
+            "한쪽 조건이 맞으면 다른 쪽은 취소됩니다. 지정가라서 그 주문이 체결되지 않으면 손절이나 \
+             익절 없이 보유하게 됩니다."
+                .into(),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 fn limit_of(price: OrderPrice) -> Option<Decimal> {
     match price {
         OrderPrice::Limit(price) => Some(price),

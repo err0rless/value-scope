@@ -31,7 +31,7 @@ pub struct Look {
     pub book: Option<OrderBook>,
     /// The highest and the lowest price of the day.
     pub range: (Option<Decimal>, Option<Decimal>),
-    pub notices: Vec<Filing>,
+    pub notices: Option<Vec<Filing>>,
     /// Cash to buy with, or shares to sell.
     pub available: Option<Decimal>,
     /// All shares in the account.
@@ -213,7 +213,7 @@ impl Question {
             }
             Part::Book => look.book = Some(wire::book(value, symbol)),
             Part::Range => look.range = wire::price_limits(value),
-            Part::Notices => look.notices = wire::notices(value, symbol, self.today),
+            Part::Notices => look.notices = Some(wire::notices(value, symbol, self.today)),
             Part::Available => {
                 let cash = value.number("cashBuyingPower");
                 look.available = cash.or_else(|| value.number("sellableQuantity"));

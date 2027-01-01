@@ -173,8 +173,16 @@ fn a_rule_that_is_being_confirmed_stays_as_it_is() {
         panic!("the last command is {:?}", sent.last());
     };
     hand.play("click 다음: 실거래 규칙 확인; rest");
+    let sent = hand.sent();
     // Nobody needs the answer any more.
-    assert!(hand.sent().contains(&Command::CancelAi(id)));
+    assert!(sent.contains(&Command::CancelAi(id)));
+    let Some(Command::CheckRule(draft)) = sent.last() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    let ticket = hand.engine.live_rule_ticket(draft);
+    hand.engine
+        .push(vs_core::Event::RuleTicket(Box::new(ticket)));
+    hand.rest();
     let other = RuleDraft {
         name: "다른 규칙".into(),
         symbol: Symbol::new("NVDA"),

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use rust_decimal::Decimal;
 use vs_core::{
     Command, Event, Holding, Limits, Link, Order, OrderDraft, OrderPrice, OrderSize, OrderState,
-    Rule, RuleDraft, RuleState, Side, Source, Store, Symbol, Ticket, TradeMode, Trigger,
+    Rule, RuleDraft, RuleState, RuleTicket, Side, Source, Store, Symbol, Ticket, TradeMode,
+    Trigger,
 };
 
 use super::server::{EVENING, Server, keys};
@@ -203,6 +204,22 @@ impl Screen {
             _ => None,
         });
         last.unwrap()
+    }
+
+    #[track_caller]
+    pub fn check_rule(&self, draft: RuleDraft) -> RuleTicket {
+        let tickets = |s: &Seen| {
+            let all = s.log.iter().filter_map(|e| match e {
+                Event::RuleTicket(ticket) => Some((**ticket).clone()),
+                _ => None,
+            });
+            all.collect::<Vec<_>>()
+        };
+        let before = tickets(&self.seen()).len();
+        self.send(Command::CheckRule(draft));
+        self.wait("a ticket of a rule", |s| tickets(s).len() > before);
+        let mut all = tickets(&self.seen());
+        all.pop().unwrap()
     }
 
     /// Checks an order that nothing speaks against, and confirms it.

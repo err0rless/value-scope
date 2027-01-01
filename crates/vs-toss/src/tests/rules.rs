@@ -79,6 +79,59 @@ fn has_history(screen: &Screen, name: &str, text: &str) -> bool {
 }
 
 #[test]
+fn a_rule_is_explained_before_it_is_made() {
+    let screen = Screen::live();
+    let notice = json!([{"warningType": "INVESTMENT_WARNING", "exchange": null,
+        "startDate": null, "endDate": null}]);
+    let mut world = screen.server.world();
+    world.warnings.insert("AAPL".into(), notice);
+    drop(world);
+    let draft = dip("싸게 사기", dec!(190));
+    let ticket = screen.check_rule(draft.clone());
+    assert_eq!((ticket.mode, &ticket.draft), (TradeMode::Live, &draft));
+    assert_eq!(
+        (ticket.amount, ticket.profit_amount),
+        (Some(dec!(380)), None)
+    );
+    assert_eq!(ticket.blocks, [""; 0]);
+    let says = |text: &str| ticket.warnings.iter().any(|w| w.contains(text));
+    assert!(says("투자 유의 사항: 투자경고"), "{ticket:?}");
+    assert!(says("시장가 주문은"), "{ticket:?}");
+    let ticket = screen.check_rule(bracket("지키기"));
+    let amounts = (ticket.amount, ticket.profit_amount);
+    assert_eq!(amounts, (Some(dec!(1_780)), Some(dec!(2_290))));
+    assert!(ticket.warnings.iter().any(|w| w.contains("다른 쪽은 취소")));
+    // Nobody may take what couldn't be asked for as nothing.
+    let why = Act::Say(400, refusal("invalid-request"));
+    let mut world = screen.server.world();
+    world.trouble("GET", "/api/v1/stocks/AAPL/warnings", why, 1);
+    drop(world);
+    let ticket = screen.check_rule(draft.clone());
+    assert!(ticket.warnings[0].contains("유의 사항을 확인하지 못했습니다"));
+    // What speaks against it is told before anybody confirms it.
+    let ticket = screen.check_rule(dip("벌써", dec!(200)));
+    assert!(
+        ticket.blocks[0].contains("이미 조건을 충족합니다"),
+        "{ticket:?}"
+    );
+    screen.send(Command::SetLimits(vs_core::Limits {
+        per_order: won(100_000),
+        per_day: won(100_000),
+        orders_per_day: 9,
+    }));
+    let ticket = screen.check_rule(draft);
+    assert!(ticket.blocks[0].contains("한도"), "{ticket:?}");
+    let world = screen.server.world();
+    let changed = world
+        .seen
+        .iter()
+        .filter(|s| s.method != "GET" && s.path != "/oauth2/token");
+    assert_eq!(changed.count(), 0);
+    drop(world);
+    assert!(screen.seen().store.rules.is_empty());
+}
+
+#[test]
 fn a_rule_about_the_price_is_a_conditional_order() {
     let screen = Screen::live();
     let id = create(&screen, dip("싸게 사기", dec!(190.50)));

@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::{OrderPrice, Side, Symbol, Time, TradeMode};
+use crate::{Currency, OrderPrice, Side, Symbol, Time, TradeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Trigger {
@@ -77,6 +77,29 @@ impl RuleDraft {
         }
     }
 
+    /// About what the order costs or brings before fees, at its limit or at the price that
+    /// starts it, which is the one of `now` for a daily rule. A bracket has two, first the one
+    /// that cuts the loss and then the one that takes the profit.
+    pub fn amounts(&self, now: Option<Decimal>) -> (Option<Decimal>, Option<Decimal>) {
+        let amount = |order: OrderPrice, start: Option<Decimal>| match order {
+            OrderPrice::Limit(price) => self.quantity.checked_mul(price),
+            OrderPrice::Market => self.quantity.checked_mul(start?),
+        };
+        match self.trigger {
+            Trigger::Bracket {
+                stop_loss,
+                take_profit,
+            } => (
+                amount(self.price, Some(stop_loss)),
+                amount(self.profit_price(), Some(take_profit)),
+            ),
+            Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
+                (amount(self.price, Some(at)), None)
+            }
+            _ => (amount(self.price, now), None),
+        }
+    }
+
     /// A bracket takes its profit at the price that it waits for, unless another one was
     /// chosen. For nothing that is registered: there it stays what the broker knows.
     pub fn add_profit_limit(&mut self) {
@@ -86,6 +109,21 @@ impl RuleDraft {
             self.profit_limit = self.profit_limit.or(Some(take_profit));
         }
     }
+}
+
+/// A rule that was checked, and what to know before it starts. Nothing has happened yet.
+/// Everything is checked again when it is created.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RuleTicket {
+    pub mode: TradeMode,
+    pub draft: RuleDraft,
+    pub currency: Currency,
+    /// See [`RuleDraft::amounts`].
+    pub amount: Option<Decimal>,
+    pub profit_amount: Option<Decimal>,
+    pub warnings: Vec<String>,
+    /// Why it can't start.
+    pub blocks: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -156,6 +194,50 @@ mod tests {
             assert_eq!(draft.profit_price(), before);
             draft.add_profit_limit();
             assert_eq!((draft.price, draft.profit_price()), (price, after));
+        }
+    }
+
+    #[test]
+    fn a_rule_comes_to_what_its_order_is_made_for() {
+        use OrderPrice::{Limit, Market};
+        let rule = |trigger, price, profit_limit| RuleDraft {
+            name: String::new(),
+            symbol: Symbol::new("AAPL"),
+            trigger,
+            side: Side::Sell,
+            quantity: dec!(2),
+            price,
+            profit_limit,
+            until: NaiveDate::MAX,
+        };
+        let bracket = Trigger::Bracket {
+            stop_loss: dec!(180),
+            take_profit: dec!(230),
+        };
+        let fall = Trigger::PriceAtMost(dec!(190));
+        let cross = Trigger::GoldenCross { short: 2, long: 3 };
+        let now = Some(dec!(200));
+        for (draft, now, expected) in [
+            (rule(fall, Market, None), now, (Some(dec!(380)), None)),
+            (
+                rule(fall, Limit(dec!(189)), None),
+                now,
+                (Some(dec!(378)), None),
+            ),
+            (rule(cross, Market, None), now, (Some(dec!(400)), None)),
+            (rule(cross, Market, None), None, (None, None)),
+            (
+                rule(bracket, Market, None),
+                now,
+                (Some(dec!(360)), Some(dec!(460))),
+            ),
+            (
+                rule(bracket, Limit(dec!(178)), Some(dec!(229))),
+                now,
+                (Some(dec!(356)), Some(dec!(458))),
+            ),
+        ] {
+            assert_eq!(draft.amounts(now), expected, "{draft:?}");
         }
     }
 }
