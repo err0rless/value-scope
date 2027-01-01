@@ -566,8 +566,8 @@ fn paper(ui: &mut Ui, cx: &mut Cx) {
         let text = "가상의 돈으로 주문과 규칙을 연습합니다. 어떤 주문도 이 컴퓨터를 떠나지 않습니다. 앱은 언제나 모의투자로 시작합니다.";
         text::paragraph(ui, text, 14.0, theme::muted());
         if let Some(p) = &store.paper_portfolio {
-            let total = super::home::total(p);
-            let won = total.and_then(|total| super::home::in_krw(p, total));
+            let total = super::account::total(p);
+            let won = total.and_then(|total| super::account::in_krw(p, total));
             let value = won.map_or(format::UNKNOWN.into(), |won| {
                 own::sum(Currency::Krw, won.round())
             });

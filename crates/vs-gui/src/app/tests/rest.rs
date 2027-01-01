@@ -69,7 +69,7 @@ fn nothing_keeps_the_user_waiting() {
         let seconds = hand.settle(what);
         assert!(seconds < MOST, "{what} takes {seconds} seconds");
     };
-    for (.., name) in [PAGES[1], PAGES[4], PAGES[2], PAGES[3], PAGES[0]] {
+    for name in ["종목", "뉴스", "매매", "시장", "홈", "계좌"] {
         check(name, &|hand| hand.click(name));
     }
     check("dollars", &|hand| hand.click("달러로 보기"));
@@ -143,7 +143,7 @@ fn without_animations_everything_is_there_at_once() {
         hand.steps(12);
         assert!(hand.painted() == first, "{what} moves");
     };
-    for (.., name) in [PAGES[1], PAGES[4], PAGES[2], PAGES[3], PAGES[0]] {
+    for name in ["종목", "뉴스", "매매", "시장", "홈", "계좌"] {
         check(name, &|hand| hand.click(name));
     }
     check("dollars", &|hand| hand.click("달러로 보기"));
@@ -200,7 +200,7 @@ fn a_page_can_be_used_before_it_has_arrived() {
 #[test]
 fn what_fades_away_is_in_nobodys_way() {
     let mut hand = Hand::new(World::Sample);
-    hand.play("page 홈; key ctrl+K; rest");
+    hand.play("page 계좌; key ctrl+K; rest");
     hand.key(Modifiers::NONE, Key::Escape);
     assert!(hand.app().search.is_none());
     // It can still be seen, but neither read aloud nor clicked.

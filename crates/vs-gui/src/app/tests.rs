@@ -1,5 +1,6 @@
 //! The whole screen with made-up data and without a window.
 
+mod account;
 mod appearance;
 mod assistant;
 mod contrast;
@@ -10,6 +11,7 @@ mod orders;
 mod pages;
 mod pictures;
 mod places;
+mod refresh;
 mod rest;
 mod screen;
 mod script;

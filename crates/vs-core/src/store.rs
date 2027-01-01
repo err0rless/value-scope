@@ -127,7 +127,7 @@ impl Store {
         }
     }
 
-    /// What the home page is about: the real account if there is one, whatever the mode
+    /// What the page of the account is about: the real one if there is one, whatever the mode
     /// of trading is.
     pub fn portfolio(&self) -> Option<&Portfolio> {
         self.account_portfolio

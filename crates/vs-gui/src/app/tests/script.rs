@@ -116,6 +116,16 @@ impl Hand {
                     self.engine.push(world::fund(&Symbol::new(rest)));
                     self.steps(2);
                 }
+                // How much is known about the markets, and of which day.
+                "markets" => {
+                    let events = match rest {
+                        "closed" => world::closed(),
+                        "awaited" => world::awaited(),
+                        other => panic!("unknown state of the markets: {other}"),
+                    };
+                    events.into_iter().for_each(|e| self.engine.push(e));
+                    self.rest();
+                }
                 // What goes on in the accounts that aren't on screen.
                 "elsewhere" => {
                     self.engine.push(world::elsewhere());

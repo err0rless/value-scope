@@ -102,7 +102,7 @@ fn a_sheet_that_fits_stays_where_it_is() {
 
 #[test]
 fn the_wheel_leaves_what_is_below_a_sheet_alone() {
-    for page in [Page::Home, Page::Stock] {
+    for page in [Page::Home, Page::Account, Page::Stock] {
         let mut hand = Hand::new(World::Sample);
         hand.app().go(page);
         hand.play("rest; key ctrl+K; rest");
@@ -127,7 +127,13 @@ fn a_tiny_window_does_no_harm() {
 
 #[test]
 fn samples_are_marked_everywhere() {
-    for page in ["page 홈", "open NVDA", "page 매매", "page 뉴스"] {
+    for page in [
+        "page 홈",
+        "page 계좌",
+        "open NVDA",
+        "page 매매",
+        "page 뉴스",
+    ] {
         let mut hand = Hand::new(World::Sample);
         hand.play(page);
         let is_marked = hand.texts().iter().any(|text| text.contains("예시"));
@@ -232,7 +238,7 @@ fn cash_that_nobody_knows_is_not_nothing() {
     real.cash = None;
     hand.engine.push(vs_core::Event::Portfolio(real));
     let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
-    for page in ["page 홈", "page 매매", "trade NVDA"] {
+    for page in ["page 계좌", "page 매매", "trade NVDA"] {
         hand.play(page);
         assert!(says(&hand, "알 수 없음"), "{page}");
         for wrong in ["$0.00", "총 자산", "기다리는 중"] {
@@ -248,7 +254,7 @@ fn cash_that_nobody_knows_is_not_nothing() {
 #[test]
 fn the_past_of_stocks_alone_isnt_called_that_of_everything() {
     let mut hand = Hand::new(World::Sample);
-    hand.play("page 홈");
+    hand.play("page 계좌");
     assert!(hand.has("총 자산이 걸어온 길"));
     let mut paper = hand.app().store.paper_portfolio.clone().unwrap();
     paper.cash = None;
@@ -276,16 +282,49 @@ fn a_stock_is_found_with_the_keyboard_alone() {
 #[test]
 fn keys_open_every_page() {
     let mut hand = Hand::new(World::Sample);
-    let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
-    for (key, (page, ..)) in keys.into_iter().zip(PAGES).rev() {
+    let keys = [
+        (Key::Num1, Page::Home),
+        (Key::Num2, Page::Account),
+        (Key::Num3, Page::Stock),
+        (Key::Num4, Page::Trade),
+        (Key::Num5, Page::Market),
+        (Key::Num6, Page::News),
+        (Key::Num7, Page::Settings),
+    ];
+    assert_eq!(keys.map(|(_, page)| page), PAGES.map(|(page, ..)| page));
+    for (key, page) in keys.into_iter().rev() {
         hand.key(Modifiers::COMMAND, key);
         assert_eq!(hand.app().page, page);
     }
     hand.key(Modifiers::COMMAND, Key::Tab);
-    assert_eq!(hand.app().page, Page::Stock);
+    assert_eq!(hand.app().page, Page::Account);
     hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
     hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
     assert_eq!(hand.app().page, Page::Settings);
+}
+
+/// In the smallest window there is as much in the bar as in any other, also with real money.
+#[test]
+fn the_tabs_leave_room_for_both_corners() {
+    for width in (crate::LEAST[0] as u16..=1600).step_by(8) {
+        let size = [f32::from(width), crate::LEAST[1]];
+        let window = Rect::from_min_size(Pos2::ZERO, size.into());
+        let [mode, tabs, tools] = chrome::places(window, PAGES.len(), 2);
+        let gaps = [tabs.left() - mode.right(), tools.left() - tabs.right()];
+        assert!(gaps.into_iter().all(|gap| gap >= 12.0), "{width}: {gaps:?}");
+        assert!(mode.width() > 260.0, "{width}: {}", mode.width());
+    }
+    let mut hand = Hand::new(World::Live);
+    hand.play("page 홈; gone; rest");
+    let names = PAGES.map(|(.., name)| name);
+    let all = ["거래 방식: 실거래", "모두 중지"].into_iter().chain(names);
+    let all: Vec<&str> = all.chain(["종목 검색", "AI에 질문"]).collect();
+    let places: Vec<Rect> = all.iter().map(|name| hand.place(name)).collect();
+    for (two, names) in places.windows(2).zip(all.windows(2)) {
+        assert!(two[0].right() <= two[1].left() + 0.5, "{names:?}: {two:?}");
+    }
+    let is_cut = |(text, at): &(String, Pos2)| at.y > places[0].top() && text.ends_with('…');
+    assert!(!hand.words().iter().any(is_cut), "{:?}", hand.words());
 }
 
 /// It leads to the choices, closes when one is taken, and hands the focus back to its button.

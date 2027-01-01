@@ -9,6 +9,8 @@ use eframe::egui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Home,
+    /// A wallet.
+    Account,
     /// Two candles.
     Stock,
     /// One arrow there, one back.
@@ -285,6 +287,12 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(1.8, 7.6), (8.0, 2.2), (14.2, 7.6)]);
             pen.line(&[(3.6, 6.6), (3.6, 13.6), (12.4, 13.6), (12.4, 6.6)]);
             pen.line(&[(8.0, 13.2), (8.0, 9.8)]);
+        }
+        Icon::Account => {
+            pen.frame([1.9, 4.8, 14.1, 13.6], 2.0);
+            // The flap, which the front covers.
+            pen.line(&[(3.2, 4.6), (10.7, 2.2), (11.7, 4.6)]);
+            pen.dot(10.9, 9.2, 1.1);
         }
         Icon::Stock => {
             pen.line(&[(4.6, 1.8), (4.6, 14.2)]);

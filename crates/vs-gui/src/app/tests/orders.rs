@@ -418,6 +418,7 @@ fn stop_with_keys(hand: &mut Hand) {
 fn everything_can_be_stopped_from_everywhere() {
     for script in [
         "page 홈",
+        "page 계좌",
         "open NVDA",
         "page 매매",
         "page 뉴스",
@@ -470,6 +471,7 @@ fn what_is_live_can_be_stopped_in_paper_mode_as_well() {
     ];
     for script in [
         "page 홈",
+        "page 계좌",
         "page 매매",
         "page 홈; key ctrl+K; rest",
         "page 홈; click 거래 방식: 모의투자; rest",

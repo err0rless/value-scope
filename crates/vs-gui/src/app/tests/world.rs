@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use vs_core::chrono::{Days, Duration};
+use vs_core::chrono::{Datelike, Days, Duration};
 use vs_core::rust_decimal::dec;
 use vs_core::sample::{self, SampleService};
 use vs_core::*;
@@ -248,6 +248,32 @@ fn hours() -> Vec<MarketHours> {
             session: Session::Closed,
             until: Some(now + Duration::hours(14)),
         },
+    ]
+}
+
+/// No market trades, and everything is as it was when the last day ended.
+pub fn closed() -> Vec<Event> {
+    let now = sample::now();
+    let hours = [(Country::Us, 53), (Country::Kr, 44)];
+    let hours = hours.map(|(country, hours)| MarketHours {
+        country,
+        session: Session::Closed,
+        until: Some(now + Duration::hours(hours)),
+    });
+    let days = (1..).map(|days| now.date_naive() - Days::new(days));
+    let last = { days }.find(|day| day.weekday().number_from_monday() < 6);
+    let mut indicators = sample::indicators();
+    for indicator in &mut indicators {
+        indicator.date = last;
+    }
+    vec![Event::Hours(hours.into()), Event::Indicators(indicators)]
+}
+
+/// The app has just been started, and the answers are still on their way. For [`World::Empty`].
+pub fn awaited() -> Vec<Event> {
+    vec![
+        Event::Link(Source::Toss, Link::Connecting),
+        Event::Watched(sample::watched()),
     ]
 }
 

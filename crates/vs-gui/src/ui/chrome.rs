@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     Align2, CornerRadius, CursorIcon, Id, Layout, Painter, Pos2, Rect, Response, Sense, Shape,
-    Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, remap_clamp, vec2,
 };
 
 use super::glass::{self, Look};
@@ -24,6 +24,8 @@ pub const COVERED: f32 = HEIGHT + 2.0 * GAP;
 /// The height of the line that says whose money is at stake.
 pub const MODE_LINE: f32 = 34.0;
 const TAB: f32 = 72.0;
+/// The same in the smallest window.
+const LEAST_TAB: f32 = 62.0;
 /// Between the tabs and the edge of their bar.
 const INSET: f32 = 4.0;
 /// Between two bars.
@@ -33,7 +35,9 @@ const BETWEEN: f32 = 12.0;
 /// page. The mode gets the most it can have.
 pub fn places(window: Rect, tabs: usize, tools: usize) -> [Rect; 3] {
     let y = window.bottom() - GAP - HEIGHT..=window.bottom() - GAP;
-    let width = TAB * tabs as f32 + 2.0 * INSET;
+    // In a small window the corners need what the tabs can do without.
+    let tab = remap_clamp(window.width(), crate::LEAST[0]..=1360.0, LEAST_TAB..=TAB);
+    let width = tab.round() * tabs as f32 + 2.0 * INSET;
     let middle = Rect::from_center_size(
         pos2(window.center().x.round(), 0.0),
         vec2(width.round(), 0.0),
@@ -61,11 +65,12 @@ pub fn tab_bar<T: Copy + PartialEq>(
     ui.interact(rect, id, COVER);
     let slot = ui.painter().add(Shape::Noop);
     let radius = HEIGHT / 2.0 - INSET;
+    let width = (rect.width() - 2.0 * INSET) / tabs.len() as f32;
     let place = |i: usize| {
-        let left = rect.left() + INSET + TAB * i as f32;
+        let left = rect.left() + INSET + width * i as f32;
         Rect::from_min_size(
             pos2(left, rect.top() + INSET),
-            vec2(TAB, HEIGHT - 2.0 * INSET),
+            vec2(width, HEIGHT - 2.0 * INSET),
         )
     };
     let mut pressed = 0.0f32;

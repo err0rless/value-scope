@@ -532,7 +532,7 @@ impl Core {
         all.into_iter().filter(is_known).collect()
     }
 
-    /// Stocks whose small charts are on the first page.
+    /// Stocks whose past is on the first page, as a small chart, or on that of the account.
     fn lined(&self) -> Vec<Symbol> {
         let market = &self.market;
         let held = self.real.held().chain(self.ledger().held_symbols());

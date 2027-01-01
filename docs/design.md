@@ -28,7 +28,7 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | A connection | A full green dot, or a ring without it, and a word next to it |
 | Something that failed | An icon, and a sentence that says what to do |
 | A point of the assistant without a source | `AI 배경지식` in small letters where the numbers of the sources would be. It may be right, but is not from what the app has sent, and may be old |
-| Made-up data | `예시` next to the title |
+| Made-up data | `예시` next to the title, or once at the top if all of a page is made up |
 | Something unknown | `–`, with the reason on hover. Screen readers say `알 수 없음` |
 | An own amount while it is hidden | Digits that are out of focus. They are made up and always the same. Screen readers say `숨김` |
 
@@ -68,14 +68,15 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 
 | Page | Big number | Below and beside it |
 | --- | --- | --- |
-| 홈 | What everything is worth, in won or dollars | How that came about, my stocks, the cash, what it all consists of, my watch list. Nothing else |
+| 홈 | Which way S&P 500 and 코스피 went, as a sentence | Six indicators, the most important news, my watch list. Nothing about what I own |
+| 계좌 | What everything is worth, in won or dollars | How that came about, the cash, what it all consists of, my stocks. Nothing else |
 | 종목 | The price | Chart, what I have of it, filings, news, results and flows. The company in numbers is the third column |
 | 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
 | 시장 | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 뉴스 | The most important article | The others, by importance or by time |
 | 설정 | How the account is connected | Light or dark, the assistant, keys, limits, paper trading. What is kept where is told on a sheet behind `저장과 전송 안내` |
 
-- The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
+- The pages are in a floating bar at the bottom center. In a small window its tabs are a little narrower, as the corners need the room. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
 - An overview shows what matters, and `모두 보기` the rest at the same place, such as all filings by kind.
 - Nothing is ordered on the page of a stock. `매매` next to its name goes on to the page for orders, with the same stock.
@@ -84,10 +85,12 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - The chart offers a year as soon as there is one, and then as many whole years as there are, five at most. Where candles would be thinner than two points, a line through the last prices takes their place.
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
-- The curve on the first page is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known.
 - On `시장` a span is offered only if the history reaches back that far, up to five years. What was chosen stays the choice: an indicator with less shows the next shorter span.
+- `홈` can be seen by anybody. It tells nothing about the money of the user, not even which news are about stocks that they own, and it looks the same whatever that is. `nothing_tells_what_the_user_owns` watches over this.
+- The sentence at the top of `홈` follows from two numbers that stand below it. It says who rose and who fell, but neither how much that means nor why. It is about one day, which stands above it, and only a value of another day says its own there. What trades in America is of the present day until its session ends, also after midnight in Korea.
+- The curve on `계좌` is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known.
 - An indicator that isn't live names its day or month and who publishes it. A fund that stands in for an index says so. What is a percentage itself changes in `%p`.
-- Nothing waits for something that isn't on its way. Without a connection a place says so instead of pulsing.
+- Nothing waits for something that isn't on its way. Without a connection a place says so instead of pulsing. What is on its way to `홈` has its place there from the first frame on, so nothing moves when it comes.
 - Long lists lay out only the rows near the window.
 - The wheel turns the page from everywhere in the window, also from its edges, the bars and the order panel. Scroll bars are only there while something moves and under the pointer.
 
@@ -116,7 +119,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 - Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
 - Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. A curve or bars have a movement of their own instead, and bend or grow.
-- The arrow of `새로 고침` turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
+- The arrow of `새로 고침`, which `홈` and `계좌` have, turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
 ## Real money
 
@@ -156,7 +159,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 
 | Keys | What they do |
 | --- | --- |
-| `Ctrl+1` to `Ctrl+6`, `Ctrl+Tab` | Another page |
+| `Ctrl+1` to `Ctrl+7`, `Ctrl+Tab` | Another page |
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
 | The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again |

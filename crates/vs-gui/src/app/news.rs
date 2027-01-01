@@ -64,7 +64,7 @@ pub(super) fn why_empty(store: &Store, otherwise: &str) -> String {
 }
 
 /// What of the news is shown, in that order.
-fn chosen<'a>(store: &'a Store, state: &State) -> Vec<&'a News> {
+pub(super) fn chosen<'a>(store: &'a Store, state: &State) -> Vec<&'a News> {
     let is_listed = |n: &&News| state.topic.is_none_or(|topic| n.topics.contains(&topic));
     let mut list: Vec<&News> = store.news.iter().filter(is_listed).collect();
     match state.order {

@@ -7,7 +7,7 @@ use vs_core::{AiSettings, AiTool, Currency, Decimal, Money, OrderSize};
 
 use super::tour::{TOUR, tour};
 use super::*;
-use crate::app::home::total;
+use crate::app::account::total;
 use crate::choices::tests::Folder;
 use crate::format;
 
@@ -94,14 +94,14 @@ fn tells(text: &str, amount: &str) -> bool {
 }
 
 /// Those of these texts that tell one of these amounts.
-fn telling(texts: Vec<String>, amounts: &[String]) -> Vec<String> {
+pub(super) fn telling(texts: Vec<String>, amounts: &[String]) -> Vec<String> {
     let tells = |text: &String| amounts.iter().any(|amount| tells(text, amount));
     texts.into_iter().filter(tells).collect()
 }
 
 impl Hand {
     /// Everything that screen readers can say.
-    fn heard(&self) -> Vec<String> {
+    pub(super) fn heard(&self) -> Vec<String> {
         let nodes = self.harness.query_all_by(|_| true);
         let texts = nodes.flat_map(|node| {
             let node = node.accesskit_node();
@@ -132,17 +132,17 @@ impl Hand {
         nodes.map(|node| node.accesskit_node().value()).collect()
     }
 
-    fn amounts(&mut self) -> Vec<String> {
+    pub(super) fn amounts(&mut self) -> Vec<String> {
         own::in_full(|| own_amounts(&self.app().store))
     }
 
     /// Hides everything, or shows it again.
-    fn switch(&mut self) {
+    pub(super) fn switch(&mut self) {
         self.play("key ctrl+H; rest");
     }
 
     /// There is so much more of everything that it takes more digits.
-    fn enrich(&mut self) {
+    pub(super) fn enrich(&mut self) {
         const MORE: Decimal = dec!(37);
         let more = |money: Money| Money {
             krw: money.krw * MORE,
@@ -252,7 +252,7 @@ fn nothing_tells_how_much_there_is() {
 fn what_is_hidden_is_there_before_and_afterwards() {
     for world in [World::Sample, World::Live] {
         for (script, least) in [
-            ("page 홈", 20),
+            ("page 계좌", 20),
             ("open AAPL", 3),
             ("page 매매", 8),
             ("trade AAPL", 8),
@@ -314,7 +314,7 @@ fn the_pixels_come_back_as_well() {
         };
         let mut hand = Hand::with(World::Live, crate::LEAST, 1.0, Some(&screen));
         hand.arrange(in_look(appearance));
-        hand.play("gone; rest");
+        hand.play("page 계좌; gone; rest");
         let draw = |hand: &Hand| screen.draw(&hand.harness.ctx, hand.harness.output());
         let before = draw(&hand);
         hand.switch();
@@ -391,7 +391,7 @@ fn a_click_on_the_eye_hides_everything_at_once() {
     for world in [World::Sample, World::Live] {
         let mut hand = Hand::new(world);
         hand.app().dir = Some(folder.0.clone());
-        hand.play("page 홈");
+        hand.play("page 계좌");
         let amounts = hand.amounts();
         hand.click(HIDE);
         hand.steps(1);
@@ -418,6 +418,7 @@ fn the_keys_work_everywhere_and_change_nothing_else() {
     let mut is_hidden = false;
     for script in [
         "page 홈",
+        "page 계좌",
         "open AAPL",
         "trade AAPL; click 수량; text 3",
         "page 매매",
@@ -457,6 +458,8 @@ fn it_is_hidden_from_the_first_frame_on() {
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = App::new(&cc, Box::new(Engine::new(World::Live)), folder.0.clone());
+        // Nothing on the first page has to be hidden.
+        app.page = Page::Account;
         let mut has_amounts = false;
         for frame in 0..30 {
             let input = RawInput {
@@ -481,6 +484,7 @@ fn it_is_hidden_from_the_first_frame_on() {
 fn the_currency_can_be_changed_meanwhile() {
     let mut hand = Hand::new(World::Sample);
     hand.arrange(hidden());
+    hand.play("page 계좌");
     let before = hand.texts();
     hand.play("click 달러로 보기; gone; rest");
     // Only the weight of the two words is another one.

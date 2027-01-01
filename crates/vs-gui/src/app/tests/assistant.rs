@@ -35,7 +35,13 @@ fn nothing_mentions_it_while_it_is_off() {
         };
         hand.engine.push(vs_core::Event::AiSettings(off));
         hand.rest();
-        for page in ["page 홈", "open NVDA", "page 매매", "page 뉴스"] {
+        for page in [
+            "page 홈",
+            "page 계좌",
+            "open NVDA",
+            "page 매매",
+            "page 뉴스",
+        ] {
             hand.play(page);
             hand.key(Modifiers::COMMAND, Key::J);
             hand.rest();

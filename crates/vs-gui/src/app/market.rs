@@ -1,11 +1,12 @@
 //! The markets: indices, exchange rates, yields, materials and statistics. One of them is
 //! shown large, and the stocks that stand out today are beside it.
 
+use eframe::egui::style::ScrollAnimation;
 use eframe::egui::{Align, Align2, Layout, Rect, Sense, Ui, pos2, vec2};
 use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
 use vs_core::{
     Country, Currency, Decimal, INDICATORS, Indicator, IndicatorGroup, IndicatorKind,
-    IndicatorUnit, Notable, Origin, Store, Symbol, Time,
+    IndicatorUnit, Notable, Origin, Session, Store, Symbol, Time,
 };
 
 use super::order::session_name;
@@ -138,6 +139,8 @@ pub(super) struct State {
     view: View,
     /// Whether all stocks that stand out are listed.
     has_all: bool,
+    /// It was chosen on another page, and the top of this one may be out of sight.
+    is_opened: bool,
 }
 
 impl Default for State {
@@ -146,7 +149,16 @@ impl Default for State {
             chosen: "SPY",
             view: View::Months(12),
             has_all: false,
+            is_opened: false,
         }
+    }
+}
+
+impl State {
+    /// Shows one of [`INDICATORS`] large.
+    pub fn choose(&mut self, id: &'static str) {
+        self.chosen = id;
+        self.is_opened = true;
     }
 }
 
@@ -164,6 +176,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
         let spare = grid.spare.max(0.0);
         let row = (ROW + spare * 0.45 / LONGEST).min(34.0).round();
         let height = (CHART + (spare * 0.5).min(220.0)).round();
+        if std::mem::take(&mut state.is_opened) {
+            let top = ui.cursor().min - vec2(0.0, grid.above());
+            let line = Rect::from_min_size(top, vec2(ui.available_width(), 1.0));
+            // The page is only just coming, so there is nothing that could be seen to move.
+            let way = ScrollAnimation::none();
+            ui.scroll_to_rect_animation(line, Some(Align::Min), way);
+        }
         page::columns(ui, grid, [2, 1], |[main, side]| {
             chosen(main, cx, state, grid, height);
             notable(side, cx, state);
@@ -183,17 +202,17 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     });
 }
 
-fn kind(id: &str) -> &'static IndicatorKind {
+pub(super) fn kind(id: &str) -> &'static IndicatorKind {
     let kind = INDICATORS.iter().find(|kind| kind.id == id);
     kind.expect("the groups only have known ones")
 }
 
-fn find<'a>(store: &'a Store, id: &str) -> Option<&'a Indicator> {
+pub(super) fn find<'a>(store: &'a Store, id: &str) -> Option<&'a Indicator> {
     store.indicators.iter().find(|i| i.id == id)
 }
 
 /// `미국 10년`, as its group is not beside it.
-fn full_name(id: &str) -> String {
+pub(super) fn full_name(id: &str) -> String {
     let all = GROUPS.iter().flatten();
     let rows = all.flat_map(|group| group.rows);
     let short = rows.clone().find(|(other, _)| *other == id);
@@ -221,7 +240,7 @@ fn places(indicator: &Indicator) -> u32 {
     }
 }
 
-fn write(indicator: &Indicator, value: Decimal) -> String {
+pub(super) fn write(indicator: &Indicator, value: Decimal) -> String {
     let number = format::number(value, places(indicator));
     match indicator.unit {
         IndicatorUnit::Number | IndicatorUnit::Won => number,
@@ -231,7 +250,7 @@ fn write(indicator: &Indicator, value: Decimal) -> String {
 }
 
 /// How much it has changed, as a part of it or, for a percentage, as a difference.
-fn change(indicator: &Indicator) -> (String, Trend) {
+pub(super) fn change(indicator: &Indicator) -> (String, Trend) {
     let places = places(indicator);
     match (indicator.unit, indicator.change, indicator.change_rate) {
         (IndicatorUnit::Percent, Some(change), _) => {
@@ -263,6 +282,17 @@ fn old_date(indicator: &Indicator, now: Time) -> Option<String> {
         return Some(format!("{year}{}월", date.month()));
     }
     (date < today).then(|| format::day(today, date))
+}
+
+/// The same next to others. An American trading day runs past midnight in Korea, so what trades
+/// there is of the present one as long as the market is open.
+pub(super) fn past_day(store: &Store, indicator: &Indicator, now: Time) -> Option<String> {
+    let mut hours = store.hours.iter();
+    let is_open = hours.any(|h| h.country == Country::Us && h.session != Session::Closed);
+    if kind(&indicator.id).is_fund && is_open {
+        return None;
+    }
+    old_date(indicator, now)
 }
 
 /// When it is from, and who says so. A price of the broker goes with the session.
@@ -666,13 +696,7 @@ fn row(
             return;
         };
         if has_line {
-            let last = indicator.trend.last().copied().unwrap_or(0.0).abs();
-            let least = match (indicator.unit, indicator.group) {
-                (IndicatorUnit::Percent, IndicatorGroup::Economy) => 1.0,
-                (IndicatorUnit::Percent, _) => 0.4,
-                _ => last * 0.05,
-            };
-            spark::line(ui.painter(), line, &indicator.trend, least);
+            small_line(ui, line, indicator);
         }
         let (text, trend) = change(indicator);
         let sizes = [SIZE, 10.0];
@@ -687,6 +711,17 @@ fn row(
         );
     });
     response.clicked()
+}
+
+/// Its way of the last weeks.
+pub(super) fn small_line(ui: &Ui, rect: Rect, indicator: &Indicator) {
+    let last = indicator.trend.last().copied().unwrap_or(0.0).abs();
+    let least = match (indicator.unit, indicator.group) {
+        (IndicatorUnit::Percent, IndicatorGroup::Economy) => 1.0,
+        (IndicatorUnit::Percent, _) => 0.4,
+        _ => last * 0.05,
+    };
+    spark::line(ui.painter(), rect, &indicator.trend, least);
 }
 
 #[cfg(test)]

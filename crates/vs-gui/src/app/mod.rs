@@ -1,5 +1,6 @@
 //! The state of the app, and the order of what happens in a frame.
 
+mod account;
 mod ai;
 mod ask;
 mod figures;
@@ -9,6 +10,7 @@ mod news;
 mod notices;
 mod order;
 mod places;
+mod refresh;
 mod rules;
 mod search;
 mod settings;
@@ -32,6 +34,7 @@ use vs_core::{
 };
 
 use self::places::{Place, Places};
+use self::refresh::Refresh;
 use crate::choices::Choices;
 use crate::format::own;
 use crate::theme;
@@ -51,6 +54,7 @@ const ANIMATIONS_INTERVAL: f64 = 1.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
+    Account,
     Stock,
     Trade,
     Market,
@@ -58,8 +62,9 @@ pub enum Page {
     Settings,
 }
 
-const PAGES: [(Page, Icon, &str); 6] = [
+const PAGES: [(Page, Icon, &str); 7] = [
     (Page::Home, Icon::Home, "홈"),
+    (Page::Account, Icon::Account, "계좌"),
     (Page::Stock, Icon::Stock, "종목"),
     (Page::Trade, Icon::Trade, "매매"),
     (Page::Market, Icon::Market, "시장"),
@@ -76,6 +81,8 @@ pub(crate) enum Act {
     Go(Page),
     /// Shows a stock on its page.
     Open(Symbol),
+    /// Shows one of the indicators large, on the page of the markets.
+    Indicator(&'static str),
     /// Only makes it the one that orders are about.
     Choose(Symbol),
     /// Opens an address in the browser.
@@ -162,7 +169,8 @@ pub struct App {
     symbol: Option<Symbol>,
     /// The latest ones first.
     recent: Vec<Symbol>,
-    home: home::State,
+    refresh: Option<Refresh>,
+    account: account::State,
     stock: stock::State,
     order: order::State,
     trade: trade::State,
@@ -228,7 +236,8 @@ impl App {
             turn: 0.0,
             symbol: None,
             recent: Vec::new(),
-            home: home::State::default(),
+            refresh: None,
+            account: account::State::default(),
             stock: stock::State::default(),
             order: order::State::default(),
             trade: trade::State::default(),
@@ -372,6 +381,10 @@ impl App {
                 self.choose(symbol);
                 self.go(Page::Stock);
             }
+            Act::Indicator(id) => {
+                self.market.choose(id);
+                self.go(Page::Market);
+            }
             Act::Choose(symbol) => self.choose(symbol),
             Act::Browse(address) => {
                 if !crate::browse(ctx, &address) {
@@ -397,7 +410,7 @@ impl App {
     }
 
     fn refresh(&mut self, ctx: &Context) {
-        self.home.refresh(ctx, &self.store);
+        self.refresh = Some(Refresh::new(ctx, &self.store));
         self.service.send(Command::Refresh);
     }
 
@@ -538,6 +551,7 @@ impl App {
             Key::Num4,
             Key::Num5,
             Key::Num6,
+            Key::Num7,
         ];
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
         if self.store.has_live() && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
@@ -712,8 +726,10 @@ impl App {
             acts: Vec::new(),
         };
         let symbol = self.symbol.as_ref();
+        let refresh = self.refresh.as_ref();
         motion::moved(ui, way, |ui| match self.page {
-            Page::Home => home::show(ui, &mut cx, &mut self.home, window),
+            Page::Home => home::show(ui, &mut cx, refresh, window),
+            Page::Account => account::show(ui, &mut cx, &mut self.account, refresh, window),
             Page::Stock => stock::show(ui, &mut cx, &mut self.stock, symbol, window),
             Page::Trade => {
                 trade::show(
