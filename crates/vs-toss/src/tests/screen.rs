@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use rust_decimal::Decimal;
 use vs_core::{
-    Command, Event, Limits, Link, Order, OrderDraft, OrderPrice, OrderSize, OrderState, Rule,
-    RuleDraft, RuleState, Side, Source, Store, Symbol, Ticket, TradeMode, Trigger,
+    Command, Event, Holding, Limits, Link, Order, OrderDraft, OrderPrice, OrderSize, OrderState,
+    Rule, RuleDraft, RuleState, Side, Source, Store, Symbol, Ticket, TradeMode, Trigger,
 };
 
 use super::server::{EVENING, Server, keys};
@@ -121,8 +121,10 @@ impl Screen {
         self.store_keys();
         self.start();
         self.wait("the connection", |s| {
+            let real = s.store.account_portfolio.as_ref();
+            let has_price = |h: &Holding| s.store.quotes.contains_key(&h.symbol);
             s.store.link(Source::Toss) == &Link::Connected
-                && s.store.account_portfolio.is_some()
+                && real.is_some_and(|p| p.holdings.iter().all(has_price))
                 && !s.store.hours.is_empty()
                 && s.store.quotes.len() >= 5
         });

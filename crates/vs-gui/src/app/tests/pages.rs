@@ -160,6 +160,25 @@ fn what_is_unknown_is_not_a_number() {
 }
 
 #[test]
+fn cash_that_nobody_knows_is_not_nothing() {
+    let mut hand = Hand::new(World::Live);
+    let mut real = hand.app().store.account_portfolio.clone().unwrap();
+    real.cash = None;
+    hand.engine.push(vs_core::Event::Portfolio(real));
+    let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
+    for page in ["page 홈", "page 매매", "open NVDA"] {
+        hand.play(page);
+        assert!(says(&hand, "알 수 없음"), "{page}");
+        for wrong in ["$0.00", "총 자산", "기다리는 중"] {
+            assert!(!says(&hand, wrong), "{page} says {wrong}");
+        }
+    }
+    // Nothing can be taken of it.
+    hand.play("click 주문 가능 금액의 10%; rest");
+    assert!(says(&hand, "수량을 입력해 주세요"));
+}
+
+#[test]
 fn a_stock_is_found_with_the_keyboard_alone() {
     let mut hand = Hand::new(World::Sample);
     hand.play("page 홈; key ctrl+K; rest; text 테슬; rest; key Enter; rest");

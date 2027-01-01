@@ -36,7 +36,7 @@ fn samples_fill_the_screen_and_say_what_they_are() {
     assert!(store.account_portfolio.is_none());
     let portfolio = store.portfolio().unwrap();
     assert_eq!(portfolio.origin, Origin::Sample);
-    assert_eq!(portfolio.cash.usd, dec!(1_840.55));
+    assert_eq!(portfolio.cash.unwrap().usd, dec!(1_840.55));
     assert!(store.quotes.values().all(|q| q.origin == Origin::Sample));
     assert!(store.candles.values().all(|(_, o)| *o == Origin::Sample));
     assert!(store.indicators.iter().all(|i| i.origin == Origin::Sample));

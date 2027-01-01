@@ -148,9 +148,10 @@ impl Ledger {
             ..Self::new()
         };
         // What the samples call cash is what their open orders leave of it.
+        let left = portfolio.cash.unwrap_or_default();
         ledger.cash = Money {
-            krw: portfolio.cash.krw - ledger.available(Currency::Krw),
-            usd: portfolio.cash.usd - ledger.available(Currency::Usd),
+            krw: left.krw - ledger.available(Currency::Krw),
+            usd: left.usd - ledger.available(Currency::Usd),
         };
         ledger
     }
@@ -237,10 +238,7 @@ impl Ledger {
 
     /// Cash that no open order needs.
     pub fn available(&self, currency: Currency) -> Decimal {
-        let cash = match currency {
-            Currency::Krw => self.cash.krw,
-            Currency::Usd => self.cash.usd,
-        };
+        let cash = self.cash.of(currency);
         let open = self.orders.iter();
         let open = open.filter(|o| o.state.is_open() && o.side == Side::Buy);
         let needed = |o: &Order| {
@@ -810,7 +808,7 @@ mod tests {
         let holding = &portfolio.holdings[0];
         assert_eq!(holding.average_price, dec!(150));
         assert_eq!(holding.quantity, dec!(15));
-        assert_eq!(portfolio.cash.krw, dec!(10_000_000));
+        assert_eq!(portfolio.cash.unwrap().krw, dec!(10_000_000));
     }
 
     #[test]

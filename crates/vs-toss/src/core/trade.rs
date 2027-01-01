@@ -77,7 +77,8 @@ pub struct Real {
     /// As they arrived, because the cash and the rate come on their own.
     holdings: Option<(Value, Time)>,
     held: Vec<Symbol>,
-    cash: Option<Money>,
+    /// Nothing until there is an answer, which may be that the broker doesn't say it.
+    cash: Option<Option<Money>>,
     /// Newest first, those of the last days.
     orders: Vec<Placed>,
     commissions: HashMap<Country, Decimal>,
@@ -879,13 +880,10 @@ impl Core {
                 let cash = |currency| {
                     let call = Call::get(Group::OrderInfo, "/api/v1/buying-power");
                     let call = call.with("currency", currency).of(account);
-                    let cash = client.read(&call)?.number("cashBuyingPower");
-                    Ok(cash.unwrap_or_default())
+                    Ok(client.read(&call)?.number("cashBuyingPower"))
                 };
-                Ok(Money {
-                    krw: cash("KRW")?,
-                    usd: cash("USD")?,
-                })
+                let (krw, usd) = (cash("KRW")?, cash("USD")?);
+                Ok(krw.zip(usd).map(|(krw, usd)| Money { krw, usd }))
             },
             |core, cash| match cash {
                 Ok(cash) => {
@@ -894,12 +892,13 @@ impl Core {
                     core.stale.real = true;
                 }
                 Err(failure) => {
-                    if core.real.cash.is_none() && !failure.is_general() {
-                        // The holdings are worth more than waiting for this.
-                        core.real.cash = Some(Money::default());
+                    if failure.refusal().is_some() && !failure.is_general() {
+                        let was_unknown = core.real.cash.replace(None) == Some(None);
                         core.stale.real = true;
-                        let why = format!("{} 현금은 0으로 표시됩니다.", failure.text());
-                        core.problem("주문 가능 금액을 불러오지 못함", &why);
+                        // The holdings don't wait for it.
+                        if !was_unknown {
+                            core.problem("주문 가능 금액을 불러오지 못함", &failure.text());
+                        }
                     }
                     core.fail(Task::Cash, &failure);
                 }

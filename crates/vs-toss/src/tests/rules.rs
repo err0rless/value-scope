@@ -1040,7 +1040,7 @@ fn a_korean_rule_on_paper_follows_the_korean_session() {
     screen.wait_rule("삼성", RuleState::Done);
     wait_shares(&screen, dec!(3));
     let paper = screen.seen().store.paper_portfolio.clone().unwrap();
-    assert!(paper.cash.krw < won(10_000_000) - won(3 * 76_000));
+    assert!(paper.cash.unwrap().krw < won(10_000_000) - won(3 * 76_000));
 }
 
 #[test]

@@ -6,8 +6,8 @@ use eframe::egui::{
     Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, text_edit::TextEditState, vec2,
 };
 use vs_core::{
-    AiSettings, AiTool, Command, Currency, Limits, Link, Money, Origin, Secret, Source, Store,
-    Tone, TradeMode,
+    AiSettings, AiTool, Command, Currency, Limits, Link, Origin, Secret, Source, Store, Tone,
+    TradeMode,
 };
 
 use super::rules::{point, well};
@@ -557,11 +557,8 @@ fn paper(ui: &mut Ui, cx: &mut Cx) {
             let text = "가상의 돈으로 주문과 규칙을 연습합니다. 어떤 주문도 이 컴퓨터를 떠나지 않습니다. 앱은 언제나 모의투자로 시작합니다.";
             text::paragraph(ui, text, 13.5, theme::MUTED);
             if let Some(p) = &store.paper_portfolio {
-                let total = Money {
-                    krw: p.value.krw.saturating_add(p.cash.krw),
-                    usd: p.value.usd.saturating_add(p.cash.usd),
-                };
-                let won = super::home::in_krw(p, total);
+                let total = super::home::total(p);
+                let won = total.and_then(|total| super::home::in_krw(p, total));
                 let value = won.map_or(format::UNKNOWN.into(), |won| {
                     format::sum(Currency::Krw, won.round())
                 });

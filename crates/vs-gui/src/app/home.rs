@@ -76,6 +76,11 @@ fn sum(a: Money, b: Money) -> Money {
     }
 }
 
+/// The stocks and the cash, if anybody knows how much that is.
+pub(super) fn total(portfolio: &Portfolio) -> Option<Money> {
+    Some(sum(portfolio.value, portfolio.cash?))
+}
+
 fn is_zero(money: Money) -> bool {
     money.krw.is_zero() && money.usd.is_zero()
 }
@@ -131,11 +136,15 @@ fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let left = rect.left();
     let top = rect.with_max_y(rect.top() + 34.0);
     let layout = Layout::left_to_right(Align::Center);
+    let (name, shown) = match total(portfolio) {
+        Some(total) => ("총 자산", total),
+        None => ("보유 주식 평가금액", portfolio.value),
+    };
     inside(ui, "assets", top, layout, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let title = text::line(ui, "총 자산", theme::semibold(15.0));
+        let title = text::line(ui, name, theme::semibold(15.0));
         let (place, response) = ui.allocate_exact_size(title.size(), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "총 자산"));
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
         ui.painter().galley(place.min, title, theme::TEXT);
         if portfolio.origin == Origin::Sample {
             sample_tag(ui);
@@ -163,9 +172,8 @@ fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     } else {
         Currency::Krw
     };
-    let total = sum(portfolio.value, portfolio.cash);
     let bar = (rect.width() * 0.36).min(340.0);
-    let text = worth(portfolio, total, currency, format::sum);
+    let text = worth(portfolio, shown, currency, format::sum);
     let room = rect.width() - bar - 150.0;
     let number = text::fitted_number(ui, &text, theme::semibold, 38.0, 18.0, room);
     let at = pos2(left, rect.top() + 65.0);
@@ -268,12 +276,14 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -
             change("오늘", portfolio.day_profit),
             change("총 수익", portfolio.profit),
         ];
-        if !is_zero(portfolio.cash) {
-            // Never added up: Toss doesn't change won into dollars for an order.
-            let dollars = plain(Currency::Usd, portfolio.cash.usd);
-            let won = plain(Currency::Krw, portfolio.cash.krw);
-            all.push(("주문 가능", format!("{dollars} · {won}"), None));
-        }
+        // Never added up: Toss doesn't change won into dollars for an order.
+        let both = |cash: Money| {
+            let dollars = plain(Currency::Usd, cash.usd);
+            format!("{dollars} · {}", plain(Currency::Krw, cash.krw))
+        };
+        let cash = portfolio.cash.filter(|cash| !is_zero(*cash)).map(both);
+        let unknown = portfolio.cash.is_none().then(|| "알 수 없음".into());
+        all.extend(cash.or(unknown).map(|text| ("주문 가능", text, None)));
         let widths = all
             .iter()
             .map(|(n, t, trend)| named_width(ui, n, t, *trend));
@@ -298,7 +308,8 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -
     })
 }
 
-/// How the assets are spread, as one tube with a legend below it.
+/// How the assets are spread, as one tube with a legend below it. Without the cash it is
+/// about the stocks alone, like the sum next to it.
 fn parts(ui: &mut Ui, portfolio: &Portfolio, rect: Rect) {
     const COLORS: [Color32; 4] = [
         Color32::from_rgb(0xe6, 0xe8, 0xed),
@@ -308,11 +319,12 @@ fn parts(ui: &mut Ui, portfolio: &Portfolio, rect: Rect) {
     ];
     let none = Decimal::ZERO;
     let won = |krw, usd| in_krw(portfolio, Money { krw, usd });
+    let cash = portfolio.cash.unwrap_or_default();
     let parts = [
         ("미국", won(none, portfolio.value.usd)),
         ("국내", won(portfolio.value.krw, none)),
-        ("달러", won(none, portfolio.cash.usd)),
-        ("원화", won(portfolio.cash.krw, none)),
+        ("달러", won(none, cash.usd)),
+        ("원화", won(cash.krw, none)),
     ];
     let mut shares = [0.0f32; 4];
     for (share, (_, value)) in shares.iter_mut().zip(&parts) {
@@ -429,7 +441,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             page::empty(ui, 120.0, Icon::Stock, text, None);
             return;
         }
-        let total = in_krw(portfolio, sum(portfolio.value, portfolio.cash));
+        let total = total(portfolio).and_then(|total| in_krw(portfolio, total));
         let about = About {
             portfolio,
             in_dollars: state.in_dollars,

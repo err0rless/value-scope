@@ -404,7 +404,12 @@ fn pair(value: Option<&Value>) -> Money {
 }
 
 /// The real holdings. Profits are after fees and taxes, as the broker estimates them.
-pub fn portfolio(result: &Value, cash: Money, usd_krw: Option<Decimal>, at: Time) -> Portfolio {
+pub fn portfolio(
+    result: &Value,
+    cash: Option<Money>,
+    usd_krw: Option<Decimal>,
+    at: Time,
+) -> Portfolio {
     let read = |v: &Value| {
         let symbol = symbol(v)?;
         let (value, profit) = (v.field("marketValue"), v.field("profitLoss"));
@@ -693,7 +698,7 @@ mod tests {
                     "rateAfterCost": "0.0846"},
                 "dailyProfitLoss": {"amount": "100000", "rate": "0.0141"}}]});
         let at = json!({"t": "2026-03-25T09:30:00+09:00"}).time("t").unwrap();
-        let portfolio = portfolio(&result, Money::default(), Some(dec!(1380)), at);
+        let portfolio = portfolio(&result, None, Some(dec!(1380)), at);
         assert_eq!(portfolio.value.krw, dec!(7200000));
         assert_eq!(portfolio.value.usd, dec!(0));
         assert_eq!(portfolio.profit.krw, dec!(550000));

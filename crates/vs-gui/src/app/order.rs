@@ -99,11 +99,7 @@ impl<'a> Subject<'a> {
     }
 
     fn cash(&self) -> Option<Decimal> {
-        let cash = self.portfolio?.cash;
-        Some(match self.currency {
-            Currency::Krw => cash.krw,
-            Currency::Usd => cash.usd,
-        })
+        Some(self.portfolio?.cash?.of(self.currency))
     }
 
     /// Only American stocks are bought for an amount.
@@ -759,6 +755,7 @@ fn summary(ui: &mut Ui, state: &State, subject: &Subject, draft: Option<&OrderDr
             ("보유", format!("{shares} · 평균 {average}"))
         }
         (Side::Sell, _, None) => ("보유", "없음".into()),
+        (Side::Buy, None, _) if subject.portfolio.is_some() => ("주문 가능", "알 수 없음".into()),
         (Side::Buy, None, _) => ("주문 가능", "계좌 정보를 기다리는 중".into()),
     };
     line(ui, rect, first, label, &value, theme::MUTED, false);

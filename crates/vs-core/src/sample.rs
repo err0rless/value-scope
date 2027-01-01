@@ -385,7 +385,7 @@ pub fn total(
     };
     Portfolio {
         mode,
-        cash,
+        cash: Some(cash),
         value: sum(|h| h.value),
         profit: sum(|h| h.profit),
         day_profit: sum(|h| h.day_profit),

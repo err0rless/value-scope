@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use vs_core::chrono::Datelike;
 use vs_core::{
-    AiJob, AiTask, Command, Country, Currency, Decimal, Figures, Flow, Interval, MarketHours, News,
+    AiJob, AiTask, Command, Country, Decimal, Figures, Flow, Interval, MarketHours, News,
     OrderPrice, Origin, Quote, RuleState, Session, Side, Store, Symbol, TradeMode, Trigger,
 };
 
@@ -458,11 +458,11 @@ fn facts(ui: &mut Ui, store: &Store, symbol: &Symbol, rect: Rect) {
         traded(ui, store, symbol, place());
     }
     if held.is_none() && count == 3 {
-        let cash = store.portfolio_of(store.mode).map(|p| match currency {
-            Currency::Krw => p.cash.krw,
-            Currency::Usd => p.cash.usd,
-        });
-        let value = cash.map_or(format::UNKNOWN.into(), |c| format::sum(currency, c));
+        let value = match store.portfolio_of(store.mode).map(|p| p.cash) {
+            Some(Some(cash)) => format::sum(currency, cash.of(currency)),
+            Some(None) => "알 수 없음".into(),
+            None => format::UNKNOWN.into(),
+        };
         let sub = ("보유하지 않은 종목".into(), None);
         fact(ui, place(), "주문 가능", &value, &sub);
     }

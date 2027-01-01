@@ -31,6 +31,15 @@ pub struct Money {
     pub usd: Decimal,
 }
 
+impl Money {
+    pub fn of(&self, currency: Currency) -> Decimal {
+        match currency {
+            Currency::Krw => self.krw,
+            Currency::Usd => self.usd,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Holding {
     pub symbol: Symbol,
@@ -52,8 +61,8 @@ pub struct Holding {
 pub struct Portfolio {
     pub mode: TradeMode,
     pub holdings: Vec<Holding>,
-    /// What can still be used to buy.
-    pub cash: Money,
+    /// What can still be used to buy, if the broker says so.
+    pub cash: Option<Money>,
     pub value: Money,
     pub profit: Money,
     pub day_profit: Money,

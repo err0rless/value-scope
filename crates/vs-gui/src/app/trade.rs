@@ -98,9 +98,11 @@ fn header(ui: &mut Ui, cx: &mut Cx) {
             TradeMode::Paper => "모의 계좌 · 주문 가능",
             TradeMode::Live => "실제 계좌 · 주문 가능",
         };
-        let dollars = format::sum(Currency::Usd, portfolio.cash.usd);
-        let won = format::sum(Currency::Krw, portfolio.cash.krw);
-        named_value(ui, name, &format!("{dollars} · {won}"), None);
+        let cash = portfolio.cash.map_or("알 수 없음".into(), |cash| {
+            let dollars = format::sum(Currency::Usd, cash.usd);
+            format!("{dollars} · {}", format::sum(Currency::Krw, cash.krw))
+        });
+        named_value(ui, name, &cash, None);
         if portfolio.origin == Origin::Sample {
             sample_tag(ui);
         }

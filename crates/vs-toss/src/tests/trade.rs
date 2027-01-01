@@ -67,7 +67,7 @@ fn an_american_order_is_checked_sent_and_followed_to_its_end() {
     // Made-up money stays out of it.
     let seen = screen.seen();
     let paper = seen.store.paper_portfolio.as_ref().unwrap();
-    assert!(paper.holdings.is_empty() && paper.cash.usd == dec!(10_000));
+    assert!(paper.holdings.is_empty() && paper.cash.unwrap().usd == dec!(10_000));
 }
 
 #[test]
@@ -94,6 +94,33 @@ fn a_ticket_runs_out() {
     screen.send(Command::ConfirmOrder(ticket.id));
     screen.hear("확인 시간이 지났습니다");
     assert!(sent(&screen).is_empty());
+}
+
+/// The holdings are worth showing without it, but it mustn't look as if there were none.
+#[test]
+fn cash_that_the_broker_doesnt_tell_is_unknown() {
+    let mut screen = Screen::off();
+    let why = Act::Say(400, refusal("invalid-request"));
+    let mut world = screen.server.world();
+    world.trouble("GET", "/api/v1/buying-power", why, 1000);
+    drop(world);
+    screen.connect();
+    let cash = |s: &super::screen::Seen| s.store.account_portfolio.as_ref().unwrap().cash;
+    assert_eq!(cash(&screen.seen()), None);
+    assert!(screen.seen().has_told("주문 가능 금액을 불러오지 못함"));
+    assert!(!screen.seen().has_told("0으로"));
+    screen.server.world().calm();
+    screen.send(Command::Refresh);
+    screen.wait("the cash", |s| {
+        cash(s).is_some_and(|c| c.usd == dec!(3_000))
+    });
+    // An answer without the number doesn't say that there is none.
+    let odd = Act::Say(200, json!({"result": {"currency": "USD"}}));
+    let mut world = screen.server.world();
+    world.trouble("GET", "/api/v1/buying-power", odd, 1000);
+    drop(world);
+    screen.send(Command::Refresh);
+    screen.wait("no cash", |s| cash(s).is_none());
 }
 
 #[test]
@@ -860,7 +887,8 @@ fn paper_orders_use_real_prices_and_never_leave() {
     screen.hear("모의 체결: 종목 AAPL 매수 10주, 평균 $200.01");
     let cash = |s: &super::screen::Seen| {
         let paper = s.store.paper_portfolio.as_ref().unwrap();
-        (paper.cash.krw, paper.cash.usd)
+        let cash = paper.cash.unwrap();
+        (cash.krw, cash.usd)
     };
     // 2,000.10 and a fee of 0.1 %.
     screen.wait("less money", |s| {
