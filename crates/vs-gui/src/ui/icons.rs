@@ -132,10 +132,19 @@ impl Pen<'_> {
                 )
             })
             .collect();
-        // It is not convex, so it is put together from slices.
+        self.slices((x, y), &edge);
+        // Gives it a soft edge.
+        let points = edge.iter().map(|&(x, y)| self.at(x, y)).collect();
+        let soft = Stroke::new(0.6, self.stroke.color);
+        self.painter.add(Shape::closed_line(points, soft));
+    }
+
+    /// Fills what is not convex, from a point that can see all of its edge. Soft edges between the
+    /// slices would be seen, so there are none, and a line has to go around it.
+    fn slices(&self, (x, y): (f32, f32), edge: &[(f32, f32)]) {
         let mut mesh = Mesh::default();
         mesh.colored_vertex(self.at(x, y), self.stroke.color);
-        for &(x, y) in &edge {
+        for &(x, y) in edge {
             mesh.colored_vertex(self.at(x, y), self.stroke.color);
         }
         let count = edge.len() as u32;
@@ -143,10 +152,6 @@ impl Pen<'_> {
             mesh.add_triangle(0, i + 1, (i + 1) % count + 1);
         }
         self.painter.add(mesh);
-        // Gives it a soft edge.
-        let points = edge.iter().map(|&(x, y)| self.at(x, y)).collect();
-        let soft = Stroke::new(0.6, self.stroke.color);
-        self.painter.add(Shape::closed_line(points, soft));
     }
 
     fn block(&self, rect: [f32; 4], radius: f32) {
@@ -250,10 +255,7 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
         Icon::Star => pen.closed(&star()),
         Icon::StarFilled => {
             let points = star();
-            // A star is not convex, so it is put together from its points.
-            for i in (0..10).step_by(2) {
-                pen.filled(&[points[(i + 9) % 10], points[i], points[i + 1], (8.0, 8.5)]);
-            }
+            pen.slices((8.0, 8.5), &points);
             pen.closed(&points);
         }
         Icon::Close => {
