@@ -114,6 +114,10 @@ impl Kept {
         self.rule.state == RuleState::Watching || self.remote.is_some()
     }
 
+    fn may_start(&self) -> bool {
+        matches!(self.rule.state, RuleState::Paused | RuleState::Failed) && !self.is_leaving
+    }
+
     /// What keeps a daily rule from its order, as a sentence after another one.
     fn checks(&self) -> String {
         let (Some(held), Some(guard)) = (self.held, self.guard) else {
@@ -606,11 +610,13 @@ impl Core {
         let text = format!("{}: {}", title(&draft), action(&draft));
         match old {
             Some(id) => {
-                let rules = ledger.rules.iter_mut();
-                for rule in rules.filter(|r| r.id == id) {
-                    rule.state = RuleState::Watching;
-                    note(rule, now, "다시 시작했습니다.");
-                }
+                let rule = ledger.rules.iter_mut().find(|r| r.id == id);
+                // Started by another request or deleted meanwhile.
+                let Some(rule) = rule.filter(|r| r.state != RuleState::Watching) else {
+                    return;
+                };
+                rule.state = RuleState::Watching;
+                note(rule, now, "다시 시작했습니다.");
             }
             None => {
                 let mut rule = Rule {
@@ -881,6 +887,12 @@ impl Core {
         if self.mode != TradeMode::Live {
             return self.problem(NOT_MADE, "실거래 모드가 아닙니다.");
         }
+        // Started by another request or deleted meanwhile. Two of it would order twice.
+        if let Some(id) = &old
+            && !self.kept_rule(id).is_some_and(|k| k.may_start())
+        {
+            return;
+        }
         let shown = self.registry.shown.as_ref().filter(|s| s.draft == draft);
         let terms = self.terms(&draft, look, shown.and_then(|s| s.cap), old.as_deref());
         let terms = match (terms, shown) {
@@ -895,7 +907,7 @@ impl Core {
             Ok(terms) => terms,
             Err(why) => return self.problem(NOT_MADE, &why),
         };
-        // One that the broker has paused is still there. Two of it would order twice.
+        // One that the broker has paused is still there.
         let id = old.clone().unwrap_or_default();
         if self.kept_rule(&id).is_some_and(|k| k.remote.is_some()) {
             return self.take_rule_back(terms.client, &id.clone(), move |core, left| match left {

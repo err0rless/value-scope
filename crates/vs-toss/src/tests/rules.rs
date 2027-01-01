@@ -1223,6 +1223,46 @@ fn rules_from_elsewhere_are_shown_and_can_be_deleted() {
 }
 
 #[test]
+fn a_rule_is_registered_once_however_often_it_is_started() {
+    for draft in [dip("다시", dec!(190)), cross("다시")] {
+        let screen = Screen::live();
+        create(&screen, draft);
+        let id = screen.wait_rule("다시", RuleState::Watching).id;
+        screen.send(Command::SetRuleActive(id.clone(), false));
+        screen.wait_rule("다시", RuleState::Paused);
+        let before = screen.seen().messages().len();
+        screen.send(Command::SetRuleActive(id.clone(), true));
+        screen.send(Command::SetRuleActive(id.clone(), true));
+        screen.wait_rule("다시", RuleState::Watching);
+        screen.rest();
+        screen.rest();
+        let world = screen.server.world();
+        let is_there = |s: &&Value| s["status"] != "DELETED";
+        let strategies = world.strategies.iter().filter(is_there).count();
+        assert_eq!(world.conditionals.len() + strategies, 1);
+        drop(world);
+        let all = screen.seen().messages();
+        assert_eq!(all.len(), before + 1, "{all:#?}");
+    }
+}
+
+#[test]
+fn a_rule_that_is_deleted_while_it_starts_stays_deleted() {
+    let screen = Screen::live();
+    create(&screen, dip("지운 것", dec!(190)));
+    let id = screen.wait_rule("지운 것", RuleState::Watching).id;
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    screen.wait_rule("지운 것", RuleState::Paused);
+    screen.send(Command::SetRuleActive(id.clone(), true));
+    screen.send(Command::DeleteRule(id));
+    for _ in 0..3 {
+        screen.rest();
+    }
+    assert!(screen.seen().store.rules.is_empty());
+    assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
 fn stopping_everything_takes_the_rules_back() {
     let screen = Screen::live();
     create(&screen, dip("하나", dec!(190)));
