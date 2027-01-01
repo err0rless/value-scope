@@ -1,0 +1,965 @@
+//! Behaves like the API as its documents describe it, on `127.0.0.1`, and remembers what
+//! it was asked.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use chrono::{Duration as Span, NaiveDate};
+use rust_decimal::{Decimal, dec};
+use serde_json::{Value, json};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::{Message, WebSocket};
+use vs_core::{Country, Time};
+
+use crate::client::{Addresses, Keys};
+use crate::wire::{Fields, seoul};
+use vs_core::Secret;
+
+pub const ID: &str = "test-client-id";
+pub const SECRET: &str = "test-client-secret";
+/// The number of no real account.
+pub const NUMBER: &str = "00000001234";
+pub const ACCOUNT: i64 = 3;
+
+pub fn keys() -> Keys {
+    Keys {
+        id: Secret(ID.into()),
+        secret: Secret(SECRET.into()),
+    }
+}
+
+/// A request as it arrived.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub method: String,
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub account: Option<String>,
+    pub body: Value,
+}
+
+/// What goes wrong instead of the usual answer.
+#[derive(Clone, Debug)]
+pub enum Act {
+    /// Answers this without doing anything.
+    Say(u16, Value),
+    /// A page that isn't JSON.
+    Page(u16),
+    /// Takes the request and hangs up before the answer.
+    DoAndHangUp,
+    /// Hangs up without doing anything.
+    HangUp,
+    /// Does what was asked, but answers with an error page.
+    DoAndPage(u16),
+    /// Too many requests, with this `Retry-After`.
+    Busy(&'static str),
+    Wait(Duration),
+    /// Someone else gets a token, so the one of this request isn't valid any more.
+    Revoke,
+}
+
+pub fn refusal(code: &str) -> Value {
+    json!({"error": {"requestId": "test", "code": code, "message": "", "data": null}})
+}
+
+struct Trouble {
+    method: &'static str,
+    path: String,
+    act: Act,
+    times: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Order {
+    pub id: String,
+    pub client: Option<String>,
+    pub body: Value,
+    pub status: String,
+    pub filled: Decimal,
+    pub average: Option<Decimal>,
+    pub at: Time,
+}
+
+/// Everything the server knows. Tests change it as they need.
+pub struct World {
+    pub token: Option<String>,
+    pub issued: usize,
+    pub seen: Vec<Seen>,
+    troubles: Vec<Trouble>,
+    pub accounts: Value,
+    pub prices: BTreeMap<String, Decimal>,
+    pub holdings: BTreeMap<String, (Decimal, Decimal)>,
+    pub cash: (Decimal, Decimal),
+    pub orders: Vec<Order>,
+    pub conditionals: Vec<Value>,
+    pub strategies: Vec<Value>,
+    pub runs: HashMap<String, Vec<Value>>,
+    pub rate: Option<Decimal>,
+    pub warnings: HashMap<String, Value>,
+    pub halted: HashSet<String>,
+    /// When the regular sessions start and end, in minutes from now.
+    pub hours: HashMap<Country, (i64, i64)>,
+    pub closed: HashSet<Country>,
+    /// Daily closes, oldest first, the last one is today.
+    pub daily: HashMap<String, Vec<Decimal>>,
+    pub started: Time,
+    next: u64,
+}
+
+pub fn now() -> Time {
+    chrono::Utc::now().with_timezone(&seoul())
+}
+
+impl World {
+    fn new() -> Self {
+        let prices = [
+            ("AAPL", dec!(200.00)),
+            ("NVDA", dec!(150.00)),
+            ("TSLA", dec!(300.00)),
+            ("SPY", dec!(600.00)),
+            ("QQQ", dec!(500.00)),
+            ("PENY", dec!(0.5)),
+            ("005930", dec!(70_000)),
+            ("000660", dec!(200_000)),
+            ("035420", dec!(210_000)),
+            ("196170", dec!(400_000)),
+        ];
+        Self {
+            token: None,
+            issued: 0,
+            seen: Vec::new(),
+            troubles: Vec::new(),
+            accounts: json!([
+                {"accountNo": NUMBER, "accountSeq": ACCOUNT, "accountType": "BROKERAGE"}
+            ]),
+            prices: prices.map(|(s, p)| (s.to_owned(), p)).into(),
+            holdings: [
+                ("AAPL".to_owned(), (dec!(10.5), dec!(150))),
+                ("005930".to_owned(), (dec!(20), dec!(60_000))),
+            ]
+            .into(),
+            cash: (dec!(5_000_000), dec!(3_000)),
+            orders: Vec::new(),
+            conditionals: Vec::new(),
+            strategies: Vec::new(),
+            runs: HashMap::new(),
+            rate: Some(dec!(1_400)),
+            warnings: HashMap::new(),
+            halted: HashSet::new(),
+            hours: [(Country::Us, (-120, 240)), (Country::Kr, (-120, 240))].into(),
+            closed: HashSet::new(),
+            daily: HashMap::new(),
+            started: now(),
+            next: 1,
+        }
+    }
+
+    fn id(&mut self, kind: &str) -> String {
+        self.next += 1;
+        format!("{kind}-{}", self.next)
+    }
+
+    /// What is done to the next requests whose path starts like this.
+    pub fn trouble(&mut self, method: &'static str, path: &str, act: Act, times: usize) {
+        self.troubles.push(Trouble {
+            method,
+            path: path.into(),
+            act,
+            times,
+        });
+    }
+
+    pub fn calls(&self, method: &str, path: &str) -> Vec<Seen> {
+        let wanted = |s: &&Seen| s.method == method && s.path == path;
+        self.seen.iter().filter(wanted).cloned().collect()
+    }
+
+    fn act(&mut self, method: &str, path: &str) -> Option<Act> {
+        let trouble = self
+            .troubles
+            .iter_mut()
+            .find(|t| t.times > 0 && t.method == method && path.starts_with(&t.path))?;
+        trouble.times -= 1;
+        Some(trouble.act.clone())
+    }
+
+    fn is_us(symbol: &str) -> bool {
+        !symbol.starts_with(|c: char| c.is_ascii_digit())
+    }
+
+    fn currency(symbol: &str) -> &'static str {
+        if Self::is_us(symbol) { "USD" } else { "KRW" }
+    }
+
+    fn day(&self, country: Country, days: i64) -> Value {
+        let date = self.started.date_naive() + Span::days(days);
+        let part = |from: i64, to: i64| {
+            let at = |minutes| {
+                let time = self.started + Span::days(days) + Span::minutes(minutes);
+                time.to_rfc3339()
+            };
+            json!({"startTime": at(from), "endTime": at(to)})
+        };
+        if days == 0 && self.closed.contains(&country) {
+            return match country {
+                Country::Us => json!({"date": date, "dayMarket": null, "preMarket": null,
+                    "regularMarket": null, "afterMarket": null}),
+                Country::Kr => json!({"date": date, "integrated": null}),
+            };
+        }
+        let (from, to) = self.hours[&country];
+        let mut day = json!({
+            "preMarket": part(from - 60, from),
+            "regularMarket": part(from, to),
+            "afterMarket": part(to, to + 60),
+        });
+        match country {
+            Country::Us => {
+                day["date"] = json!(date);
+                day["dayMarket"] = part(from - 180, from - 70);
+                day
+            }
+            Country::Kr => json!({"date": date, "integrated": day}),
+        }
+    }
+
+    fn stock(&self, symbol: &str) -> Value {
+        let is_us = Self::is_us(symbol);
+        let is_halted = self.halted.contains(symbol);
+        json!({
+            "symbol": symbol,
+            "name": format!("종목 {symbol}"),
+            "englishName": format!("{symbol} INC"),
+            "market": if is_us { "NASDAQ" } else { "KOSPI" },
+            "securityType": match symbol {
+                "SPY" | "QQQ" => "FOREIGN_ETF",
+                _ => "STOCK",
+            },
+            "status": "ACTIVE",
+            "currency": Self::currency(symbol),
+            "sharesOutstanding": "1000000",
+            "koreanMarketDetail": (!is_us).then(|| json!({
+                "liquidationTrading": false, "nxtSupported": true,
+                "krxTradingSuspended": is_halted, "nxtTradingSuspended": is_halted})),
+        })
+    }
+
+    fn placed(&self, order: &Order) -> Value {
+        let b = &order.body;
+        let symbol = b.text("symbol").unwrap_or_default();
+        json!({
+            "orderId": order.id, "symbol": symbol, "side": b["side"],
+            "orderType": b["orderType"], "timeInForce": "DAY", "status": order.status,
+            "price": b["price"], "quantity": b.text("quantity").unwrap_or("0"),
+            "orderAmount": b["orderAmount"], "currency": Self::currency(symbol),
+            "orderedAt": order.at.to_rfc3339(), "canceledAt": null,
+            "execution": {
+                "filledQuantity": order.filled.to_string(),
+                "averageFilledPrice": order.average.map(|a| a.to_string()),
+                "filledAmount": order.average.map(|a| (a * order.filled).to_string()),
+                "commission": null, "tax": null, "filledAt": null, "settlementDate": null},
+        })
+    }
+
+    fn open(status: &str) -> bool {
+        status.starts_with("PENDING") || status == "PARTIAL_FILLED"
+    }
+
+    fn candles(&self, symbol: &str, interval: &str, before: Option<Time>) -> Value {
+        let price = self.prices.get(symbol).copied().unwrap_or(dec!(100));
+        let candle = |at: Time, close: Decimal| {
+            json!({"timestamp": at.to_rfc3339(), "openPrice": close.to_string(),
+                "highPrice": close.to_string(), "lowPrice": close.to_string(),
+                "closePrice": close.to_string(), "volume": "1000", "currency": "USD"})
+        };
+        let mut candles: Vec<Value> = if interval == "1d" {
+            let closes = self.daily.get(symbol).cloned();
+            let closes = closes.unwrap_or_else(|| vec![price - price / dec!(50), price]);
+            let today = crate::hours::trading_date(
+                if Self::is_us(symbol) {
+                    Country::Us
+                } else {
+                    Country::Kr
+                },
+                self.started,
+            );
+            closes
+                .iter()
+                .rev()
+                .enumerate()
+                .map(|(i, close)| {
+                    let date: NaiveDate = today - Span::days(i as i64);
+                    let hour = if Self::is_us(symbol) { 13 } else { 0 };
+                    let at = date.and_hms_opt(hour, 0, 0).unwrap();
+                    candle(at.and_local_timezone(seoul()).unwrap(), *close)
+                })
+                .collect()
+        } else {
+            let end = before.unwrap_or(self.started);
+            (0..30)
+                .map(|i| candle(end - Span::minutes(i), price - price / dec!(50)))
+                .collect()
+        };
+        if let Some(before) = before {
+            candles.retain(|c| c.time("timestamp").unwrap() <= before);
+        }
+        json!({"candles": candles, "nextBefore": null})
+    }
+
+    fn rankings(&self, query: &HashMap<String, String>) -> Value {
+        let is_us = query["marketCountry"] == "US";
+        let kind = query["type"].as_str();
+        let all = self.prices.iter().filter(|(s, _)| Self::is_us(s) == is_us);
+        let rankings: Vec<Value> = all
+            .take(3)
+            .enumerate()
+            .map(|(i, (symbol, price))| {
+                json!({"rank": i + 1, "symbol": symbol, "currency": Self::currency(symbol),
+                    "price": {"lastPrice": price.to_string(),
+                        "basePrice": (price / dec!(1.25)).to_string(), "changeRate": "0.25"},
+                    "tradingVolume": "1000", "tradingAmount": "123456"})
+            })
+            .collect();
+        let is_known = matches!(kind, "MARKET_TRADING_AMOUNT" | "TOP_GAINERS" | "TOP_LOSERS");
+        assert!(is_known && !(kind.starts_with("TOP") && query["duration"] == "realtime"));
+        json!({"rankedAt": now().to_rfc3339(), "rankings": rankings})
+    }
+
+    /// What the API does with a request that is allowed in.
+    fn answer(&mut self, seen: &Seen) -> (u16, Value) {
+        let ok = |result: Value| (200, json!({"result": result}));
+        let no = |status: u16, code: &str| (status, refusal(code));
+        let query = |key: &str| seen.query.get(key).cloned().unwrap_or_default();
+        let parts: Vec<&str> = seen
+            .path
+            .trim_start_matches("/api/v1/")
+            .split('/')
+            .collect();
+        let needs_account = matches!(
+            parts[0],
+            "holdings"
+                | "buying-power"
+                | "sellable-quantity"
+                | "commissions"
+                | "orders"
+                | "conditional-orders"
+                | "strategies"
+        );
+        if needs_account && seen.account.as_deref() != Some(&ACCOUNT.to_string()) {
+            return no(400, "account-not-found");
+        }
+        match (seen.method.as_str(), parts.as_slice()) {
+            ("GET", ["accounts"]) => ok(self.accounts.clone()),
+            ("GET", ["prices"]) => {
+                let wanted = query("symbols");
+                let wanted: Vec<&str> = wanted.split(',').collect();
+                if wanted.iter().any(|s| !self.prices.contains_key(*s)) {
+                    return no(404, "stock-not-found");
+                }
+                let price = |s: &&str| {
+                    json!({"symbol": s, "timestamp": now().to_rfc3339(),
+                        "lastPrice": self.prices[*s].to_string(), "currency": Self::currency(s)})
+                };
+                ok(wanted.iter().map(price).collect())
+            }
+            ("GET", ["orderbook"]) => {
+                let Some(price) = self.prices.get(&query("symbol")).copied() else {
+                    return no(404, "stock-not-found");
+                };
+                let step = if Self::is_us(&query("symbol")) {
+                    dec!(0.01)
+                } else {
+                    dec!(500)
+                };
+                let side = |sign: Decimal| -> Vec<Value> {
+                    let level = |i: i64| {
+                        let price = price + sign * step * Decimal::from(i);
+                        json!({"price": price.to_string(), "volume": "100"})
+                    };
+                    (1..=5).map(level).collect()
+                };
+                ok(json!({"timestamp": now().to_rfc3339(), "currency": "USD",
+                    "asks": side(dec!(1)), "bids": side(dec!(-1))}))
+            }
+            ("GET", ["price-limits"]) => {
+                let symbol = query("symbol");
+                let price = self.prices.get(&symbol).copied().unwrap_or(dec!(100));
+                let limit = |share: Decimal| {
+                    (!Self::is_us(&symbol)).then(|| (price * share).round().to_string())
+                };
+                ok(
+                    json!({"upperLimitPrice": limit(dec!(1.3)), "lowerLimitPrice": limit(dec!(0.7))}),
+                )
+            }
+            ("GET", ["candles"]) => {
+                let before = json!({"b": query("before")}).time("b");
+                ok(self.candles(&query("symbol"), &query("interval"), before))
+            }
+            ("GET", ["stocks"]) => {
+                let wanted = query("symbols");
+                let known = wanted.split(',').filter(|s| self.prices.contains_key(*s));
+                ok(known.map(|s| self.stock(s)).collect())
+            }
+            ("GET", ["stocks", "all"]) => {
+                let is_us = matches!(query("market").as_str(), "NASDAQ");
+                let is_kr = query("market") == "KOSPI";
+                let all = self.prices.keys().filter(|s| match Self::is_us(s) {
+                    true => is_us,
+                    false => is_kr,
+                });
+                ok(all.map(|s| self.stock(s)).collect())
+            }
+            ("GET", ["stocks", symbol, "warnings"]) => {
+                ok(self.warnings.get(*symbol).cloned().unwrap_or(json!([])))
+            }
+            ("GET", ["stocks", symbol, "investor-trading"]) => {
+                if Self::is_us(symbol) {
+                    return no(400, "unsupported-market");
+                }
+                ok(
+                    json!({"records": [{"date": "2026-07-16", "individual": null,
+                    "foreigner": {"netBuyVolume": "119900"}}], "nextUntil": null}),
+                )
+            }
+            ("GET", ["exchange-rate"]) => match self.rate {
+                Some(rate) => ok(json!({"rate": (rate + dec!(5)).to_string(),
+                    "midRate": rate.to_string(), "validFrom": now().to_rfc3339()})),
+                None => no(404, "exchange-rate-not-found"),
+            },
+            ("GET", ["market-calendar", country]) => {
+                let country = if *country == "US" {
+                    Country::Us
+                } else {
+                    Country::Kr
+                };
+                ok(json!({"today": self.day(country, 0),
+                    "previousBusinessDay": self.day(country, -1),
+                    "nextBusinessDay": self.day(country, 1)}))
+            }
+            ("GET", ["rankings"]) => ok(self.rankings(&seen.query)),
+            ("GET", ["rankings", "investor-trading"]) => {
+                let bought = json!({"rankedAt": null, "netBuyRankings": [
+                    {"rank": 1, "symbol": "005930", "netBuyAmount": "5"}], "netSellRankings": []});
+                ok(json!({"foreigner": bought, "institution": bought, "individual": bought}))
+            }
+            ("GET", ["market-indicators", "prices"]) => {
+                let wanted = query("symbols");
+                let price = |s| json!({"symbol": s, "timestamp": null, "lastPrice": "2812.45"});
+                ok(wanted.split(',').map(price).collect())
+            }
+            ("GET", ["market-indicators", symbol, "candles"]) => {
+                if symbol.starts_with("KR_BOND") && query("interval") == "1m" {
+                    return no(400, "invalid-request");
+                }
+                ok(self.candles("INDEX", &query("interval"), None))
+            }
+            ("GET", ["holdings"]) => {
+                let item = |(symbol, (quantity, average)): (&String, &(Decimal, Decimal))| {
+                    let price = self.prices[symbol];
+                    let (value, cost) = (quantity * price, quantity * average);
+                    json!({"symbol": symbol, "name": format!("{symbol} Inc."),
+                        "marketCountry": if Self::is_us(symbol) { "US" } else { "KR" },
+                        "currency": Self::currency(symbol), "quantity": quantity.to_string(),
+                        "lastPrice": price.to_string(),
+                        "averagePurchasePrice": average.to_string(),
+                        "marketValue": {"amount": value.to_string()},
+                        "profitLoss": {"amount": (value - cost).to_string(), "rate": "0.1"},
+                        "dailyProfitLoss": {"amount": "0", "rate": "0"}})
+                };
+                let items: Vec<Value> = self.holdings.iter().map(item).collect();
+                ok(
+                    json!({"marketValue": {"amount": {"krw": "1400000", "usd": "2100"}},
+                    "profitLoss": {"amount": {"krw": "200000", "usd": "525"}},
+                    "dailyProfitLoss": {"amount": {"krw": "0", "usd": "0"}}, "items": items}),
+                )
+            }
+            ("GET", ["buying-power"]) => {
+                let is_usd = query("currency") == "USD";
+                let cash = if is_usd { self.cash.1 } else { self.cash.0 };
+                ok(json!({"currency": query("currency"), "cashBuyingPower": cash.to_string()}))
+            }
+            ("GET", ["sellable-quantity"]) => {
+                let held = self.holdings.get(&query("symbol")).map(|h| h.0);
+                ok(json!({"sellableQuantity": held.unwrap_or_default().to_string()}))
+            }
+            ("GET", ["commissions"]) => ok(json!([
+                {"marketCountry": "KR", "commissionRate": "0.00015", "startDate": null},
+                {"marketCountry": "US", "commissionRate": "0.001", "startDate": null}])),
+            ("GET", ["orders"]) => {
+                let is_open = query("status") == "OPEN";
+                let orders = self.orders.iter().rev();
+                let orders: Vec<Value> = orders
+                    .filter(|o| Self::open(&o.status) == is_open)
+                    .filter(|o| query("symbol").is_empty() || o.body["symbol"] == query("symbol"))
+                    .map(|o| self.placed(o))
+                    .collect();
+                ok(json!({"orders": orders, "nextCursor": null, "hasNext": false}))
+            }
+            ("GET", ["orders", id]) => match self.orders.iter().find(|o| o.id == *id) {
+                Some(order) => ok(self.placed(order)),
+                None => no(404, "order-not-found"),
+            },
+            ("POST", ["orders"]) => {
+                let client = seen.body.text("clientOrderId").map(str::to_owned);
+                let known = self
+                    .orders
+                    .iter()
+                    .find(|o| o.client == client && client.is_some());
+                if let Some(known) = known {
+                    if known.body != seen.body {
+                        return no(422, "idempotency-key-conflict");
+                    }
+                    return ok(json!({"orderId": known.id, "clientOrderId": client}));
+                }
+                let id = self.id("order");
+                self.orders.push(Order {
+                    id: id.clone(),
+                    client: client.clone(),
+                    body: seen.body.clone(),
+                    status: "PENDING".into(),
+                    filled: dec!(0),
+                    average: None,
+                    at: now(),
+                });
+                ok(json!({"orderId": id, "clientOrderId": client}))
+            }
+            ("POST", ["orders", id, "cancel"]) => {
+                let new = self.id("cancel");
+                match self.orders.iter_mut().find(|o| o.id == *id) {
+                    Some(order) if order.status == "FILLED" => no(409, "already-filled"),
+                    Some(order) if order.status == "CANCELED" => no(409, "already-canceled"),
+                    Some(order) => {
+                        order.status = "CANCELED".into();
+                        ok(json!({"orderId": new}))
+                    }
+                    None => no(404, "order-not-found"),
+                }
+            }
+            ("GET", ["conditional-orders"]) => {
+                let is_open = query("status") == "OPEN";
+                let over = |v: &&Value| {
+                    matches!(v.text("status"), Some("COMPLETED" | "EXPIRED")) != is_open
+                };
+                let all: Vec<&Value> = self.conditionals.iter().filter(over).collect();
+                ok(json!({"conditionalOrders": all, "nextCursor": null, "hasNext": false}))
+            }
+            ("POST", ["conditional-orders"]) => {
+                let key = seen.body.text("clientOrderId").unwrap_or_default();
+                let known = self.conditionals.iter().find(|c| c["key"] == key);
+                if let Some(known) = known {
+                    return ok(json!({"conditionalOrderId": known["conditionalOrderId"]}));
+                }
+                let id = self.id("conditional");
+                let leg = |leg: &Value| {
+                    if leg.is_null() {
+                        return Value::Null;
+                    }
+                    json!({"type": "STOP", "status": "WATCHING", "orderSide": leg["orderSide"],
+                        "triggerPrice": leg["triggerPrice"], "orderPrice": leg["orderPrice"],
+                        "targetProfitRate": null, "triggeredOrderId": null})
+                };
+                let b = &seen.body;
+                self.conditionals.push(json!({"key": key, "conditionalOrderId": id,
+                    "type": b["type"], "status": "WATCHING", "symbol": b["symbol"],
+                    "market": if Self::is_us(b.text("symbol").unwrap_or("A")) { "US" } else { "KR" },
+                    "quantity": b["quantity"], "orderType": b["orderType"],
+                    "expireDate": b["expireDate"], "first": leg(&b["first"]),
+                    "second": leg(&b["second"]), "createdAt": now().to_rfc3339()}));
+                ok(json!({"conditionalOrderId": id, "clientOrderId": key}))
+            }
+            ("DELETE", ["conditional-orders", id]) => {
+                let before = self.conditionals.len();
+                self.conditionals.retain(|c| c["conditionalOrderId"] != *id);
+                if self.conditionals.len() == before {
+                    return no(404, "conditional-order-not-found");
+                }
+                (204, Value::Null)
+            }
+            ("GET", ["strategies"]) => {
+                let is_open = query("status") == "OPEN";
+                let wanted =
+                    |s: &&Value| matches!(s.text("status"), Some("ACTIVE" | "PAUSED")) == is_open;
+                let all: Vec<&Value> = self.strategies.iter().filter(wanted).collect();
+                ok(json!({"strategies": all, "nextCursor": null, "hasNext": false}))
+            }
+            ("GET", ["strategies", id]) => {
+                match self.strategies.iter().find(|s| s["strategyId"] == *id) {
+                    Some(strategy) => ok(strategy.clone()),
+                    None => no(404, "strategy-not-found"),
+                }
+            }
+            ("GET", ["strategies", id, "runs"]) => {
+                let runs = self.runs.get(*id).cloned().unwrap_or_default();
+                ok(json!({"runs": runs, "nextCursor": null, "hasNext": false}))
+            }
+            ("POST", ["strategies"]) => {
+                let b = seen.body.clone();
+                let key = b["clientStrategyId"].clone();
+                if let Some(known) = self.strategies.iter().find(|s| s["key"] == key) {
+                    return ok(json!({"strategyId": known["strategyId"]}));
+                }
+                let id = self.id("strategy");
+                self.strategies
+                    .push(json!({"key": key, "strategyId": id, "name": b["name"],
+                    "status": "ACTIVE", "baseMarket": b["baseMarket"], "endDate": b["endDate"],
+                    "tradingRules": b["tradingRules"], "createdAt": now().to_rfc3339()}));
+                ok(json!({"strategyId": id, "clientStrategyId": key}))
+            }
+            ("DELETE", ["strategies", id]) => {
+                match self.strategies.iter_mut().find(|s| s["strategyId"] == *id) {
+                    Some(strategy) => {
+                        strategy["status"] = json!("DELETED");
+                        (204, Value::Null)
+                    }
+                    None => no(404, "strategy-not-found"),
+                }
+            }
+            _ => no(404, "edge-blocked"),
+        }
+    }
+}
+
+/// A socket of a client and what it has subscribed to.
+struct Listener {
+    topics: HashSet<String>,
+    out: std::sync::mpsc::Sender<Value>,
+}
+
+struct Shared {
+    world: Mutex<World>,
+    listeners: Mutex<Vec<Listener>>,
+    declared: Mutex<Vec<Value>>,
+    connections: Mutex<Vec<TcpStream>>,
+    /// The socket refuses to connect.
+    is_deaf: AtomicBool,
+    is_over: AtomicBool,
+}
+
+pub struct Server {
+    pub addresses: Addresses,
+    shared: Arc<Shared>,
+}
+
+fn whole<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Server {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared = Arc::new(Shared {
+            world: Mutex::new(World::new()),
+            listeners: Mutex::default(),
+            declared: Mutex::default(),
+            connections: Mutex::default(),
+            is_deaf: AtomicBool::new(false),
+            is_over: AtomicBool::new(false),
+        });
+        let all = shared.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if all.is_over.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                whole(&all.connections).push(stream.try_clone().unwrap());
+                let all = all.clone();
+                std::thread::spawn(move || serve(&all, stream));
+            }
+        });
+        Self {
+            addresses: Addresses {
+                api: format!("http://127.0.0.1:{port}"),
+                socket: format!("ws://127.0.0.1:{port}/ws/v1"),
+            },
+            shared,
+        }
+    }
+
+    pub fn world(&self) -> MutexGuard<'_, World> {
+        whole(&self.shared.world)
+    }
+
+    /// Until something has happened at the server.
+    #[track_caller]
+    pub fn wait(&self, what: &str, is_done: impl Fn(&World) -> bool) {
+        let start = Instant::now();
+        while !is_done(&self.world()) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    /// Sends a message to all sockets that subscribed to the topic.
+    pub fn publish(&self, topic: &str, data: Value) {
+        let message = json!({"type": "message", "topic": topic, "data": data});
+        for listener in whole(&self.shared.listeners).iter() {
+            if listener.topics.contains(topic) {
+                let _ = listener.out.send(message.clone());
+            }
+        }
+    }
+
+    pub fn is_heard(&self, topic: &str) -> bool {
+        let listeners = whole(&self.shared.listeners);
+        listeners.iter().any(|l| l.topics.contains(topic))
+    }
+
+    /// Every list of subscriptions that arrived.
+    pub fn declared(&self) -> Vec<Value> {
+        whole(&self.shared.declared).clone()
+    }
+
+    pub fn set_deaf(&self, is_deaf: bool) {
+        self.shared.is_deaf.store(is_deaf, Ordering::Relaxed);
+    }
+
+    /// Cuts all connections, as a lost network does.
+    pub fn cut(&self) {
+        for stream in whole(&self.shared.connections).drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        whole(&self.shared.listeners).clear();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shared.is_over.store(true, Ordering::Relaxed);
+        self.cut();
+        let address = self.addresses.api.trim_start_matches("http://");
+        let _ = TcpStream::connect(address);
+    }
+}
+
+fn serve(shared: &Shared, stream: TcpStream) {
+    let mut start = [0; 8];
+    if matches!(stream.peek(&mut start), Ok(n) if start[..n].starts_with(b"GET /ws/")) {
+        return listen(shared, stream);
+    }
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    while let Some(request) = receive(&mut reader) {
+        if !respond(shared, &stream, request) {
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+    }
+}
+
+/// The request and its token.
+fn receive(reader: &mut BufReader<TcpStream>) -> Option<(Seen, Option<String>, String)> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut words = line.split_whitespace();
+    let (method, target) = (words.next()?.to_owned(), words.next()?.to_owned());
+    let mut headers = HashMap::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            break;
+        };
+        headers.insert(name.to_lowercase(), value.trim().to_owned());
+    }
+    let size = headers.get("content-length");
+    let mut body = vec![0; size.map_or(0, |s| s.parse().unwrap())];
+    reader.read_exact(&mut body).ok()?;
+    let body = String::from_utf8(body).unwrap();
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let query = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), decoded(value)))
+        .collect();
+    let token = headers.get("authorization");
+    let token = token
+        .and_then(|t| t.strip_prefix("Bearer "))
+        .map(str::to_owned);
+    let agent = &headers["user-agent"];
+    assert!(agent.starts_with("ValueScope/"), "{agent}");
+    let seen = Seen {
+        method,
+        path: path.into(),
+        query,
+        account: headers.get("x-tossinvest-account").cloned(),
+        body: serde_json::from_str(&body).unwrap_or_default(),
+    };
+    Some((seen, token, body))
+}
+
+fn decoded(text: &str) -> String {
+    let (mut out, mut rest) = (Vec::new(), text.as_bytes());
+    while let [first, after @ ..] = rest {
+        rest = after;
+        match first {
+            b'%' => {
+                let code = std::str::from_utf8(&after[..2]).unwrap();
+                out.push(u8::from_str_radix(code, 16).unwrap());
+                rest = &after[2..];
+            }
+            b'+' => out.push(b' '),
+            other => out.push(*other),
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// Whether the connection goes on.
+fn respond(
+    shared: &Shared,
+    mut stream: &TcpStream,
+    (seen, token, form): (Seen, Option<String>, String),
+) -> bool {
+    let mut world = whole(&shared.world);
+    world.seen.push(seen.clone());
+    let act = world.act(&seen.method, &seen.path);
+    let mut extra = String::new();
+    let (status, body) = match &act {
+        Some(Act::Say(status, body)) => (*status, body.to_string()),
+        Some(Act::Page(status)) => (*status, "<html><body>Bad gateway</body></html>".into()),
+        Some(Act::HangUp) => return false,
+        Some(Act::Busy(after)) => {
+            extra = format!("Retry-After: {after}\r\nX-RateLimit-Remaining: 0\r\n");
+            (429, refusal("rate-limit-exceeded").to_string())
+        }
+        Some(Act::Wait(_) | Act::DoAndHangUp | Act::DoAndPage(_) | Act::Revoke) | None => {
+            if let Some(Act::Wait(time)) = act {
+                drop(world);
+                std::thread::sleep(time);
+                world = whole(&shared.world);
+            }
+            if let Some(Act::Revoke) = act {
+                world.token = Some("someone-elses".into());
+            }
+            let (status, body) = if seen.path == "/oauth2/token" {
+                issue(&mut world, &form)
+            } else if token.is_none() {
+                (401, refusal("edge-blocked"))
+            } else if token != world.token {
+                (401, refusal("token-revoked"))
+            } else {
+                world.answer(&seen)
+            };
+            match act {
+                Some(Act::DoAndHangUp) => return false,
+                Some(Act::DoAndPage(status)) => (status, "<html>Gateway timeout</html>".into()),
+                _ => (status, body.to_string()),
+            }
+        }
+    };
+    drop(world);
+    let body = if status == 204 { String::new() } else { body };
+    let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
+    let head = format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nDate: {date}\r\n\
+         X-RateLimit-Limit: 1000\r\n{extra}Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(format!("{head}{body}").as_bytes()).is_ok()
+}
+
+fn issue(world: &mut World, form: &str) -> (u16, Value) {
+    let form: HashMap<&str, String> = form
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key, decoded(value)))
+        .collect();
+    assert_eq!(form["grant_type"], "client_credentials");
+    if form["client_id"] != ID || form["client_secret"] != SECRET {
+        return (
+            401,
+            json!({"error": "invalid_client",
+            "error_description": "Client authentication failed."}),
+        );
+    }
+    world.issued += 1;
+    let token = format!("token-{}", world.issued);
+    world.token = Some(token.clone());
+    (
+        200,
+        json!({"access_token": token, "token_type": "Bearer", "expires_in": 86400}),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn listen(shared: &Shared, stream: TcpStream) {
+    let wire = stream.try_clone().unwrap();
+    let check = |request: &Request, response: Response| {
+        let token = request.headers().get("authorization");
+        let token = token.and_then(|t| t.to_str().ok()?.strip_prefix("Bearer "));
+        let refused = |status: u16| {
+            let mut response = ErrorResponse::new(None);
+            *response.status_mut() = status.try_into().unwrap();
+            Err(response)
+        };
+        if shared.is_deaf.load(Ordering::Relaxed) {
+            return refused(503);
+        }
+        if token != whole(&shared.world).token.as_deref() {
+            return refused(401);
+        }
+        Ok(response)
+    };
+    let Ok(mut socket) = tungstenite::accept_hdr(stream, check) else {
+        return;
+    };
+    let _ = wire.set_read_timeout(Some(Duration::from_millis(5)));
+    let (out, inbox) = std::sync::mpsc::channel();
+    let id = {
+        let mut listeners = whole(&shared.listeners);
+        listeners.push(Listener {
+            topics: HashSet::new(),
+            out,
+        });
+        listeners.len() - 1
+    };
+    let say = |socket: &mut WebSocket<TcpStream>, value: Value| {
+        socket.send(Message::text(value.to_string())).is_ok()
+    };
+    loop {
+        for message in inbox.try_iter() {
+            if !say(&mut socket, message) {
+                return;
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) if text.as_str() == "PING" => {
+                say(&mut socket, json!({"type": "pong"}));
+            }
+            Ok(Message::Text(text)) => {
+                let list: Value = serde_json::from_str(&text).unwrap();
+                whole(&shared.declared).push(list.clone());
+                let mut topics = HashSet::new();
+                for item in list.as_array().unwrap() {
+                    let kind = item.text("type").unwrap_or_default();
+                    for code in item.list("codes") {
+                        topics.insert(format!("{kind}:{}", code.as_str().unwrap()));
+                    }
+                }
+                let all: Vec<&String> = topics.iter().collect();
+                say(
+                    &mut socket,
+                    json!({"type": "subscriptions", "id": list[0]["id"], "subscribed": all,
+                        "rejected": []}),
+                );
+                if let Some(listener) = whole(&shared.listeners).get_mut(id) {
+                    listener.topics = topics;
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return,
+        }
+    }
+}
