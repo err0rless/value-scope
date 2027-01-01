@@ -1370,7 +1370,13 @@ impl Core {
         match (found.state, kept.rule.state) {
             (RuleState::Done, _) => {
                 self.end_rule(id, RuleState::Done, "조건을 충족해 주문을 보냈습니다.");
-                self.rule_ordered(kept, &found.orders);
+                let draft = &kept.rule.draft;
+                let price = match found.is_profit {
+                    true => draft.profit_price(),
+                    false => draft.price,
+                };
+                self.adopt_orders(kept, price, &found.orders);
+                self.tell_ordered(kept, found.orders.len());
             }
             (RuleState::Failed, _) => {
                 let why = "조건주문이 끝났지만 만들어진 주문이 없습니다. 토스증권 앱에서 이유를 \
@@ -1408,13 +1414,13 @@ impl Core {
         }
     }
 
-    /// The broker has made orders because of a rule.
-    pub(super) fn rule_ordered(&mut self, kept: &Kept, orders: &[String]) {
+    /// Takes over what the broker has ordered because of a rule.
+    pub(super) fn adopt_orders(&mut self, kept: &Kept, price: OrderPrice, orders: &[String]) {
         let draft = &kept.rule.draft;
         let order = OrderDraft {
             symbol: draft.symbol.clone(),
             side: draft.side,
-            price: draft.price,
+            price,
             size: OrderSize::Shares(draft.quantity),
         };
         let sent = self.journal.get(&kept.key).map(|e| e.rate);
@@ -1425,7 +1431,19 @@ impl Core {
             let (account, draft) = (kept.account, order.clone());
             self.adopt(id, account, draft, name, terms, kept.is_unwanted);
         }
-        let text = format!("{}: {} 주문을 보냈습니다.", title(draft), action(draft));
+    }
+
+    pub(super) fn tell_ordered(&self, kept: &Kept, count: usize) {
+        let draft = &kept.rule.draft;
+        let count = match count {
+            0 | 1 => String::new(),
+            count => format!(" {count}건"),
+        };
+        let text = format!(
+            "{}: {} 주문을{count} 보냈습니다.",
+            title(draft),
+            action(draft)
+        );
         self.done("규칙 실행", &text);
     }
 
@@ -1540,7 +1558,8 @@ impl Core {
             let text = format!("{}: {text}", title(&kept.rule.draft));
             self.problem("규칙 실행 실패", &text);
         } else {
-            self.rule_ordered(kept, &run.orders);
+            self.adopt_orders(kept, kept.rule.draft.price, &run.orders);
+            self.tell_ordered(kept, run.orders.len());
         }
         Work::Over
     }

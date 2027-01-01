@@ -518,7 +518,8 @@ impl Core {
             match found[..] {
                 [order] => {
                     self.end_rule(id, RuleState::Done, "조건을 충족해 주문을 보냈습니다.");
-                    self.rule_ordered(&kept, std::slice::from_ref(&order.id));
+                    self.adopt_orders(&kept, order.price, std::slice::from_ref(&order.id));
+                    self.tell_ordered(&kept, 1);
                 }
                 [] if !is_whole || asked - trace.since < self.span(ARRIVAL) => {}
                 [] if trace.is_sure => {

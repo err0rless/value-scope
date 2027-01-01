@@ -517,6 +517,8 @@ pub struct Listed {
     pub is_ordering: bool,
     /// What it has ordered.
     pub orders: Vec<String>,
+    /// That is the order of a bracket that takes the profit.
+    pub is_profit: bool,
 }
 
 impl Listed {
@@ -534,6 +536,18 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
     let orders = [first, second].into_iter().flatten();
     let orders = orders.filter_map(|leg| leg.text("triggeredOrderId"));
     let orders: Vec<String> = orders.map(Into::into).collect();
+    let end = |leg: Option<&Value>| {
+        let leg = leg?;
+        let has_ordered = leg.text("triggeredOrderId").is_some();
+        Some((leg.number("triggerPrice")?, has_ordered))
+    };
+    let is_profit = match (v.text("type"), end(first), end(second)) {
+        (Some("OCO"), Some(one), Some(other)) => match one.0 > other.0 {
+            true => one.1,
+            false => other.1,
+        },
+        _ => false,
+    };
     let status = v.text("status").unwrap_or_default();
     let state = match status {
         "PAUSED" => RuleState::Paused,
@@ -602,6 +616,7 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
         created: v.time("createdAt")?,
         is_ordering: matches!(status, "ORDERING" | "ORDERED") && orders.is_empty(),
         orders,
+        is_profit,
     })
 }
 
@@ -621,6 +636,7 @@ pub fn read_strategy(v: &Value) -> Option<Listed> {
         // Its runs say that.
         is_ordering: false,
         orders: Vec::new(),
+        is_profit: false,
     })
 }
 

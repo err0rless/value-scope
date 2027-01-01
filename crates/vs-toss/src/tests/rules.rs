@@ -285,6 +285,28 @@ fn cutting_a_loss_and_taking_a_profit_are_one_rule() {
     assert_eq!(sent(&screen, CONDITIONALS).len(), 1);
 }
 
+/// Until the lists have it, only the rule says what was ordered.
+#[test]
+fn an_order_of_a_bracket_is_shown_with_its_own_price_at_once() {
+    for (leg, price) in [("first", dec!(229)), ("second", dec!(178))] {
+        let screen = Screen::live();
+        create(&screen, bracket("양쪽"));
+        let mut world = screen.server.world();
+        world.trouble("GET", "/api/v1/orders/by-rule", Act::HangUp, usize::MAX);
+        world.hidden.insert("by-rule".into());
+        let body = json!({"symbol": "AAPL", "side": "SELL", "orderType": "LIMIT",
+            "price": price.to_string(), "quantity": "10"});
+        world.place("by-rule", body);
+        world.conditionals[0]["status"] = json!("COMPLETED");
+        world.conditionals[0][leg]["triggeredOrderId"] = json!("by-rule");
+        drop(world);
+        screen.wait("the order", |s| s.order("by-rule").is_some());
+        let seen = screen.seen();
+        let order = seen.order("by-rule").unwrap();
+        assert_eq!(order.price, OrderPrice::Limit(price), "{leg}");
+    }
+}
+
 /// Both of its orders had the price for the loss. What the broker has is shown as it is.
 #[test]
 fn a_bracket_of_an_older_version_gets_a_price_for_the_profit_with_its_next_registration() {
