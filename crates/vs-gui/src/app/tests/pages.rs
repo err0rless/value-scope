@@ -219,6 +219,20 @@ fn cash_that_nobody_knows_is_not_nothing() {
     assert!(says(&hand, "수량을 입력해 주세요"));
 }
 
+/// Whoever can't see the curve only has its name.
+#[test]
+fn the_past_of_stocks_alone_isnt_called_that_of_everything() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 홈");
+    assert!(hand.has("총 자산이 걸어온 길"));
+    let mut paper = hand.app().store.paper_portfolio.clone().unwrap();
+    paper.cash = None;
+    hand.engine.push(vs_core::Event::Portfolio(paper));
+    hand.rest();
+    assert!(hand.has("보유 주식 평가금액이 걸어온 길"));
+    assert!(!hand.has("총 자산"));
+}
+
 #[test]
 fn a_stock_is_found_with_the_keyboard_alone() {
     let mut hand = Hand::new(World::Sample);

@@ -483,8 +483,13 @@ fn way(ui: &mut Ui, state: &State, height: f32) {
     } else {
         "지금 가진 수량과 환율 기준"
     };
+    let name = match past.key.cash {
+        Some(_) => "총 자산이 걸어온 길, 지금 가진 수량 기준",
+        // Without the cash it is about the stocks alone, like the number above.
+        None => "보유 주식 평가금액이 걸어온 길, 지금 가진 수량 기준",
+    };
     let value = Curve {
-        name: "총 자산이 걸어온 길, 지금 가진 수량 기준",
+        name,
         values: &past.values,
         count: curve::since(&past.values, state.months),
         write: &|value| {
