@@ -622,7 +622,7 @@ fn storage(ui: &mut Ui, store: &Store) {
                 let text = format!(
                     "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{amounts}. 계좌번호와 주문은 보내지 않습니다."
                 );
-                stored(ui, Icon::Focus, "AI가 읽는 것", &text);
+                stored(ui, Icon::Sparkle, "AI가 읽는 것", &text);
             }
         },
     );

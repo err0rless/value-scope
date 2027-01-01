@@ -136,7 +136,7 @@ impl Ask<'_> {
                 color_of_words = color.lerp_to_gamma(theme::TEXT, touch.hover);
             } else {
                 let at = rect.left_center() + vec2(Self::PADDING + 7.0, 0.0);
-                paint_icon(painter, at, 14.0, Icon::Focus, color);
+                paint_icon(painter, at, 14.0, Icon::Sparkle, color);
             }
             let area = rect.with_min_x(rect.left() + self.front());
             let (at, anchor) = match self.is_plain {
@@ -595,7 +595,7 @@ fn byline(ui: &mut Ui, cx: &Cx, answer: &AiAnswer) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
     let at = rect.min + vec2(7.0, 7.5);
-    paint_icon(ui.painter(), at, 13.0, Icon::Focus, theme::MUTED);
+    paint_icon(ui.painter(), at, 13.0, Icon::Sparkle, theme::MUTED);
     let at = rect.min + vec2(FRONT, 0.0);
     ui.painter().galley(at, galley, theme::QUIET);
 }

@@ -124,7 +124,7 @@ fn icons() {
         Home, Stock, Trade, News, Gear, Search, Star, StarFilled, Close, Check, Warning, Info,
         Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked, Trash, Bolt, Key,
         Clock, Expand, Shrink, Report, Earnings, Contract, Capital, Dividend, Owner, Notice, Other,
-        Focus, Send,
+        Sparkle, Send,
     ];
     let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
     let screen = Screen::new([1000, 560]).expect("no EGL");

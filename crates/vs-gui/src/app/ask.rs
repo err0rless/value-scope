@@ -134,7 +134,7 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     // Only now is the last syllable there that was still being put together.
     let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     let at = pos2(rect.left() + 21.0, rect.center().y);
-    paint_icon(ui.painter(), at, 18.0, Icon::Focus, theme::MUTED);
+    paint_icon(ui.painter(), at, 18.0, Icon::Sparkle, theme::MUTED);
     let question = state.text.trim().to_owned();
     let is_ready = !question.is_empty();
     let place =
@@ -266,7 +266,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
                 let at = rect.right_center() - vec2(6.0, 0.0);
                 paint_icon(ui.painter(), at, 11.0, Icon::Forward, theme::FAINT);
             };
-            if row(ui, question, Icon::Focus, question, 20.0, end).clicked() {
+            if row(ui, question, Icon::Sparkle, question, 20.0, end).clicked() {
                 state.ask(cx, question);
             }
         }
@@ -301,7 +301,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
                 AiTask::Company(_) => Icon::Stock,
                 AiTask::Filing(..) => Icon::Report,
                 AiTask::Briefing => Icon::News,
-                AiTask::Ask(..) | AiTask::Rule(..) => Icon::Focus,
+                AiTask::Ask(..) | AiTask::Rule(..) => Icon::Sparkle,
             };
             if row(ui, job.id, icon, &name, room, end).clicked() {
                 match &job.task {

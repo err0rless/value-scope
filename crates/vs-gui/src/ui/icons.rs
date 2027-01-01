@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 
 use eframe::egui::{
-    Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +51,8 @@ pub enum Icon {
     Owner,
     Notice,
     Other,
-    /// Lines go through a lens and meet in one point: what an assistant does.
-    Focus,
+    /// What an assistant has made or can make.
+    Sparkle,
     /// Sends what was written.
     Send,
 }
@@ -118,6 +118,40 @@ impl Pen<'_> {
             self.stroke.color,
             Stroke::NONE,
         ));
+    }
+
+    /// A star with four points and hollow sides.
+    fn sparkle(&self, (x, y): (f32, f32), radius: f32) {
+        const STEPS: usize = 6;
+        // Every side is a curve from one tip to the next, which the center pulls in.
+        let edge: Vec<(f32, f32)> = (0..4 * STEPS)
+            .map(|i| {
+                let t = (i % STEPS) as f32 / STEPS as f32;
+                let (from, to) = ((1.0 - t).powi(2), t.powi(2));
+                let pull = 2.0 * t * (1.0 - t) * 0.12;
+                let (sin, cos) = ((i / STEPS) as f32 * TAU / 4.0).sin_cos();
+                let (along, across) = ((from + pull) * radius, (to + pull) * radius);
+                (
+                    x + along * cos - across * sin,
+                    y + along * sin + across * cos,
+                )
+            })
+            .collect();
+        // It is not convex, so it is put together from slices.
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(self.at(x, y), self.stroke.color);
+        for &(x, y) in &edge {
+            mesh.colored_vertex(self.at(x, y), self.stroke.color);
+        }
+        let count = edge.len() as u32;
+        for i in 0..count {
+            mesh.add_triangle(0, i + 1, (i + 1) % count + 1);
+        }
+        self.painter.add(mesh);
+        // Gives it a soft edge.
+        let points = edge.iter().map(|&(x, y)| self.at(x, y)).collect();
+        let soft = Stroke::new(0.6, self.stroke.color);
+        self.painter.add(Shape::closed_line(points, soft));
     }
 
     fn block(&self, rect: [f32; 4], radius: f32) {
@@ -356,13 +390,9 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
                 pen.dot(x, 8.0, 1.35);
             }
         }
-        Icon::Focus => {
-            // Both sides of the lens are parts of circles around points far to the side.
-            pen.arc((-2.1, 8.0), 9.0, -44.0, 44.0);
-            pen.arc((10.9, 8.0), 9.0, 136.0, 224.0);
-            pen.line(&[(8.4, 4.4), (11.4, 6.5)]);
-            pen.line(&[(8.4, 11.6), (11.4, 9.5)]);
-            pen.dot(13.4, 8.0, 1.6);
+        Icon::Sparkle => {
+            pen.sparkle((6.6, 9.0), 6.2);
+            pen.sparkle((12.9, 3.4), 2.9);
         }
         Icon::Send => {
             pen.line(&[(8.0, 13.2), (8.0, 3.0)]);

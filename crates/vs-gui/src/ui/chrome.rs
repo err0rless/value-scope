@@ -348,7 +348,7 @@ pub fn question_end(ui: &mut Ui, rect: Rect, asking: &Asking) -> Response {
         .circle_filled(center, radius, touch.veil().gamma_multiply(0.7));
     motion::scaled(ui, center, 1.0 - 0.04 * touch.press, |ui| {
         ui.painter().circle_filled(center, 18.0, theme::FILL_HOVER);
-        paint_icon(ui.painter(), center, 19.0, Icon::Focus, theme::TEXT);
+        paint_icon(ui.painter(), center, 19.0, Icon::Sparkle, theme::TEXT);
         if let Some(seconds) = asking.seconds {
             let share = (seconds % 60) as f32 / 60.0;
             inside(ui, "time", rect, Layout::default(), |ui| {

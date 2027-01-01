@@ -505,7 +505,7 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
         Some(_) => theme::TEXT,
         None => theme::MUTED,
     };
-    paint_icon(ui.painter(), at, 16.0, Icon::Focus, color);
+    paint_icon(ui.painter(), at, 16.0, Icon::Sparkle, color);
     let text = editor.wish.text.trim().to_owned();
     let is_ready = job.is_some() || !text.is_empty();
     let place = rect.with_min_x(rect.right() - BUTTON);
