@@ -160,7 +160,7 @@ fn send_button(ui: &mut Ui, rect: Rect, is_ready: bool) -> bool {
             theme::ACCENT.lerp_to_gamma(theme::KNOB, 0.25 * touch.hover),
             theme::ON_ACCENT,
         ),
-        false => (theme::FILL, theme::QUIET),
+        false => (theme::SUNK, theme::QUIET),
     };
     let radius = rect.width() / 2.0 - 1.0 - touch.press;
     ui.painter().circle_filled(rect.center(), radius, fill);

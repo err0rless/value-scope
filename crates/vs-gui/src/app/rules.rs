@@ -997,7 +997,7 @@ fn averages(ui: &mut Ui, editor: &mut Editor) {
 fn still(ui: &Ui, rect: Rect, text: &str) {
     let round = CornerRadius::from(theme::RADIUS);
     ui.painter()
-        .rect_filled(rect, round, theme::FILL.gamma_multiply(0.6));
+        .rect_filled(rect, round, theme::SUNK.gamma_multiply(0.5));
     let at = rect.left_center() + vec2(12.0, 0.0);
     let font = theme::regular(13.5);
     text::paint_elided(ui, at, rect.width() - 20.0, text, font, theme::MUTED);

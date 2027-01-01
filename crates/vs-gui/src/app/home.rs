@@ -228,13 +228,20 @@ fn no_assets(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
             return;
         }
     };
+    // All three with the same room above and below them.
+    const TITLE: f32 = 32.0;
+    const GAP: f32 = 12.0;
+    let words = text::wrapped(ui, text, theme::regular(14.0), width, 2);
+    let height = TITLE + words.size().y + GAP + theme::CONTROL_HEIGHT;
+    let top = rect.center().y - height / 2.0;
     let font = theme::semibold(24.0);
-    let at = pos2(left, rect.top() + 21.0);
+    let at = pos2(left, top + 13.0);
     text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::TEXT);
-    let galley = text::wrapped(ui, text, theme::regular(14.0), width, 2);
-    let at = pos2(left, rect.top() + 44.0);
-    ui.painter().galley(at, galley, theme::MUTED);
-    let below = rect.with_min_y(rect.bottom() - 36.0).with_min_x(left);
+    let below = top + TITLE + words.size().y + GAP;
+    let at = pos2(left, top + TITLE);
+    ui.painter().galley(at, words, theme::MUTED);
+    let size = vec2(width, theme::CONTROL_HEIGHT);
+    let below = Rect::from_min_size(pos2(left, below), size);
     let layout = Layout::left_to_right(Align::Min);
     inside(ui, "connect", below, layout, |ui| {
         let button = Button::new(action).icon(Icon::Key);

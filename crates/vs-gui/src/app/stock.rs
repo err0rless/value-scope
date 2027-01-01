@@ -296,9 +296,12 @@ fn name(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, rect: Rect) {
         if tinted_icon_button(ui, icon, label, true, color).clicked() {
             cx.send(Command::Watch(symbol.clone(), !is_watched));
         }
+        let title = store.name(symbol);
         let market = store.stocks.get(symbol).map(|s| s.market.as_str());
         let about = match market {
             Some(market) if !market.is_empty() => format!("{symbol} · {market}"),
+            // Nothing else is known yet.
+            _ if title == symbol.as_str() => String::new(),
             _ => symbol.to_string(),
         };
         let about = text::line(ui, &about, theme::regular(13.0));
@@ -306,7 +309,6 @@ fn name(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, rect: Rect) {
         let is_sample = quote.is_some_and(|q| q.origin == Origin::Sample);
         let mark = if is_sample { 46.0 } else { 0.0 };
         let room = ui.available_width() - about.size().x - mark - 12.0;
-        let title = store.name(symbol);
         let galley = text::elided(ui, title, theme::semibold(22.0), room.max(60.0));
         let is_cut = galley.elided;
         let (place, response) = ui.allocate_exact_size(galley.size(), Sense::hover());

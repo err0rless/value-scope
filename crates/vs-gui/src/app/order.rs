@@ -565,7 +565,7 @@ fn still_slot(ui: &mut Ui, label: &str, text: &str) {
     let rect = slot(ui, label);
     let round = CornerRadius::from(theme::RADIUS);
     ui.painter()
-        .rect_filled(rect, round, theme::FILL.gamma_multiply(0.6));
+        .rect_filled(rect, round, theme::SUNK.gamma_multiply(0.5));
     let galley = text::fitted_number(ui, text, theme::regular, 13.5, 10.0, rect.width() - 24.0);
     let at = rect.right_center() - vec2(12.0, 0.0);
     text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::MUTED);
