@@ -9,6 +9,7 @@ mod home;
 mod orders;
 mod pages;
 mod pictures;
+mod places;
 mod rest;
 mod screen;
 mod script;

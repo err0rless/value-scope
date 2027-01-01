@@ -8,6 +8,7 @@ mod market;
 mod news;
 mod notices;
 mod order;
+mod places;
 mod rules;
 mod search;
 mod settings;
@@ -30,6 +31,7 @@ use vs_core::{
     Side, Source, Store, Symbol, Time, Tone, TradeMode,
 };
 
+use self::places::{Place, Places};
 use crate::choices::Choices;
 use crate::format::own;
 use crate::theme;
@@ -150,6 +152,8 @@ pub struct App {
     /// Where they are kept. Missing in tests.
     dir: Option<PathBuf>,
     page: Page,
+    /// Where the user was before.
+    places: Places,
     /// The side that the page comes from, 1 is the right one.
     turn: f32,
     /// The stock that the page and the order panel are about.
@@ -218,6 +222,7 @@ impl App {
             choices: Choices::default(),
             dir: None,
             page: Page::Home,
+            places: Places::new(Place::new(Page::Home, None)),
             turn: 0.0,
             symbol: None,
             recent: Vec::new(),
@@ -520,7 +525,8 @@ impl App {
     }
 
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
-    /// the previous one. Ctrl+F or Ctrl+K finds a stock, Ctrl+J asks a question, and Ctrl+H hides
+    /// the previous one. The buttons at the side of a mouse, or Alt with an arrow, go back to where
+    /// the user was and forward again. Ctrl+F or Ctrl+K finds a stock, Ctrl+J asks a question, and Ctrl+H hides
     /// what the user has.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; PAGES.len()] = [
@@ -567,8 +573,30 @@ impl App {
                 self.open_question();
             }
         }
+        let is_clicked = |button| ctx.input(|i| i.pointer.button_pressed(button));
+        let back =
+            is_clicked(egui::PointerButton::Extra1) || pressed(Modifiers::ALT, Key::ArrowLeft);
+        let forward =
+            is_clicked(egui::PointerButton::Extra2) || pressed(Modifiers::ALT, Key::ArrowRight);
         if self.is_covered() {
+            // What lies above the page is the last place.
+            if back {
+                self.search = None;
+                self.question = None;
+                sheet::closed(ctx);
+            }
             return;
+        }
+        let place = match (back, forward) {
+            (true, _) => self.places.back(),
+            (_, true) => self.places.forward(),
+            _ => None,
+        };
+        if let Some(place) = place {
+            if let Some(symbol) = place.symbol {
+                self.choose(symbol);
+            }
+            self.go(place.page);
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
             self.refresh(ctx);
@@ -621,6 +649,8 @@ impl App {
             self.read(task);
         }
         self.forget_read();
+        self.places
+            .visit(Place::new(self.page, self.symbol.as_ref()));
         motion::fade(ctx, Order::Foreground);
     }
 
