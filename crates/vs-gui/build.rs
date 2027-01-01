@@ -10,7 +10,7 @@ mod logo;
 mod resources;
 
 /// From the title bar to the largest view of the Explorer, at all usual scales.
-const ICON_SIZES: [u16; 9] = [16, 20, 24, 32, 40, 48, 64, 96, 256];
+const ICON_SIZES: [u16; 11] = [16, 20, 24, 28, 32, 40, 48, 56, 64, 96, 256];
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");

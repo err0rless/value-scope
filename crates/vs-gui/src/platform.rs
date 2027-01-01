@@ -1,15 +1,20 @@
 //! What eframe does not do for a window on Windows.
 
+use std::sync::Once;
+
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MB_ICONERROR, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MB_ICONERROR, MessageBoxW,
+    SM_CXICON, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SystemParametersInfoW, WM_SETICON,
 };
-use windows::core::{BOOL, HSTRING};
+use windows::core::{BOOL, HSTRING, PCWSTR};
 
 use crate::theme;
 
@@ -30,6 +35,27 @@ pub fn dress(window: &impl HasWindowHandle) {
         DWMWA_CAPTION_COLOR,
         u32::from_le_bytes([r, g, b, 0]),
     );
+    static ICONS: Once = Once::new();
+    ICONS.call_once(|| set_icons(window));
+}
+
+/// The icon of the program file in the sizes of this screen. eframe would scale a single one.
+fn set_icons(window: HWND) {
+    /// The number of the group of icons, which the build script adds.
+    const LOGO: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
+    for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        // SAFETY: the window is open, and the icon is never destroyed, as the window uses it
+        // until the end.
+        unsafe {
+            let size = GetSystemMetricsForDpi(metric, GetDpiForWindow(window));
+            let module = GetModuleHandleW(None).unwrap_or_default();
+            let module = Some(module.into());
+            if let Ok(icon) = LoadImageW(module, LOGO, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+                let (kind, icon) = (WPARAM(kind as usize), LPARAM(icon.0 as isize));
+                SendMessageW(window, WM_SETICON, Some(kind), Some(icon));
+            }
+        }
+    }
 }
 
 fn set_attribute(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: u32) {

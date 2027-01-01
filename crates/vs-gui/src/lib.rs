@@ -31,16 +31,21 @@ pub fn run(
     dir: PathBuf,
     engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static,
 ) -> eframe::Result {
-    let icon = logo::paint(64);
+    // Windows gets sharp ones of its own in `dress`, and without one here nothing replaces them.
+    let icon = if cfg!(windows) {
+        IconData::default()
+    } else {
+        IconData {
+            rgba: logo::paint(64),
+            width: 64,
+            height: 64,
+        }
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_app_id(vs_core::APP_ID)
-            .with_icon(IconData {
-                rgba: icon,
-                width: 64,
-                height: 64,
-            })
+            .with_icon(icon)
             .with_inner_size(SIZE)
             .with_min_inner_size(LEAST),
         centered: true,
@@ -107,7 +112,7 @@ fn has_animations() -> bool {
     true
 }
 
-/// Gives the title bar the colors of the page.
+/// Gives the title bar the colors of the page, and the window its icon.
 fn dress(window: &eframe::Frame) {
     #[cfg(windows)]
     platform::dress(window);
