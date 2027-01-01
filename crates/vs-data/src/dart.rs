@@ -1158,6 +1158,25 @@ mod tests {
                     );
                     show(&s.latest);
                     s.years.iter().chain(&s.quarters).for_each(show);
+                    let f = &s.latest;
+                    println!(
+                        "  gross {:?} research {:?} interest {:?} taxes {:?} paid {:?} bought {:?} equity {:?}",
+                        billions(f.gross_profit),
+                        billions(f.research),
+                        billions(f.interest),
+                        billions(f.taxes),
+                        billions(f.dividends),
+                        billions(f.buybacks),
+                        billions(f.equity),
+                    );
+                    for b in &s.history {
+                        println!(
+                            "  {} net {:?} equity {:?}",
+                            b.end,
+                            billions(b.net_income),
+                            billions(b.equity)
+                        );
+                    }
                     println!("  {:?}", s.notes);
                 }
                 Err(trouble) => println!("== {stock} {trouble:?}"),
