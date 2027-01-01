@@ -535,6 +535,40 @@ fn a_paused_rule_can_be_started_again_within_seconds() {
     assert_eq!(count(&screen, "규칙을 바꾸지 않음"), 0);
 }
 
+#[test]
+fn a_stop_holds_for_a_rule_that_is_being_registered_again() {
+    for (draft, path) in [(dip("다시"), CONDITIONALS), (cross("다시"), STRATEGIES)] {
+        let screen = Screen::live();
+        let id = create(&screen, draft);
+        let mut world = screen.server.world();
+        // The broker has paused it, so the old registration goes first.
+        for rule in [world.conditionals.first_mut()].into_iter().flatten() {
+            rule["status"] = json!("PAUSED");
+        }
+        for rule in [world.strategies.first_mut()].into_iter().flatten() {
+            rule["status"] = json!("PAUSED");
+        }
+        drop(world);
+        screen.wait_rule("다시", RuleState::Paused);
+        let gate = Arc::new(AtomicBool::new(false));
+        let late = Act::Late(gate.clone());
+        screen.server.world().trouble("DELETE", path, late, 1);
+        screen.send(Command::SetRuleActive(id, true));
+        screen.server.wait("the deletion", is_gone);
+        screen.send(Command::StopAll);
+        screen.hear("전체 중지");
+        // Not even if the user trades for real again when the answer comes.
+        screen.go_live(50_000_000, 200_000_000, 50);
+        gate.store(true, Ordering::Relaxed);
+        screen.hear("규칙을 바꾸지 않음: '다시': 다시 등록하려고 해제했지만");
+        screen.rest();
+        screen.wait_rule("다시", RuleState::Paused);
+        let world = screen.server.world();
+        assert!(is_gone(&world));
+        assert_eq!(world.calls("POST", path).len(), 1);
+    }
+}
+
 /// With five deletions a second, as documented. Without another look the last one of many would
 /// be seconds old.
 #[test]

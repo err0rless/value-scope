@@ -940,7 +940,16 @@ impl Core {
         // One that the broker has paused is still there.
         let id = old.clone().unwrap_or_default();
         if self.kept_rule(&id).is_some_and(|k| k.remote.is_some()) {
+            let era = self.desk.era();
             return self.take_rule_back(terms.client, &id.clone(), move |core, left| match left {
+                // Above all, everything may have been stopped since.
+                Left::Gone if core.desk.era() != era => {
+                    let why = "다시 등록하려고 해제했지만, 그사이 전체 중지를 눌렀거나 거래 모드, \
+                               계좌, 연결이 바뀌어 등록하지 않았습니다.";
+                    let name = title(&draft);
+                    core.end_rule(&id, RuleState::Paused, why);
+                    core.problem(NOT_CHANGED, &format!("{name}: {why}"));
+                }
                 Left::Gone => {
                     core.end_rule(&id, RuleState::Paused, "다시 등록하려고 해제했습니다.");
                     core.start_rule(draft, TradeMode::Live, old);
