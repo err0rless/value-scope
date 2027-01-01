@@ -23,7 +23,7 @@ impl Hand {
 
 #[test]
 fn everything_comes_to_rest() {
-    tour(Appearance::Light, crate::LEAST, false, |_, hand, _| {
+    tour(Choices::default(), crate::LEAST, false, |_, hand, _| {
         let pause = hand.pause();
         let moves = pause < SOON;
         moves
@@ -74,6 +74,8 @@ fn nothing_keeps_the_user_waiting() {
     }
     check("dollars", &|hand| hand.click("달러로 보기"));
     check("won", &|hand| hand.click("원화로 보기"));
+    check("the closed eye", &|hand| hand.click("자산 숨기기 (Ctrl+H)"));
+    check("the open eye", &|hand| hand.click("자산 보기 (Ctrl+H)"));
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a question", &|hand| hand.key(Modifiers::COMMAND, Key::J));
@@ -135,6 +137,7 @@ fn without_animations_everything_is_there_at_once() {
     }
     check("dollars", &|hand| hand.click("달러로 보기"));
     check("new amounts", &|hand| hand.click("새로 고침 (F5)"));
+    check("the closed eye", &|hand| hand.click("자산 숨기기 (Ctrl+H)"));
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a dialog", &|hand| hand.click("거래 방식: 모의투자"));

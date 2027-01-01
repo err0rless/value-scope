@@ -31,6 +31,7 @@ use vs_core::{
 };
 
 use crate::choices::Choices;
+use crate::format::own;
 use crate::theme;
 use crate::ui::chrome::{self, Mode};
 use crate::ui::clicks;
@@ -39,6 +40,7 @@ use crate::ui::icons::Icon;
 use crate::ui::motion::{self, Picture, Spring};
 use crate::ui::page;
 use crate::ui::sheet;
+use crate::ui::spoken::Spoken;
 
 /// Seconds between two looks at whether Windows wants to see animations.
 const ANIMATIONS_INTERVAL: f64 = 1.0;
@@ -112,6 +114,8 @@ pub(crate) enum Dialog {
 pub(crate) struct Cx<'a> {
     pub store: &'a Store,
     pub choices: Choices,
+    /// Answers that may tell how much the user has.
+    pub private: &'a [AiJobId],
     pub now: Time,
     pub acts: Vec<Act>,
 }
@@ -129,6 +133,12 @@ impl Cx<'_> {
 /// Nothing of the broker is on its way any more.
 fn is_cut_off(store: &Store) -> bool {
     matches!(store.link(Source::Toss), Link::Failed(_))
+}
+
+/// What the window needs before its first frame.
+fn prepare(ctx: &Context) {
+    theme::apply(ctx);
+    ctx.add_plugin(Spoken);
 }
 
 pub struct App {
@@ -165,6 +175,8 @@ pub struct App {
     asked: AiJobId,
     /// Answers that nobody has looked at yet.
     unread: Vec<AiJobId>,
+    /// Answers that may tell how much the user has, as the assistant was told.
+    private: Vec<AiJobId>,
     /// Missing when the graphics card cannot do it.
     glass: Option<Arc<Glass>>,
     /// When to ask again whether anything may move.
@@ -179,7 +191,7 @@ impl App {
     /// `service` is the engine. It wakes the window with `Context::request_repaint` when it
     /// has something to say. `dir` has the files of the app.
     pub fn new(cc: &eframe::CreationContext<'_>, service: Box<dyn Service>, dir: PathBuf) -> Self {
-        theme::apply(&cc.egui_ctx);
+        prepare(&cc.egui_ctx);
         let mut app = Self::with_service(service);
         app.choices = Choices::read(&dir);
         app.dir = Some(dir);
@@ -225,6 +237,7 @@ impl App {
             notices: notices::Notices::default(),
             asked: 0,
             unread: Vec::new(),
+            private: Vec::new(),
             glass: None,
             animations_at: 0.0,
             still: None,
@@ -382,6 +395,8 @@ impl App {
     /// Follows what the user has chosen at once, and keeps it for the next time.
     fn arrange(&mut self, ctx: &Context, choices: Choices) {
         self.choices = choices;
+        own::hide(choices.hides_money);
+        ctx.request_repaint();
         let kept = self.dir.as_ref().map(|dir| choices.write(dir));
         if let Some(Err(why)) = kept {
             let title = "화면 설정을 저장하지 못했습니다".into();
@@ -392,6 +407,11 @@ impl App {
 
     fn explain(&mut self, task: AiTask) {
         self.asked += 1;
+        // They may choose otherwise before they read the answer.
+        let is_told = matches!(task, AiTask::Briefing | AiTask::Ask(..));
+        if is_told && self.store.ai.shares_amounts {
+            self.private.push(self.asked);
+        }
         let job = AiJob {
             id: self.asked,
             task: task.clone(),
@@ -498,7 +518,8 @@ impl App {
     }
 
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
-    /// the previous one. Ctrl+F or Ctrl+K finds a stock, and Ctrl+J asks a question.
+    /// the previous one. Ctrl+F or Ctrl+K finds a stock, Ctrl+J asks a question, and Ctrl+H hides
+    /// what the user has.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; PAGES.len()] = [
             Key::Num1,
@@ -511,6 +532,17 @@ impl App {
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
         if self.store.has_live() && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
             self.stop_all();
+        }
+        // Somebody may come up at any time. In a field these keys would delete a letter.
+        if pressed(Modifiers::COMMAND, Key::H) {
+            let hides_money = !self.choices.hides_money;
+            self.arrange(
+                ctx,
+                Choices {
+                    hides_money,
+                    ..self.choices
+                },
+            );
         }
         if self.dialog.is_some() {
             return;
@@ -562,6 +594,7 @@ impl App {
         const LEAST: f32 = 200.0;
         self.watch_animations(ctx);
         self.light(ctx);
+        own::hide(self.choices.hides_money);
         self.poll(ctx);
         if ctx.content_rect().size().min_elem() < LEAST {
             return;
@@ -634,6 +667,7 @@ impl App {
         let mut cx = Cx {
             store: &self.store,
             choices: self.choices,
+            private: &self.private,
             now: crate::now(),
             acts: Vec::new(),
         };
@@ -766,6 +800,7 @@ impl App {
         let mut cx = Cx {
             store: &self.store,
             choices: self.choices,
+            private: &self.private,
             now: crate::now(),
             acts: Vec::new(),
         };
@@ -786,14 +821,15 @@ impl App {
         if let Some(mut dialog) = self.dialog.take() {
             let is_new = std::mem::take(&mut self.dialog_is_new);
             let from = self.dialog_from;
-            let stays = match &mut dialog {
+            // Nobody may confirm what they can't read.
+            let stays = own::in_full(|| match &mut dialog {
                 Dialog::Ticket(state) => ticket::show(ctx, &mut cx, state, is_new, from),
                 Dialog::Rule(editor) => rules::edit(ctx, &mut cx, editor, is_new, from),
                 Dialog::ResumeRule { id, proposal } => {
                     rules::resume(ctx, &mut cx, (id, proposal), is_new, from)
                 }
                 other => settings::ask(ctx, &mut cx, other, is_new, from),
-            };
+            });
             if stays {
                 self.dialog = Some(dialog);
             } else {

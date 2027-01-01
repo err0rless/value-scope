@@ -11,7 +11,7 @@ use eframe::egui::{
 use vs_core::Decimal;
 
 use super::glass;
-use super::icons::{Icon, paint_arrow, paint_icon, paint_turning};
+use super::icons::{Icon, paint_arrow, paint_eye, paint_icon, paint_turning};
 use super::inside;
 use super::motion::{self, Spring};
 use super::text;
@@ -83,7 +83,7 @@ fn ring_around(ui: &Ui, response: &Response, rect: Rect, radius: f32, line: Stro
 /// Shows the whole text at the pointer if something of it did not fit.
 pub fn whole_on_hover(response: Response, is_cut: bool, text: &str) -> Response {
     if is_cut {
-        return response.on_hover_text(text);
+        return response.on_hover_text(text::tooltip(text));
     }
     response
 }
@@ -442,6 +442,13 @@ pub fn tinted_icon_button(
 pub fn refresh_button(ui: &mut Ui, label: &str, turn: f32) -> Response {
     round_button(ui, label, true, theme::muted(), |painter, center, color| {
         paint_turning(painter, center, ICON, turn, color);
+    })
+}
+
+/// Hides something, or shows it again. The line through its eye has come that part of its way.
+pub fn eye_button(ui: &mut Ui, label: &str, crossed: f32) -> Response {
+    round_button(ui, label, true, theme::muted(), |painter, center, color| {
+        paint_eye(painter, center, ICON, crossed, color);
     })
 }
 

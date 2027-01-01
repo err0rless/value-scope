@@ -26,7 +26,7 @@ const ADVICE: [&str; 12] = [
 #[test]
 fn everything_can_be_shown_and_read_aloud() {
     for size in [crate::LEAST, [1360.0, 860.0], [2560.0, 1440.0]] {
-        tour(Appearance::Light, size, false, |_, hand, _| {
+        tour(Choices::default(), size, false, |_, hand, _| {
             let mut wrong: Vec<String> = Vec::new();
             let unnamed = hand.unnamed().into_iter();
             wrong.extend(unnamed.map(|place| format!("something at {place:?} has no name")));
@@ -143,7 +143,7 @@ fn every_color(worlds: &[World], check: impl Fn(Appearance, &str, Color32) + Syn
                 let check = &check;
                 scope.spawn(move || {
                     let mut hand = Hand::new(*world);
-                    hand.appear(appearance);
+                    hand.arrange(in_look(appearance));
                     for (.., name) in PAGES {
                         hand.play(&format!("page {name}"));
                         let painted = hand.painted();

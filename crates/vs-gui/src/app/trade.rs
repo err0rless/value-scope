@@ -10,7 +10,7 @@ use vs_core::{
 };
 
 use super::{Act, Cx, Dialog, is_cut_off, order, rules};
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::glass;
@@ -107,7 +107,7 @@ fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
         Currency::Krw => (Currency::Usd, "달러"),
     };
     let sum = |currency| match portfolio.cash {
-        Some(cash) => format::sum(currency, cash.of(currency)),
+        Some(cash) => own::sum(currency, cash.of(currency)),
         None => "알 수 없음".into(),
     };
     let hero = Hero {
@@ -348,7 +348,7 @@ fn stock_row(
             theme::text(),
         );
         let about = match held {
-            Some(held) => format!("{symbol} · {}", format::shares(held.quantity)),
+            Some(held) => format!("{symbol} · {}", own::shares(held.quantity)),
             None => symbol.to_string(),
         };
         let at = pos2(rect.left(), second);
@@ -487,8 +487,11 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         cx.send(Command::CancelOrder(order.id.clone()));
         return;
     }
-    let rule = order.rule.as_ref().map(|rule| format!("규칙: {rule}"));
-    let note = order.note.clone().filter(|note| !about.contains(note));
+    let rule = order.rule.as_ref();
+    let rule = rule.map(|rule| format!("규칙: {}", own::told(rule)));
+    let note = order.note.as_ref();
+    let note = note.map(|note| own::told(note).into_owned());
+    let note = note.filter(|note| !about.contains(note));
     let more: Vec<String> = rule.into_iter().chain(note).collect();
     let is_more = is_cut || !more.is_empty();
     let text = [vec![about], more].concat().join("\n");
@@ -503,16 +506,17 @@ fn about_order(cx: &Cx, order: &Order) -> String {
     if order.state == OrderState::Unknown {
         return "주문이 들어갔을 수 있습니다. 토스증권에서 확인하고, 다시 주문하지 마세요.".into();
     }
-    if let (OrderState::Rejected, Some(note)) = (order.state, &order.note) {
-        return note.clone();
+    let note = order.note.as_deref().map(own::told);
+    if let (OrderState::Rejected, Some(note)) = (order.state, &note) {
+        return note.to_string();
     }
     let what = format!(
         "{} · {} · {}",
         format::order_price(order.currency, order.price),
-        format::order_size(order.size),
+        own::order_size(order.size),
         format::ago(cx.now, order.at)
     );
-    match &order.note {
+    match note {
         // Such as that somebody has made it elsewhere.
         Some(note) if order.state.is_open() => format!("{note} · {what}"),
         _ => what,
@@ -523,19 +527,18 @@ fn filled(order: &Order) -> String {
     if order.filled.is_zero() {
         return String::new();
     }
-    let price = order
-        .average_fill
-        .map(|price| format::money(order.currency, price));
-    let count = match order.size {
-        OrderSize::Shares(all) if order.filled < all => {
-            format!("{}/{}", format::quantity(order.filled), format::shares(all))
+    own::text(|| {
+        let count = match order.size {
+            OrderSize::Shares(all) if order.filled < all => {
+                format!("{}/{}", format::quantity(order.filled), own::shares(all))
+            }
+            _ => own::shares(order.filled),
+        };
+        match order.average_fill {
+            Some(price) => format!("{count} {}", own::price(order.currency, price)),
+            None => count,
         }
-        _ => format::shares(order.filled),
-    };
-    match price {
-        Some(price) => format!("{count} {price}"),
-        None => count,
-    }
+    })
 }
 
 /// Buying and selling have the colors of the market.
@@ -613,10 +616,8 @@ fn rule(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule) {
     };
     let height = RULE_NAME + words.size().y + gauge + RULE_END;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    response.widget_info(|| {
-        let text = format!("규칙 {}", rule.draft.name);
-        WidgetInfo::labeled(WidgetType::Label, true, text)
-    });
+    let name = own::told(&rule.draft.name);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("규칙 {name}")));
     let y = rect.top() + 14.0;
     let (word, is_problem) = rule_state(rule.state);
     let is_on = rule.state == RuleState::Watching;
@@ -637,7 +638,7 @@ fn rule(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule) {
     let room = end.left() - 26.0 - rect.left();
     let at = pos2(rect.left(), y);
     let font = theme::semibold(15.0);
-    text::paint_elided(ui, at, room, &rule.draft.name, font, theme::text());
+    text::paint_elided(ui, at, room, &name, font, theme::text());
     let at = pos2(rect.left(), rect.top() + RULE_NAME);
     let below = at.y + words.size().y;
     ui.painter().galley(at, words, theme::muted());
@@ -736,7 +737,10 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
     let now = cx.now;
     let latest = rule.history.first();
     let about = match latest {
-        Some(entry) => format!("{} {}", format::ago(now, entry.at), entry.text),
+        Some(entry) => {
+            let text = own::told(&entry.text);
+            format!("{} {text}", format::ago(now, entry.at))
+        }
         None => format!("{}에 만듦", format::ago(now, rule.created)),
     };
     let until = format::day(now.date_naive(), rule.draft.until);
@@ -762,10 +766,10 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
     let end = pos2(rect.right() + 8.0, y);
     page::at_end(ui, id, end, 112.0, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let name = &rule.draft.name;
+        let name = own::told(&rule.draft.name);
         let label = format!("{name} 삭제");
         if icon_button(ui, Icon::Trash, &label, true).clicked() {
-            let (id, name) = (rule.id.clone(), name.clone());
+            let (id, name) = (rule.id.clone(), rule.draft.name.clone());
             cx.act(Act::Ask(Dialog::DeleteRule { id, name }));
         }
         match rule.state {
@@ -818,7 +822,8 @@ fn history(ui: &mut Ui, cx: &Cx, rule: &Rule) {
         ui.add_space(4.0);
         for entry in rule.history.iter().take(MOST) {
             let font = theme::regular(13.5);
-            let words = text::wrapped(ui, &entry.text, font.clone(), width, 3);
+            let text = own::told(&entry.text);
+            let words = text::wrapped(ui, &text, font.clone(), width, 3);
             let size = vec2(ui.available_width(), words.size().y + 8.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let at = pos2(rect.left(), rect.top() + 4.0 + 8.5);

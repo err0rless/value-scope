@@ -6,7 +6,7 @@ use eframe::egui::{Align2, Context, Rect, Sense, Ui, WidgetInfo, WidgetType, pos
 use vs_core::{Command, Currency, Decimal, OrderPrice, OrderSize, Side, Ticket, TradeMode};
 
 use super::{Act, Cx, order_name};
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::icons::Icon;
@@ -142,7 +142,7 @@ fn what(ui: &mut Ui, ticket: &Ticket) {
     let size = vec2(ui.available_width(), 90.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let draft = &ticket.draft;
-    let (side, size) = (format::side(draft.side), format::order_size(draft.size));
+    let (side, size) = (format::side(draft.side), own::order_size(draft.size));
     let price = format::order_price(ticket.currency, draft.price);
     let price = match draft.price {
         OrderPrice::Limit(_) => format!("지정가 {price}"),
@@ -172,7 +172,7 @@ fn what(ui: &mut Ui, ticket: &Ticket) {
 
 fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
     let currency = ticket.currency;
-    let money = |value: Decimal| format::sum(currency, value);
+    let money = |value: Decimal| own::sum(currency, value);
     let is_market = matches!(ticket.draft.price, OrderPrice::Market);
     let about = if is_market {
         "예상 금액"
@@ -201,7 +201,7 @@ fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
             {
                 let text = format!(
                     "{} (1달러 {}원)",
-                    format::sum(Currency::Krw, won.round()),
+                    own::sum(Currency::Krw, won.round()),
                     format::index(rate)
                 );
                 page::fact(ui, "원화로", &text, theme::muted());

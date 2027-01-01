@@ -12,7 +12,7 @@ use vs_core::{
 
 use super::{Act, Cx, Dialog, Page};
 use crate::choices::Appearance;
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
@@ -524,7 +524,7 @@ fn paper(ui: &mut Ui, cx: &mut Cx) {
             let total = super::home::total(p);
             let won = total.and_then(|total| super::home::in_krw(p, total));
             let value = won.map_or(format::UNKNOWN.into(), |won| {
-                format::sum(Currency::Krw, won.round())
+                own::sum(Currency::Krw, won.round())
             });
             let name = match p.origin {
                 Origin::Sample => "가상 자산 (예시)",
@@ -689,8 +689,8 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
             point(ui, Icon::Warning, "실거래를 켜면 확인한 주문이 내 계좌의 실제 돈으로 나갑니다.");
             let text = format!(
                 "주문 한 건은 {}, 하루 매수는 {}, 하루 {}회까지로 제한합니다. 설정에서 바꿀 수 있습니다.",
-                format::sum(Currency::Krw, store.limits.per_order),
-                format::sum(Currency::Krw, store.limits.per_day),
+                own::sum(Currency::Krw, store.limits.per_order),
+                own::sum(Currency::Krw, store.limits.per_day),
                 store.limits.orders_per_day
             );
             point(ui, Icon::Info, &text);

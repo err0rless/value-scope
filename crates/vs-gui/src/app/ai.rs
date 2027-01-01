@@ -11,7 +11,8 @@ use eframe::egui::{
 use vs_core::{AiAnswer, AiJob, AiPoint, AiSection, AiState, AiTask, Command, Store, Time};
 
 use super::{Act, Cx, Page};
-use crate::format;
+use crate::choices::Choices;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::glass;
@@ -216,9 +217,29 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, job: &AiJob, is_wide: bool) {
     ui.multiply_opacity(t.clamp(0.0, 1.0));
     match &job.state {
         AiState::Working => working(ui, cx, job),
+        AiState::Done(_) if own::is_hidden() && is_private(cx, job) => hidden(ui, cx),
         AiState::Done(answer) => self::answer(ui, cx, answer, is_wide),
         AiState::Failed(why) => failed(ui, cx, &job.task, why),
         AiState::Canceled => {}
+    }
+}
+
+/// Whether an answer may tell how much the user has: somebody has told the assistant, and it can
+/// say so in any words.
+fn is_private(cx: &Cx, job: &AiJob) -> bool {
+    let has_told = |question: &str| own::has_amounts(question);
+    let is_told = matches!(&job.task, AiTask::Ask(_, question) if has_told(question));
+    is_told || cx.private.contains(&job.id)
+}
+
+/// In the place of such an answer.
+fn hidden(ui: &mut Ui, cx: &mut Cx) {
+    let why = "내 보유 수량이나 금액이 들어 있을 수 있어 답변을 가렸습니다.";
+    if page::empty(ui, why, Some("자산 보기")) {
+        cx.act(Act::Arrange(Choices {
+            hides_money: false,
+            ..cx.choices
+        }));
     }
 }
 

@@ -159,25 +159,30 @@ fn every_text_can_be_read(appearance: Appearance) {
     if Screen::new([8, 8]).is_none() {
         return eprintln!("skipped, there is no EGL");
     }
-    tour(appearance, crate::LEAST, true, |_, hand, screen| {
-        let window = hand.harness.ctx.content_rect();
-        let controls = hand.controls();
-        let mut wrong = Vec::new();
-        for (words, below, is_page) in read(hand, screen.unwrap()) {
-            let found = contrast(words.color, below);
-            let is_hidden = is_page && is_fading(&words, window);
-            let is_label = controls.iter().any(|c| c.contains_rect(words.place));
-            let needed = match is_label || words.color != theme::text() {
-                true => 4.5,
-                false => 7.0,
-            };
-            if found < needed && !is_hidden {
-                wrong.push(format!(
-                    "{found:.2} {:?} {:?} on {below:?} at {:?}",
-                    words.text, words.color, words.place
-                ));
+    tour(
+        in_look(appearance),
+        crate::LEAST,
+        true,
+        |_, hand, screen| {
+            let window = hand.harness.ctx.content_rect();
+            let controls = hand.controls();
+            let mut wrong = Vec::new();
+            for (words, below, is_page) in read(hand, screen.unwrap()) {
+                let found = contrast(words.color, below);
+                let is_hidden = is_page && is_fading(&words, window);
+                let is_label = controls.iter().any(|c| c.contains_rect(words.place));
+                let needed = match is_label || words.color != theme::text() {
+                    true => 4.5,
+                    false => 7.0,
+                };
+                if found < needed && !is_hidden {
+                    wrong.push(format!(
+                        "{found:.2} {:?} {:?} on {below:?} at {:?}",
+                        words.text, words.color, words.place
+                    ));
+                }
             }
-        }
-        wrong
-    });
+            wrong
+        },
+    );
 }

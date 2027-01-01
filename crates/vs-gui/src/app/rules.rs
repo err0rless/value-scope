@@ -14,7 +14,7 @@ use vs_core::{
 };
 
 use super::{Act, Cx, ai, order_name};
-use crate::format::{self, particle};
+use crate::format::{self, own, particle};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
@@ -470,7 +470,7 @@ pub(super) fn sentence(draft: &RuleDraft, name: &str) -> String {
             format!("{name}의 {period}일 RSI가 {value} 이상이 되면")
         }
     };
-    let shares = format::shares(draft.quantity);
+    let shares = own::shares(draft.quantity);
     let object = particle(&shares, "을", "를");
     let how = match (draft.trigger, draft.price, draft.profit_price()) {
         (Trigger::Bracket { .. }, OrderPrice::Limit(loss), OrderPrice::Limit(profit)) => format!(
@@ -744,13 +744,13 @@ fn amounts(ui: &mut Ui, store: &Store, proposal: &Proposal) {
     let rate = store.portfolio_of(TradeMode::Live).and_then(|p| p.usd_krw);
     let text = |ticket: &RuleTicket, amount: Option<Decimal>| {
         let amount = amount?;
-        let text = format::sum(ticket.currency, amount);
+        let text = own::sum(ticket.currency, amount);
         let won = match ticket.currency {
             Currency::Usd => rate.and_then(|rate| amount.checked_mul(rate)),
             Currency::Krw => None,
         };
         Some(match won {
-            Some(won) => format!("{text} · {}", format::sum(Currency::Krw, won.round())),
+            Some(won) => format!("{text} · {}", own::sum(Currency::Krw, won.round())),
             None => text,
         })
     };

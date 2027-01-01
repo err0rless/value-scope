@@ -8,7 +8,7 @@ use eframe::egui::{
 use vs_core::{AiJob, AiJobId, AiState, AiTask, Store, Symbol};
 
 use super::{Act, Cx, ai};
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
@@ -209,7 +209,7 @@ fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32)
     let AiTask::Ask(symbol, question) = &job.task else {
         return;
     };
-    page_title(ui, cx.store, state, symbol.as_ref(), question);
+    page_title(ui, cx.store, state, symbol.as_ref(), &own::told(question));
     sheet::scroll(ui, ("question", job.id), height - 60.0, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
         ai::show(ui, cx, job, false);
@@ -273,6 +273,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
         title(ui, "최근 답변");
         for job in recent {
             let name = ai::title(store, &job.task);
+            let name = own::told(&name);
             let (note, color) = match &job.state {
                 AiState::Working => {
                     let passed = ai::seconds(ui.ctx(), cx.now, job);

@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 use vs_core::{AiTask, Tone};
 
+use crate::format::own;
 use crate::theme;
 use crate::ui::clicks;
 use crate::ui::glass::{self, Look};
@@ -159,9 +160,13 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
     let left = 10.0 + ICON + SPACE;
     let room = WIDEST - left - END;
     let title = text::wrapped(ui, &notice.title, theme::semibold(14.0), room, 2);
-    let has_detail = !notice.detail.is_empty();
-    let detail =
-        has_detail.then(|| text::wrapped(ui, &notice.detail, theme::regular(13.0), room, 5));
+    // What has happened to an order can always be read, but a question is a text of the user.
+    let about = match notice.link {
+        Some(_) => own::told(&notice.detail),
+        None => notice.detail.as_str().into(),
+    };
+    let has_detail = !about.is_empty();
+    let detail = has_detail.then(|| text::wrapped(ui, &about, theme::regular(13.0), room, 5));
     let below = detail
         .as_ref()
         .map_or(Vec2::ZERO, |d| d.size() + vec2(0.0, 2.0));
@@ -169,10 +174,10 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
     let size = vec2(left + words.x + END, (words.y + 2.0 * SPACE).max(50.0)).ceil();
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if detail.as_ref().is_some_and(|d| d.elided) {
-        response = response.on_hover_text(&notice.detail);
+        response = response.on_hover_text(text::tooltip(&about));
     }
     response.widget_info(|| {
-        let text = format!("알림: {} {}", notice.title, notice.detail);
+        let text = format!("알림: {} {about}", notice.title);
         WidgetInfo::labeled(WidgetType::Button, true, text.trim_end())
     });
     let touch = Touch::of(ui, &response);

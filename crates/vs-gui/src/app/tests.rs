@@ -4,6 +4,7 @@ mod appearance;
 mod assistant;
 mod contrast;
 mod glass;
+mod hidden;
 mod home;
 mod orders;
 mod pages;
@@ -33,10 +34,29 @@ use world::{Engine, World};
 
 const SECOND: usize = 60;
 
+/// Light or dark, and otherwise as at first.
+fn in_look(appearance: Appearance) -> Choices {
+    Choices {
+        appearance,
+        ..Choices::default()
+    }
+}
+
 /// What screen readers say. Plain text has its words as a value.
 fn name_of(node: &AccessKitNode) -> Option<String> {
     let name = node.label();
     name.or_else(|| (node.role() == Role::Label).then(|| node.value())?)
+}
+
+/// Every text in a shape that can be seen, with where it stands.
+fn find_words(shape: &Shape, clip: Rect, found: &mut Vec<(String, Pos2)>) {
+    match shape {
+        Shape::Vec(list) => list.iter().for_each(|shape| find_words(shape, clip, found)),
+        Shape::Text(text) if text.visual_bounding_rect().intersects(clip) => {
+            found.push((text.galley.text().to_owned(), text.pos));
+        }
+        _ => {}
+    }
 }
 
 /// The app in a window that nobody sees, and who uses it.
@@ -66,7 +86,7 @@ impl Hand {
         let show = move |ctx: &Context, app: &mut App| {
             // Fonts are there from the second frame on.
             if std::mem::take(&mut is_new) {
-                theme::apply(ctx);
+                prepare(ctx);
             } else {
                 app.show(ctx);
             }
@@ -86,8 +106,8 @@ impl Hand {
     }
 
     /// Like that from the next frame on.
-    fn appear(&mut self, appearance: Appearance) {
-        self.app().choices.appearance = appearance;
+    fn arrange(&mut self, choices: Choices) {
+        self.app().choices = choices;
         self.rest();
     }
 
@@ -176,18 +196,9 @@ impl Hand {
 
     /// The same with where it stands.
     fn words(&self) -> Vec<(String, Pos2)> {
-        fn find(shape: &Shape, clip: Rect, found: &mut Vec<(String, Pos2)>) {
-            match shape {
-                Shape::Vec(list) => list.iter().for_each(|shape| find(shape, clip, found)),
-                Shape::Text(text) if text.visual_bounding_rect().intersects(clip) => {
-                    found.push((text.galley.text().to_owned(), text.pos));
-                }
-                _ => {}
-            }
-        }
         let mut found = Vec::new();
         for clipped in &self.harness.output().shapes {
-            find(&clipped.shape, clipped.clip_rect, &mut found);
+            find_words(&clipped.shape, clipped.clip_rect, &mut found);
         }
         found
     }

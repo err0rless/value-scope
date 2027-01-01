@@ -1,8 +1,11 @@
-//! Numbers, money and times as Korean investors read them.
+//! Numbers, money and times as Korean investors read them. What the user has is written by
+//! [`own`].
+
+pub mod own;
 
 use vs_core::chrono::{Datelike, NaiveDate, Timelike};
 use vs_core::rust_decimal::prelude::ToPrimitive;
-use vs_core::{Country, Currency, Decimal, OrderPrice, OrderSize, Side, Symbol, Time};
+use vs_core::{Country, Currency, Decimal, OrderPrice, Side, Symbol, Time};
 
 /// Instead of a hyphen, which is too short for a sign.
 pub const MINUS: &str = "\u{2212}";
@@ -98,28 +101,6 @@ pub fn change(currency: Currency, change: Decimal, price: Decimal) -> String {
     unsigned(currency, change.abs(), places(currency, price))
 }
 
-/// The places of a sum, which never has parts of a cent.
-fn sum_places(currency: Currency) -> u32 {
-    match currency {
-        Currency::Krw => 0,
-        Currency::Usd => 2,
-    }
-}
-
-/// A value, a fee or cash: `12,000원` or `$0.10`.
-pub fn sum(currency: Currency, value: Decimal) -> String {
-    let places = sum_places(currency);
-    let number = unsigned(currency, value, places);
-    format!("{}{number}", sign(value, places))
-}
-
-/// The same for a profit. Zero has no sign.
-pub fn signed_sum(currency: Currency, value: Decimal) -> String {
-    let places = sum_places(currency);
-    let number = unsigned(currency, value, places);
-    format!("{}{number}", plus(value, places))
-}
-
 /// The number of a price without its currency, for a column of them.
 pub fn price(currency: Currency, value: Decimal) -> String {
     let places = places(currency, value);
@@ -184,11 +165,6 @@ pub fn count(value: Decimal) -> String {
 /// A number of shares without its unit: `1,234`, `1.2345`.
 pub fn quantity(value: Decimal) -> String {
     format!("{}{}", sign(value, 6), grouped(value, 6, false))
-}
-
-/// `42주`, `1.2345주`.
-pub fn shares(value: Decimal) -> String {
-    quantity(value) + "주"
 }
 
 /// 0.0123 is `+1.23%`.
@@ -329,13 +305,6 @@ pub fn order_price(currency: Currency, price: OrderPrice) -> String {
     }
 }
 
-pub fn order_size(size: OrderSize) -> String {
-    match size {
-        OrderSize::Shares(count) => shares(count),
-        OrderSize::Amount(dollars) => sum(Currency::Usd, dollars),
-    }
-}
-
 /// The step between two prices that the exchange accepts.
 pub fn tick(symbol: &Symbol, is_etf: bool, price: Decimal) -> Decimal {
     match symbol.country() {
@@ -391,8 +360,6 @@ mod tests {
         assert_eq!(money(Currency::Krw, dec!(84300)), "84,300원");
         assert_eq!(money(Currency::Usd, dec!(-1231.4)), "−$1,231.40");
         assert_eq!(money(Currency::Usd, dec!(0.000123)), "$0.000123");
-        assert_eq!(sum(Currency::Usd, dec!(0.1)), "$0.10");
-        assert_eq!(signed_sum(Currency::Usd, dec!(-0.004)), "$0.00");
         assert_eq!(change(Currency::Krw, dec!(0.2), dec!(84300)), "0원");
         assert_eq!(change(Currency::Krw, dec!(1200), dec!(84300)), "1,200원");
         assert_eq!(change(Currency::Usd, dec!(-0.44), dec!(172.35)), "$0.44");

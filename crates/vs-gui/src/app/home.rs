@@ -15,17 +15,18 @@ use vs_core::{
 use super::{Act, Cx, Page, is_cut_off};
 use crate::chart::curve::{self, Curve, curve};
 use crate::chart::spark;
-use crate::format;
+use crate::choices::Choices;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::icons::Icon;
 use crate::ui::inside;
 use crate::ui::menus;
-use crate::ui::motion;
+use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Grid, Hero};
 use crate::ui::text;
 use crate::ui::wheels::{Faces, Turn};
 use crate::ui::widgets::{
-    Choice, Trend, icon_button, more, named_value, named_width, paint_fitted_change,
+    Choice, Trend, eye_button, icon_button, more, named_value, named_width, paint_fitted_change,
     refresh_button, skeleton, words,
 };
 
@@ -164,11 +165,13 @@ fn worth(
     match convert(portfolio, money, to) {
         Some(value) => show(to, value),
         None if money.krw.is_zero() => show(Currency::Usd, money.usd),
-        None => format!(
-            "{} · {}",
-            show(Currency::Usd, money.usd),
-            show(Currency::Krw, money.krw)
-        ),
+        None => own::text(|| {
+            let (dollars, won) = (
+                show(Currency::Usd, money.usd),
+                show(Currency::Krw, money.krw),
+            );
+            format!("{dollars} · {won}")
+        }),
     }
 }
 
@@ -228,7 +231,7 @@ fn account(
         let at = portfolio.at;
         about.extend(at.map(|at| format!("{} 기준", format::ago(cx.now, at))));
     }
-    let sums = BOTH.map(|currency| worth(portfolio, shown, currency, format::sum));
+    let sums = BOTH.map(|currency| worth(portfolio, shown, currency, own::sum));
     let around = page::hero(
         ui,
         grid,
@@ -242,11 +245,25 @@ fn account(
     );
     let layout = Layout::left_to_right(Align::Center);
     inside(ui, "refresh", around.above, layout, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         let refresh = state.refresh.as_ref();
         let waits = refresh.is_some_and(|refresh| refresh.is_open(ui.ctx(), cx.store, portfolio));
         let turn = motion::spin(ui.ctx(), ui.id().with("turn"), waits);
         if refresh_button(ui, "새로 고침 (F5)", turn).clicked() {
             cx.act(Act::Refresh);
+        }
+        let hides_money = cx.choices.hides_money;
+        let label = match hides_money {
+            true => "자산 보기 (Ctrl+H)",
+            false => "자산 숨기기 (Ctrl+H)",
+        };
+        let id = ui.id().with("crossed");
+        let crossed = motion::on(ui.ctx(), id, hides_money, Spring::QUICK);
+        if eye_button(ui, label, crossed).clicked() {
+            cx.act(Act::Arrange(Choices {
+                hides_money: !hides_money,
+                ..cx.choices
+            }));
         }
     });
     let mut end = around.above;
@@ -317,6 +334,8 @@ fn no_account(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
 /// How the value changes, as long as there is room.
 fn changes(ui: &mut Ui, portfolio: &Portfolio, turn: Turn, rect: Rect) {
     const SPACE: f32 = 28.0;
+    /// While one makes room for the other.
+    const LEAST: f32 = 8.0;
     let all = [
         ("오늘", portfolio.day_profit),
         ("총 수익", portfolio.profit),
@@ -345,24 +364,27 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, turn: Turn, rect: Rect) {
         })
     };
     let texts = BOTH.map(|currency| {
-        let texts = write(currency, format::sum);
+        let texts = write(currency, own::sum);
         if texts[0].1 + SPACE + texts[1].1 > rect.width() {
-            return write(currency, format::amount);
+            return write(currency, own::short_sum);
         }
         texts
     });
-    // The second one moves along with the end of the first one.
-    let mut lefts = [rect.left(); 2];
+    let mut left = 0.0;
     for (i, (name, _, trend)) in all.into_iter().enumerate() {
-        let [won, dollars] = texts.each_ref().map(|texts| &texts[i]);
-        let ends = [lefts[0] + won.1, lefts[1] + dollars.1];
-        if *turn.faces(ends).front() > rect.right() {
+        let shown = turn.faces(texts.each_ref().map(|texts| &texts[i]));
+        let end = left + shown.front().1;
+        if end > rect.width() {
             break;
         }
-        let start = pos2(turn.place(lefts), rect.top());
-        let value = turn.faces([won.0.clone(), dollars.0.clone()]);
+        // The second one goes to wherever the first one ends now, which may not run into it.
+        let id = ui.id().with(("change", name));
+        let way = motion::follow(ui.ctx(), id, left, Spring::WHEEL);
+        let way = way.max(left - SPACE + LEAST);
+        let start = rect.min + vec2(way, 0.0);
+        let value = turn.faces(shown.both.map(|(text, _)| text.clone()));
         named_value(ui, start, name, &value, Some(trend));
-        lefts = ends.map(|end| end + SPACE);
+        left = end + SPACE;
     }
 }
 
@@ -532,7 +554,7 @@ fn way(ui: &mut Ui, state: &State, turn: Turn, height: f32) {
         values,
         count: curve::since(shown, state.months),
         write: &|value| {
-            format::sum(
+            own::sum(
                 currency,
                 Decimal::from_f64_retain(value).unwrap_or_default(),
             )
@@ -555,7 +577,7 @@ fn cash(ui: &mut Ui, portfolio: &Portfolio, grid: &Grid) {
         let size = vec2(ui.available_width(), ROW);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let cash = portfolio.cash.map(|cash| cash.of(currency));
-        let text = cash.map_or("알 수 없음".into(), |cash| format::sum(currency, cash));
+        let text = cash.map_or("알 수 없음".into(), |cash| own::sum(currency, cash));
         response.widget_info(|| {
             WidgetInfo::labeled(WidgetType::Label, true, format!("주문 가능 {name} {text}"))
         });
@@ -665,7 +687,7 @@ fn part(
     country: Option<Country>,
 ) {
     text::title(ui, name);
-    let value = worth(portfolio, money, currency, format::sum);
+    let value = worth(portfolio, money, currency, own::sum);
     page::fact(ui, "금액", &value, theme::text());
     let Some(country) = country else { return };
     let holdings = || portfolio.holdings.iter().filter(|h| h.country == country);
@@ -686,7 +708,7 @@ fn part(
         ("오늘", add(|h| h.day_profit)),
         ("총 수익", add(|h| h.profit)),
     ] {
-        let text = worth(portfolio, change, currency, format::signed_sum);
+        let text = worth(portfolio, change, currency, own::signed_sum);
         let color = trend_of(portfolio, change).text();
         page::fact(ui, name, &text, color);
     }
@@ -874,7 +896,7 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
         let font = theme::regular(13.5);
         text::paint(ui, rect.left_center(), left, name, font, theme::muted());
     }
-    let quantity = format::shares(h.quantity);
+    let quantity = own::shares(h.quantity);
     let at = pos2(table.name.min, y);
     let number = text::number(ui, &quantity, theme::regular(13.5));
     let mut cells = table.cells.iter();
@@ -905,7 +927,7 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
             }
             Cell::Quantity => (quantity.clone().into(), theme::muted(), false),
             Cell::Average => {
-                let text = format::money(h.currency, h.average_price);
+                let text = own::price(h.currency, h.average_price);
                 (text.into(), theme::muted(), false)
             }
             Cell::Price => {
@@ -913,7 +935,7 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
                 (text.into(), theme::text(), false)
             }
             Cell::Value => {
-                let text = about.sum(h.currency, h.value, format::sum);
+                let text = about.sum(h.currency, h.value, own::sum);
                 (text, theme::text(), true)
             }
             Cell::Share => {
@@ -922,7 +944,7 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
                 (text.into(), theme::muted(), false)
             }
             Cell::Profit => {
-                let text = about.sum(h.currency, h.profit, format::signed_sum);
+                let text = about.sum(h.currency, h.profit, own::signed_sum);
                 (text, profit.text(), false)
             }
             Cell::Rate => {
@@ -952,8 +974,8 @@ fn country_name(country: Country) -> &'static str {
 /// What the table has no room for.
 fn more_of(ui: &mut Ui, h: &Holding, about: &About) {
     text::title(ui, &h.name);
-    page::fact(ui, "수량", &format::shares(h.quantity), theme::text());
-    let average = format::money(h.currency, h.average_price);
+    page::fact(ui, "수량", &own::shares(h.quantity), theme::text());
+    let average = own::price(h.currency, h.average_price);
     page::fact(ui, "평균 단가", &average, theme::text());
     page::fact(
         ui,
@@ -961,7 +983,7 @@ fn more_of(ui: &mut Ui, h: &Holding, about: &About) {
         &format::money(h.currency, h.price),
         theme::text(),
     );
-    let value = format::sum(h.currency, h.value);
+    let value = own::sum(h.currency, h.value);
     page::fact(ui, "평가금액", &value, theme::text());
     if let Some(share) = about.share(h) {
         let name = if about.portfolio.cash.is_some() {
@@ -973,7 +995,7 @@ fn more_of(ui: &mut Ui, h: &Holding, about: &About) {
     }
     let day = format!(
         "{} ({})",
-        format::signed_sum(h.currency, h.day_profit),
+        own::signed_sum(h.currency, h.day_profit),
         format::signed_percent(h.day_rate)
     );
     let trend = Trend::of(h.day_rate.round_dp(4));

@@ -119,6 +119,61 @@ impl<'a> Pen<'a> {
         self.line(&[(13.9, 2.8), (13.9, 6.6), (10.1, 6.6)].map(turned));
     }
 
+    /// An eye, and a line through it that has come that part of its way.
+    fn eye(&self, crossed: f32) {
+        const STEPS: usize = 14;
+        /// Where the line begins, and how far it goes to the right and down.
+        const START: f32 = 2.7;
+        const WAY: f32 = 10.6;
+        // A lid is a curve from a corner to the middle, and back to the other corner.
+        let lid = |way: f32| {
+            (0..=2 * STEPS).map(move |i| {
+                let t = i as f32 / STEPS as f32;
+                let (t, side) = if t > 1.0 { (2.0 - t, 1.0) } else { (t, -1.0) };
+                let (a, b, c) = (
+                    (1.0 - t).powi(3) + 3.0 * t * (1.0 - t).powi(2),
+                    3.0 * t * t * (1.0 - t),
+                    t.powi(3),
+                );
+                let (x, y) = (a * 7.0 + b * 4.4, (b + c) * 4.5);
+                (8.0 + side * x, 8.0 + way * y)
+            })
+        };
+        let edge = lid(-1.0).chain(lid(1.0).collect::<Vec<_>>().into_iter().rev());
+        self.beside(&edge.collect::<Vec<_>>(), (START, WAY * crossed));
+        let ring = (0..=24).map(|i| {
+            let (sin, cos) = (i as f32 / 24.0 * TAU).sin_cos();
+            (8.0 + 2.0 * cos, 8.0 + 2.0 * sin)
+        });
+        self.beside(&ring.collect::<Vec<_>>(), (START, WAY * crossed));
+        if crossed > 0.0 {
+            let end = START + WAY * crossed;
+            self.line(&[(START, START), (end, end)]);
+        }
+    }
+
+    /// The parts of a closed line that leave some room for another one, which goes down to the right.
+    fn beside(&self, points: &[(f32, f32)], (start, way): (f32, f32)) {
+        const ROOM: f32 = 2.0;
+        let is_free = |&(x, y): &(f32, f32)| {
+            let along = ((x + y) / 2.0 - start).clamp(0.0, way.max(0.0));
+            way <= 0.0 || (x - start - along).hypot(y - start - along) > ROOM
+        };
+        if points.iter().all(is_free) {
+            return self.closed(&points[1..]);
+        }
+        // Begins behind a gap, so no part is cut where the list begins.
+        let gap = points.iter().position(|p| !is_free(p)).unwrap_or(0);
+        let around: Vec<(f32, f32)> = points[gap..]
+            .iter()
+            .chain(&points[1..=gap])
+            .copied()
+            .collect();
+        for part in around.split(|p| !is_free(p)).filter(|part| part.len() > 1) {
+            self.line(part);
+        }
+    }
+
     fn circle(&self, x: f32, y: f32, radius: f32) {
         let radius = radius * self.scale;
         self.painter
@@ -212,6 +267,12 @@ fn star() -> Vec<(f32, f32)> {
 /// [`Icon::Refresh`] after that part of a turn.
 pub fn paint_turning(painter: &Painter, center: Pos2, size: f32, turn: f32, color: Color32) {
     Pen::new(painter, center, size, color).around(turn);
+}
+
+/// An eye for what can be seen, and a line through it that has come that part of its way for what
+/// is hidden.
+pub fn paint_eye(painter: &Painter, center: Pos2, size: f32, crossed: f32, color: Color32) {
+    Pen::new(painter, center, size, color).eye(crossed);
 }
 
 pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {

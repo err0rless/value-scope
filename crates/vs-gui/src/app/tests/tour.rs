@@ -14,6 +14,16 @@ pub const TOUR: &[Stop] = &[
         World::Sample,
         "page 홈; click 달러로 보기; rest",
     ),
+    (
+        "what a holding has cost",
+        World::Sample,
+        "page 홈; hover 애플 상세 보기; rest; run 60",
+    ),
+    (
+        "a day of the assets",
+        World::Sample,
+        "page 홈; hover 총 자산이 걸어온 길; rest",
+    ),
     ("home with real money", World::Live, "page 홈"),
     ("home without anything", World::Empty, "page 홈"),
     ("home without a connection", World::Broken, "page 홈"),
@@ -69,6 +79,16 @@ pub const TOUR: &[Stop] = &[
         "the end of the orders",
         World::Sample,
         "page 매매; scroll -99",
+    ),
+    (
+        "all about an order",
+        World::Sample,
+        "page 매매; scroll -99; hover SK하이닉스 매수 주문; rest; run 60",
+    ),
+    (
+        "what a rule has done",
+        World::Sample,
+        "page 매매; enter 하이닉스 골든크로스 기록; rest; scroll -6",
     ),
     ("orders for real money", World::Live, "page 매매"),
     ("rules for real money", World::Live, "page 매매; scroll -10"),
@@ -283,10 +303,10 @@ pub const TOUR: &[Stop] = &[
     ),
 ];
 
-/// Visits all of it in the light or in the dark, several at the same time. `look` is given the
-/// name of the stop, and the screen if the system can draw. It returns what is wrong.
+/// Visits all of it with these choices, several at the same time. `look` is given the name of the
+/// stop, and the screen if the system can draw. It returns what is wrong.
 pub fn tour(
-    appearance: Appearance,
+    choices: Choices,
     size: [f32; 2],
     needs_screen: bool,
     look: impl Fn(&str, &mut Hand, Option<&Screen>) -> Vec<String> + Sync,
@@ -305,8 +325,8 @@ pub fn tour(
                         false => None,
                     };
                     let mut hand = Hand::with(*world, size, 1.0, screen.as_ref());
-                    if appearance != Appearance::default() {
-                        hand.appear(appearance);
+                    if choices != Choices::default() {
+                        hand.arrange(choices);
                     }
                     hand.play(script);
                     let wrong = look(name, &mut hand, screen.as_ref());

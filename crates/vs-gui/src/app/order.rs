@@ -11,7 +11,7 @@ use vs_core::{
 };
 
 use super::{Act, Cx, is_cut_off, order_name};
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::glass::{self, Look};
@@ -640,7 +640,8 @@ fn form(ui: &mut Ui, cx: &mut Cx, state: &mut State, subject: &Subject, sizes: &
                 .and_then(|(amount, price)| amount.checked_div(price))
                 .filter(|shares| !shares.is_zero());
             let text = bought.map_or("시장가로 살 수 있는 만큼".into(), |shares| {
-                format!("시장가 · 약 {}", format::shares(shares.round_dp(4)))
+                let shares = own::in_full(|| own::shares(shares.round_dp(4)));
+                format!("시장가 · 약 {shares}")
             });
             still_slot(ui, second, "수량", &text);
         }
@@ -854,11 +855,13 @@ fn summary(
     let (first, second) = (rect.top() + 0.5 * sizes.line, rect.top() + 1.5 * sizes.line);
     let currency = subject.currency;
     let (label, value) = match (state.side, subject.cash(), subject.held) {
-        (Side::Buy, Some(cash), _) => ("주문 가능", format::sum(currency, cash)),
+        (Side::Buy, Some(cash), _) => ("주문 가능", own::sum(currency, cash)),
         (Side::Sell, _, Some(held)) => {
-            let average = format::money(currency, held.average_price);
-            let shares = format::shares(held.quantity);
-            ("보유", format!("{shares} · 평균 {average}"))
+            let text = own::text(|| {
+                let average = own::price(currency, held.average_price);
+                format!("{} · 평균 {average}", own::shares(held.quantity))
+            });
+            ("보유", text)
         }
         (Side::Sell, _, None) => ("보유", "없음".into()),
         (Side::Buy, None, _) if subject.portfolio.is_some() || is_cut_off(subject.store) => {
@@ -870,14 +873,18 @@ fn summary(
     let amount = draft.and_then(|d| estimate(d, subject.price));
     let is_too_much = state.side == Side::Buy
         && matches!((amount, subject.cash()), (Some(amount), Some(cash)) if amount > cash);
-    let value = amount.map_or(format::UNKNOWN.into(), |amount| {
-        let own = format::sum(currency, amount);
+    // What is being typed can always be read.
+    let value = own::in_full(|| {
+        let Some(amount) = amount else {
+            return format::UNKNOWN.into();
+        };
+        let text = own::sum(currency, amount);
         let rate = subject.portfolio.and_then(|p| p.usd_krw);
         match rate.and_then(|rate| amount.checked_mul(rate)) {
             Some(won) if currency == Currency::Usd => {
-                format!("{own} · {}", format::sum(Currency::Krw, won.round()))
+                format!("{text} · {}", own::sum(Currency::Krw, won.round()))
             }
-            _ => own,
+            _ => text,
         }
     });
     if is_too_much {

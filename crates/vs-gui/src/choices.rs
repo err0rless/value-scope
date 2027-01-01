@@ -35,6 +35,8 @@ impl Appearance {
 #[serde(default)]
 pub struct Choices {
     pub appearance: Appearance,
+    /// Nobody can see how much the user has.
+    pub hides_money: bool,
 }
 
 impl Choices {
@@ -76,10 +78,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn at_first_everything_is_light() {
+    fn at_first_everything_is_light_and_can_be_seen() {
         let folder = Folder::new("first");
         assert_eq!(Choices::read(&folder.0), Choices::default());
         assert_eq!(Choices::default().appearance, Appearance::Light);
+        assert!(!Choices::default().hides_money);
         // Nothing is written before the user has chosen something.
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
         assert_eq!(Choices::read(&folder.0.join("missing")), Choices::default());
@@ -88,8 +91,16 @@ pub(crate) mod tests {
     #[test]
     fn choices_outlive_the_app() {
         let folder = Folder::new("kept");
-        for appearance in [Appearance::Dark, Appearance::System, Appearance::Light] {
-            let choices = Choices { appearance };
+        for (appearance, hides_money) in [
+            (Appearance::Dark, false),
+            (Appearance::System, true),
+            (Appearance::Light, true),
+            (Appearance::Light, false),
+        ] {
+            let choices = Choices {
+                appearance,
+                hides_money,
+            };
             choices.write(&folder.0).unwrap();
             assert_eq!(Choices::read(&folder.0), choices);
         }
@@ -110,17 +121,28 @@ pub(crate) mod tests {
             "\0\0\0\0",
             r#"{"appearance":"sepia"}"#,
             r#"{"appearance":7}"#,
+            r#"{"hides_money":"yes"}"#,
         ] {
             fs::write(folder.0.join(FILE), text).unwrap();
             assert_eq!(Choices::read(&folder.0), Choices::default(), "{text}");
         }
         // One of another version may know less or more.
-        for (text, appearance) in [
-            ("{}", Appearance::Light),
-            (r#"{"appearance":"dark","other":[1]}"#, Appearance::Dark),
+        for (text, appearance, hides_money) in [
+            ("{}", Appearance::Light, false),
+            (r#"{"appearance":"dark"}"#, Appearance::Dark, false),
+            (r#"{"hides_money":true}"#, Appearance::Light, true),
+            (
+                r#"{"appearance":"dark","hides_money":true,"other":[1]}"#,
+                Appearance::Dark,
+                true,
+            ),
         ] {
             fs::write(folder.0.join(FILE), text).unwrap();
-            assert_eq!(Choices::read(&folder.0).appearance, appearance, "{text}");
+            let choices = Choices {
+                appearance,
+                hides_money,
+            };
+            assert_eq!(Choices::read(&folder.0), choices, "{text}");
         }
     }
 

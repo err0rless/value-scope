@@ -1,14 +1,81 @@
 //! Lines of text. Numbers have digits of the same width, so columns line up.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Ui, Vec2,
+    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Ui, Vec2, WidgetText,
     text::{LayoutJob, LayoutSection, TextFormat, TextWrapping},
     vec2,
 };
 
+use crate::format::own::MASK;
 use crate::theme;
+
+/// What is hidden looks the same everywhere, whatever color and weight the text around it has.
+fn with_masks(mut job: LayoutJob) -> LayoutJob {
+    if job.text.contains(MASK) {
+        let sections = job.sections.iter();
+        job.sections = sections.flat_map(|part| split(&job.text, part)).collect();
+    }
+    job
+}
+
+/// One section as several, as the masks in it have a format of their own.
+fn split(text: &str, section: &LayoutSection) -> Vec<LayoutSection> {
+    /// Closer together than in the font, or a dot that stands next to them would seem to be one
+    /// of them.
+    const CLOSE: f32 = -0.15;
+    /// The font leaves that much room on the left of a dot. At the start of a line it would be
+    /// seen, as digits have next to none.
+    const INSET: f32 = -0.15;
+    let whole = section.byte_range.clone();
+    let size = section.format.font_id.size;
+    let mut parts = Vec::new();
+    let mut add = |byte_range: Range<usize>, format: &TextFormat| {
+        if !byte_range.is_empty() {
+            let is_first = byte_range.start == whole.start;
+            let begins_line = byte_range.start == 0 && text.starts_with(MASK);
+            parts.push(LayoutSection {
+                leading_space: match is_first {
+                    true if begins_line => section.leading_space + INSET * size,
+                    true => section.leading_space,
+                    false => 0.0,
+                },
+                byte_range,
+                format: format.clone(),
+            });
+        }
+    };
+    let hidden = TextFormat {
+        font_id: theme::regular(size),
+        extra_letter_spacing: CLOSE * size,
+        color: theme::muted(),
+        ..section.format.clone()
+    };
+    let mut start = whole.start;
+    for (at, _) in text[whole.clone()].match_indices(MASK) {
+        let at = whole.start + at;
+        add(start..at, &section.format);
+        start = at + MASK.len();
+        add(at..start, &hidden);
+    }
+    add(start..whole.end, &section.format);
+    parts
+}
+
+fn lay_out(ui: &Ui, job: LayoutJob) -> Arc<Galley> {
+    ui.fonts_mut(|fonts| fonts.layout_job(with_masks(job)))
+}
+
+/// Text for an explanation at the pointer, which egui lays out by itself.
+pub fn tooltip(text: &str) -> WidgetText {
+    if !text.contains(MASK) {
+        return text.into();
+    }
+    let (font, color) = (theme::regular(14.0), Color32::PLACEHOLDER);
+    with_masks(LayoutJob::simple(text.into(), font, color, f32::INFINITY)).into()
+}
 
 /// One line. Its color is chosen when it is painted.
 pub fn line(ui: &Ui, text: &str, font: FontId) -> Arc<Galley> {
@@ -19,14 +86,14 @@ pub fn line(ui: &Ui, text: &str, font: FontId) -> Arc<Galley> {
 pub fn elided(ui: &Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text.into(), font, Color32::PLACEHOLDER);
     job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
-    ui.fonts_mut(|f| f.layout_job(job))
+    lay_out(ui, job)
 }
 
 /// At most that many lines.
 pub fn wrapped(ui: &Ui, text: &str, font: FontId, width: f32, rows: usize) -> Arc<Galley> {
     let mut job = LayoutJob::simple(text.into(), font, Color32::PLACEHOLDER, width.max(1.0));
     job.wrap.max_rows = rows;
-    ui.fonts_mut(|f| f.layout_job(job))
+    lay_out(ui, job)
 }
 
 /// Text that is read line by line, with more room between them.
@@ -36,7 +103,7 @@ pub fn prose(ui: &Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
     for section in &mut job.sections {
         section.format.line_height = Some(height);
     }
-    ui.fonts_mut(|f| f.layout_job(job))
+    lay_out(ui, job)
 }
 
 /// From one line of such a text to the next.
@@ -47,44 +114,43 @@ pub fn leading(size: f32) -> f32 {
 /// A number with its unit. Pretendard has narrow ones, and egui doesn't know the feature
 /// of the font that makes all digits equally wide, so each gets the room of the widest.
 pub fn number(ui: &Ui, text: &str, font: FontId) -> Arc<Galley> {
-    ui.fonts_mut(|fonts| {
-        let widths: [f32; 10] =
-            std::array::from_fn(|i| fonts.glyph_width(&font, char::from(b'0' + i as u8)));
-        let widest = widths.into_iter().fold(0.0, f32::max);
-        let mut job = LayoutJob {
-            text: text.into(),
-            ..Default::default()
+    let widths: [f32; 10] = ui.fonts_mut(|fonts| {
+        std::array::from_fn(|i| fonts.glyph_width(&font, char::from(b'0' + i as u8)))
+    });
+    let widest = widths.into_iter().fold(0.0, f32::max);
+    let mut job = LayoutJob {
+        text: text.into(),
+        ..Default::default()
+    };
+    job.wrap.max_width = f32::INFINITY;
+    let format = TextFormat::simple(font, Color32::PLACEHOLDER);
+    // What the digit before has left of its room.
+    let mut rest = 0.0;
+    let mut start = 0;
+    let mut push = |byte_range: Range<usize>, leading_space: f32| {
+        job.sections.push(LayoutSection {
+            leading_space,
+            byte_range,
+            format: format.clone(),
+        });
+    };
+    for (i, c) in text.char_indices() {
+        let Some(digit) = c.to_digit(10) else {
+            continue;
         };
-        job.wrap.max_width = f32::INFINITY;
-        let format = TextFormat::simple(font, Color32::PLACEHOLDER);
-        // What the digit before has left of its room.
-        let mut rest = 0.0;
-        let mut start = 0;
-        let mut push = |range: std::ops::Range<usize>, leading_space: f32| {
-            job.sections.push(LayoutSection {
-                leading_space,
-                byte_range: range,
-                format: format.clone(),
-            });
-        };
-        for (i, c) in text.char_indices() {
-            let Some(digit) = c.to_digit(10) else {
-                continue;
-            };
-            let free = widest - widths[digit as usize];
-            if start < i {
-                push(start..i, rest);
-                rest = 0.0;
-            }
-            push(i..i + 1, rest + free / 2.0);
-            rest = free / 2.0;
-            start = i + 1;
+        let free = widest - widths[digit as usize];
+        if start < i {
+            push(start..i, rest);
+            rest = 0.0;
         }
-        if start < text.len() {
-            push(start..text.len(), rest);
-        }
-        fonts.layout_job(job)
-    })
+        push(i..i + 1, rest + free / 2.0);
+        rest = free / 2.0;
+        start = i + 1;
+    }
+    if start < text.len() {
+        push(start..text.len(), rest);
+    }
+    lay_out(ui, job)
 }
 
 /// A number in the largest size that fits, down to `least`.
@@ -124,9 +190,13 @@ pub fn display(ui: &Ui, place: Rect, text: &str, size: f32) -> Line {
     const UNIT: f32 = 0.55;
     /// What egui still draws without the edges of the letters getting soft.
     const LEAST: f32 = 18.0;
+    /// Dots as large as the digits would be louder than these.
+    const HIDDEN: f32 = 0.6;
+    let is_hidden = text == MASK;
+    let size = if is_hidden { HIDDEN * size } else { size };
     let end = text.trim_end_matches(|c: char| c.is_alphabetic()).len();
     let (number, unit) = text.split_at(end);
-    let lay_out = |size: f32| {
+    let both = |size: f32| {
         let part = |text: &str, size: f32| {
             let mut job = LayoutJob::simple_singleline(
                 text.into(),
@@ -136,16 +206,16 @@ pub fn display(ui: &Ui, place: Rect, text: &str, size: f32) -> Line {
             for section in &mut job.sections {
                 section.format.extra_letter_spacing = TIGHT * size;
             }
-            ui.fonts_mut(|f| f.layout_job(job))
+            lay_out(ui, job)
         };
         let parts = [part(number, size), part(unit, size * UNIT)];
         let width: f32 = parts.iter().map(|part| part.size().x).sum();
         (parts, width + 0.04 * size)
     };
-    let (mut parts, mut width) = lay_out(size);
+    let (mut parts, mut width) = both(size);
     if width > place.width() {
         let smaller = (size * place.width() / width).floor().max(LEAST);
-        (parts, width) = lay_out(smaller);
+        (parts, width) = both(smaller);
         if width > place.width() {
             let whole = elided(ui, text, theme::semibold(LEAST), place.width());
             return placed(place.left_center(), Align2::LEFT_CENTER, whole);

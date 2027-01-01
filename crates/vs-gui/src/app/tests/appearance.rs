@@ -134,7 +134,8 @@ fn it_starts_with_what_was_chosen() {
         (Appearance::System, Theme::Dark, theme::DARK),
         (Appearance::System, Theme::Light, theme::LIGHT),
     ] {
-        Choices { appearance }.write(&folder.0).unwrap();
+        let choices = in_look(appearance);
+        choices.write(&folder.0).unwrap();
         // Whatever this thread has painted before.
         theme::wear(&Context::default(), theme::between(0.5));
         let ctx = Context::default();
@@ -155,7 +156,7 @@ fn it_starts_with_what_was_chosen() {
             assert_eq!(found, palette.canvas_top, "{what}");
         }
         // Nobody has chosen anything this time.
-        assert_eq!(Choices::read(&folder.0), Choices { appearance });
+        assert_eq!(Choices::read(&folder.0), choices);
     }
 }
 

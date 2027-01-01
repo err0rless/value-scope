@@ -30,6 +30,7 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | A point of the assistant without a source | A ring and `근거 없음` |
 | Made-up data | `예시` next to the title |
 | Something unknown | `–`, with the reason on hover. Screen readers say `알 수 없음` |
+| An own amount while it is hidden | Four dots of thinned ink, `••••`. Screen readers say `숨김` |
 
 No color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. In live mode there is no frame around the window and no color of its own. `colors_only_say_what_they_mean` and `nothing_is_white_or_black` watch over this.
 
@@ -122,6 +123,16 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 - The second click of a double click is ignored where something new has appeared under the pointer.
 - Only the ticket that was asked for last is shown, once. One that comes after the user has asked for something else or has left changes nothing on the screen.
 
+## Hidden amounts
+
+The eye next to the total (`자산 숨기기`) and `Ctrl+H` hide how much the user has, for when somebody else can see the screen. They work at once, on every page and without a question. The choice is kept, and read before the first frame, so a start never shows what is hidden.
+
+- **Hidden is whatever tells how much there is,** of real and of paper money: sums, cash, profits in money, numbers of shares, what was paid for them, the sizes and fills of orders and rules, and the values of the curve. Names, market prices, percentages, the prices of orders and rules, and the shape of the curve stay.
+- **Nobody decides about something they can't read.** What is being typed into an order stays with its estimate, and so does everything in a sheet that asks for a decision. Messages stay as well, as they tell what has just happened.
+- All amounts look the same, whatever color and weight the text around them has. Nothing moves, except for the one that follows another in the same line: a gap would tell how long that is. An account of any size gives the same picture, which `nothing_tells_how_much_there_is` checks at every stop of the tour.
+- `format::own` writes all own amounts, so a new place hides them without doing anything for it. `in_full` lifts that for a sheet, `told` covers the amounts in what the engine or the user has written, and `drawn` is for places in a chart.
+- An answer of the assistant is hidden as a whole if it has been told how much there is, by the setting for that or by the question itself, because it can repeat that in any words. Summaries of companies and filings are never told. Hiding changes what is seen and not what is sent.
+
 ## The assistant
 
 See [ai.md](ai.md) for what it may do. It helps where the user already is, and is no chat:
@@ -141,6 +152,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
 | `F5`, `Ctrl+R` | Get everything again |
+| `Ctrl+H` | Hide how much the user has, or show it again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |
 | Arrows, `+`, `-` | Move and zoom the chart, move a slider |
 
@@ -155,4 +167,4 @@ VS_SHOTS=$PWD/shots VS_SCRIPT='page 종목; move 400 330; rest; shot chart' \
   cargo test -p vs-gui --lib -- --ignored --exact app::tests::pictures::pictures
 ```
 
-`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls; run it with `--release`.
+`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`), `VS_HIDDEN` (`1`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest and keeps hidden amounts to itself. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls; run it with `--release`.

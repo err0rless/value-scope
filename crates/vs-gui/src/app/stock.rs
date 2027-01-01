@@ -19,7 +19,7 @@ use super::order::{self, session_name};
 use super::{Act, Cx, is_cut_off, news, timeline};
 use crate::chart::bars::{self, Figure};
 use crate::chart::candles::{self, Chart, Line, Mark, Range, Subject};
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::glass;
@@ -435,8 +435,8 @@ fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
     let held = store
         .portfolio()
         .and_then(|p| p.holdings.iter().find(|h| h.symbol == *symbol));
-    if let Some(held) = held {
-        add(held.average_price, "내 평균", theme::text());
+    if let Some(average) = held.and_then(|held| own::drawn(held.average_price)) {
+        add(average, "내 평균", theme::text());
     }
     let is_ours = |mode: TradeMode, other: &Symbol| mode == store.mode && other == symbol;
     for order in &store.orders {
@@ -579,16 +579,16 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
         value,
     };
     let trend = Trend::of(h.profit_rate.round_dp(4));
-    let profit = format::sum(currency, h.profit.abs());
+    let profit = own::sum(currency, h.profit.abs());
     let rate = format::percent_fine(h.profit_rate.abs());
     page::columns(ui, grid, [1, 1], |[left, right]| {
         let [first, second] = figures::halves(left);
-        let shares = fact(title, format::shares(h.quantity));
+        let shares = fact(title, own::shares(h.quantity));
         figures::fact(left, first, &shares, theme::text());
-        let average = fact("평균 단가", format::money(currency, h.average_price));
+        let average = fact("평균 단가", own::price(currency, h.average_price));
         figures::fact(left, second, &average, theme::text());
         let [first, second] = figures::halves(right);
-        let value = fact("평가금액", format::sum(currency, h.value));
+        let value = fact("평가금액", own::sum(currency, h.value));
         figures::fact(right, first, &value, theme::text());
         let profit = format!("{profit} · {rate}");
         figures::change(right, second, "수익", &profit, trend);

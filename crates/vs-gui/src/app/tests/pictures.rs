@@ -57,12 +57,17 @@ fn folder() -> PathBuf {
     folder
 }
 
-/// `light`, which is also what it is without it, or `dark`.
-fn appearance() -> Appearance {
-    match variable("VS_APPEARANCE").as_deref() {
+/// `VS_APPEARANCE` is `light`, which is also what it is without it, or `dark`. With `VS_HIDDEN`
+/// nobody can see how much the user has.
+fn choices() -> Choices {
+    let appearance = match variable("VS_APPEARANCE").as_deref() {
         None | Some("light") => Appearance::Light,
         Some("dark") => Appearance::Dark,
         Some(other) => panic!("neither light nor dark: {other}"),
+    };
+    Choices {
+        appearance,
+        hides_money: variable("VS_HIDDEN").is_some(),
     }
 }
 
@@ -80,7 +85,7 @@ fn pictures() {
     let pixels = size.map(|n| (n * scale).round() as u32);
     let screen = Screen::new(pixels).expect("no EGL");
     let mut hand = Hand::with(world, size, scale, Some(&screen));
-    hand.appear(appearance());
+    hand.arrange(choices());
     hand.play_with(&script, |hand, name, rest| {
         draw(hand, &screen, &folder, name, rest)
     });
@@ -92,7 +97,7 @@ fn pictures() {
 #[ignore = "writes pictures, for people"]
 fn everything() {
     let folder = folder();
-    tour(appearance(), crate::LEAST, true, |name, hand, screen| {
+    tour(choices(), crate::LEAST, true, |name, hand, screen| {
         let (ctx, output) = (&hand.harness.ctx, hand.harness.output());
         let path = folder.join(format!("{name}.png"));
         screen.expect("no EGL").save(ctx, output, &path);
@@ -152,7 +157,7 @@ fn logo() {
 #[test]
 #[ignore = "writes pictures, for people"]
 fn icons() {
-    use crate::ui::icons::{Icon::*, paint_icon};
+    use crate::ui::icons::{Icon::*, paint_eye, paint_icon};
     use eframe::egui::{CentralPanel, Frame, vec2};
     const ALL: [crate::ui::icons::Icon; 32] = [
         Home, Stock, Trade, Market, News, Gear, Search, Star, StarFilled, Close, Check, Warning,
@@ -167,14 +172,19 @@ fn icons() {
         .build(|ctx| {
             let frame = Frame::NONE.fill(crate::theme::canvas()[1]);
             CentralPanel::default().frame(frame).show(ctx, |ui| {
+                let (painter, color) = (ui.painter(), crate::theme::text());
+                let show = |i: usize, paint: &dyn Fn(Pos2, f32)| {
+                    let column = vec2(50.0 + (i % 10) as f32 * 100.0, 50.0);
+                    let at = column.to_pos2() + vec2(0.0, (i / 10) as f32 * 140.0);
+                    paint(at, 64.0);
+                    paint(at + vec2(0.0, 56.0), 17.0);
+                };
                 for (i, icon) in ALL.into_iter().enumerate() {
-                    let at = vec2(
-                        50.0 + (i % 10) as f32 * 100.0,
-                        50.0 + (i / 10) as f32 * 140.0,
-                    );
-                    let (painter, color) = (ui.painter(), crate::theme::text());
-                    paint_icon(painter, at.to_pos2(), 64.0, icon, color);
-                    paint_icon(painter, at.to_pos2() + vec2(0.0, 56.0), 17.0, icon, color);
+                    show(i, &|at, size| paint_icon(painter, at, size, icon, color));
+                }
+                for (i, crossed) in [0.0, 1.0].into_iter().enumerate() {
+                    let paint = |at, size| paint_eye(painter, at, size, crossed, color);
+                    show(ALL.len() + i, &paint);
                 }
             });
         });
