@@ -75,7 +75,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | 뉴스 | The most important article | The others, by importance or by time |
 | 설정 | How the account is connected | Light or dark, the assistant, keys, limits, paper trading |
 
-- The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way. The corner on the right opens the search, with the question to the assistant next to it.
+- The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
 - An overview shows what matters, and `모두 보기` the rest at the same place: all figures with their formulas and notes, all filings by kind.
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
@@ -119,7 +119,8 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 - Everything that can make an order says whose money it uses. The order panel starts with a line for it, titles and buttons say `실제 매수` or `모의 매수`, and the corner always shows the mode. That can be told apart without seeing any color.
 - **Real money only moves by sliding.** Sending a live order, turning live trading on, and starting a live rule need a knob to be pulled to the other end. No click, double click or Enter key does it. With the keyboard it takes five presses of the right arrow key.
 - **A live rule is confirmed like an order,** also a paused one that starts again. Its page has the rule as a sentence, what its order comes to (a bracket has two), and what the broker warns of. The knob can't be pulled before all of that is there, and there is none if something speaks against the rule.
-- `모두 중지` and `Ctrl+Shift+X` work whenever there is something with real money to stop, whatever the mode is, and above every sheet too.
+- `모두 중지` and `Ctrl+Shift+X` work whenever there is something with real money to stop, whatever the mode and the account are, and above every sheet too.
+- What goes on where nobody looks has a line above the lists of `매매`: one for the other mode, and one for each account that isn't on screen, with its name and how many orders and rules it has.
 - The second click of a double click is ignored where something new has appeared under the pointer.
 - Only the ticket that was asked for last is shown, once. One that comes after the user has asked for something else or has left changes nothing on the screen.
 

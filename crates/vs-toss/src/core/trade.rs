@@ -15,7 +15,7 @@ use vs_core::{
 use super::look::{Look, Purpose, held};
 use super::recall::NOT_CANCELED;
 use super::rules::Kept;
-use super::{Core, Known, Phase, Task};
+use super::{Core, Known, Phase, Reading, Task};
 use crate::check::{Facts, Trading, Verdict, judge, over_limits};
 use crate::client::{Call, Client, encoded, random};
 use crate::deliver::Outcome;
@@ -84,9 +84,6 @@ pub struct Real {
     /// Newest first, those of the last days.
     pub orders: Vec<Placed>,
     commissions: HashMap<Country, Decimal>,
-    /// Orders that the broker has been asked to cancel, and since when it has the request.
-    /// The exchange can still refuse it.
-    pub canceling: HashMap<String, Option<Time>>,
 }
 
 impl Real {
@@ -413,10 +410,17 @@ impl Core {
             || rules.any(|k| k.trace.is_some() && is_it(&k.rule.draft))
     }
 
-    /// Orders of this account that this app has sent.
+    /// Orders that this app has sent, as far as they belong to the screen.
     fn sent_orders(&self) -> impl Iterator<Item = (&Entry, &OrderDraft)> {
         let mine = self.journal.entries().iter();
-        let mine = mine.filter(|e| Some(e.account) == self.account);
+        let mine = mine.filter(|e| !self.is_elsewhere(e.account));
+        mine.filter_map(|e| Some((e, e.order()?)))
+    }
+
+    /// The same of one account.
+    pub(super) fn sent_in(&self, account: i64) -> impl Iterator<Item = (&Entry, &OrderDraft)> {
+        let mine = self.journal.entries().iter();
+        let mine = mine.filter(move |e| e.account == account);
         mine.filter_map(|e| Some((e, e.order()?)))
     }
 
@@ -584,14 +588,16 @@ impl Core {
             }
         }
         self.stale.orders = true;
-        self.hurry(&[Task::Orders, Task::Holdings, Task::Cash]);
+        self.hurry_for(entry.account, &[Task::Orders, Task::Holdings, Task::Cash]);
     }
 
+    /// What messages call an order.
     pub(super) fn text_of(&self, entry: &Entry) -> String {
-        match entry.order() {
+        let text = match entry.order() {
             Some(draft) => describe(&entry.name, draft),
             None => entry.name.clone(),
-        }
+        };
+        text + &self.place_of(entry.account)
     }
 
     // --- Canceling ------------------------------------------------------------
@@ -785,25 +791,23 @@ impl Core {
         );
     }
 
-    pub(super) fn ask_orders(&mut self) {
-        let Some(account) = self.account else {
-            return self.settle(Task::Orders);
-        };
+    pub(super) fn reading_of_orders(&self, account: i64) -> Reading {
         let asked = self.now();
         let today = asked.date_naive();
         let back = |days| today.checked_sub_days(Days::new(days)).unwrap_or(today);
-        let open = || self.sent_orders().filter(|(e, _)| !e.is_over);
+        let open = || self.sent_in(account).filter(|(e, _)| !e.is_over);
         let lost = open().filter(|(e, _)| e.is_unknown());
         let lost = lost.map(|(e, _)| e.at.date_naive()).min();
         let from = lost.map_or(back(DAYS), |day| day.min(back(DAYS)));
         let from = from.max(back(MOST_DAYS));
         let wanted = open().filter_map(|(e, _)| e.id().map(str::to_owned));
         let wanted: Vec<String> = wanted.take(20).collect();
-        self.ask(
-            Task::Orders,
-            move |client| read_lists(client, account, (from, asked), &wanted),
-            move |core, lists| core.take_orders(account, asked, lists),
-        );
+        Box::new(move |client| {
+            let lists = read_lists(client, account, (from, asked), &wanted)?;
+            Ok(Box::new(move |core: &mut Self| {
+                core.take_orders(account, asked, lists);
+            }))
+        })
     }
 
     fn take_orders(&mut self, account: i64, asked: Time, lists: Lists) {
@@ -815,14 +819,18 @@ impl Core {
             }
         }
         all.sort_by_key(|o| std::cmp::Reverse(o.at));
-        self.end_cancels(asked, &all);
-        self.find_lost(asked, lists.is_whole, &all);
+        self.end_cancels(account, asked, &all);
+        self.find_lost(account, asked, lists.is_whole, &all);
         let gone: Vec<&String> = {
             let single = lists.single.iter().filter(|(_, order)| order.is_none());
             single.map(|(id, _)| id).collect()
         };
-        self.end_orders(asked, &all, &gone);
+        self.end_orders(account, asked, &all, &gone);
         self.find_traces(account, asked, lists.is_whole, &all);
+        self.stale.orders = true;
+        if self.is_elsewhere(account) {
+            return;
+        }
         // A rule may have made it, and only the rule can tell.
         let is_new = |o: &&Placed| {
             let mut known = self.real.orders.iter();
@@ -837,15 +845,14 @@ impl Core {
             self.hurry(&[Task::Conditionals, Task::Strategies]);
         }
         self.real.orders = all;
-        self.stale.orders = true;
     }
 
-    /// Learns what became of the requests to cancel something.
-    fn end_cancels(&mut self, asked: Time, all: &[Placed]) {
+    /// Learns what became of the requests to cancel something in an account.
+    fn end_cancels(&mut self, account: i64, asked: Time, all: &[Placed]) {
         let limit = self.span(CANCEL);
         let mut left = Vec::new();
-        self.real.canceling.retain(|id, since| {
-            let Some(since) = *since else {
+        self.canceling.retain(|id, (place, since)| {
+            let Some(since) = since.filter(|_| *place == account) else {
                 return true;
             };
             let mut open = all.iter().filter(|o| o.state.is_open());
@@ -859,8 +866,16 @@ impl Core {
             }
             !is_refused
         });
+        // The one of a stop may be from before this start.
+        for order in all.iter().filter(|o| o.state == OrderState::Canceling) {
+            if self.journal.of(&order.id).is_some_and(|e| e.is_unwanted) {
+                let request = (account, Some(asked));
+                self.canceling.entry(order.id.clone()).or_insert(request);
+            }
+        }
         for order in left {
             let text = describe(&self.market.name(&order.symbol), &drafted(order));
+            let text = text + &self.place_of(account);
             let then = match self.is_refused(&order.id) {
                 // A stop has told it before.
                 Some(true) => continue,
@@ -875,9 +890,9 @@ impl Core {
     }
 
     /// Looks for orders whose answer was lost.
-    fn find_lost(&mut self, asked: Time, is_whole: bool, all: &[Placed]) {
+    fn find_lost(&mut self, account: i64, asked: Time, is_whole: bool, all: &[Placed]) {
         let lost: Vec<Entry> = {
-            let lost = self.sent_orders().map(|(e, _)| e);
+            let lost = self.sent_in(account).map(|(e, _)| e);
             lost.filter(|e| e.fate == Fate::Unknown).cloned().collect()
         };
         for entry in lost {
@@ -956,9 +971,9 @@ impl Core {
     }
 
     /// Learns what became of the orders that had arrived.
-    fn end_orders(&mut self, asked: Time, all: &[Placed], gone: &[&String]) {
+    fn end_orders(&mut self, account: i64, asked: Time, all: &[Placed], gone: &[&String]) {
         let open: Vec<Entry> = {
-            let open = self.sent_orders().map(|(e, _)| e);
+            let open = self.sent_in(account).map(|(e, _)| e);
             let open = open.filter(|e| !e.is_over && e.id().is_some());
             open.cloned().collect()
         };
@@ -1053,7 +1068,7 @@ impl Core {
             let why = "규칙이 낸 주문을 기록하지 못했습니다. 디스크 공간을 확인해 주세요.";
             self.problem("저장하지 못함", why);
         }
-        self.hurry(&[Task::Orders, Task::Holdings, Task::Cash]);
+        self.hurry_for(account, &[Task::Orders, Task::Holdings, Task::Cash]);
     }
 
     /// Seconds, but faster in tests.
@@ -1069,13 +1084,18 @@ impl Core {
         let real = self.real.orders.iter().filter(|o| !o.is_refused_change);
         let mut all: Vec<Order> = real.map(|o| self.listed(o)).collect();
         let today = self.now() - chrono::Duration::days(1);
-        for (entry, draft) in self.sent_orders() {
+        let sent = self.sent_orders().filter(|_| !self.is_sample);
+        for (entry, draft) in sent {
             let is_listed = |id: &str| self.real.orders.iter().any(|o| o.id == id);
             let (id, state, note) = match &entry.fate {
                 Fate::Accepted(id) if entry.is_over || is_listed(id) => continue,
                 // It isn't in the list yet.
-                Fate::Accepted(id) if self.real.canceling.contains_key(id) => {
+                Fate::Accepted(id) if self.canceling.contains_key(id) => {
                     (id, OrderState::Canceling, None)
+                }
+                Fate::Accepted(id) if self.account.is_none() => {
+                    let note = "연결되면 지금 상태를 확인합니다.";
+                    (id, OrderState::Pending, Some(note))
                 }
                 Fate::Accepted(id) => (id, OrderState::Pending, None),
                 Fate::Sending => (&entry.key, OrderState::Pending, Some("접수하는 중")),
@@ -1115,7 +1135,7 @@ impl Core {
 
     fn listed(&self, order: &Placed) -> Order {
         let entry = self.journal.of(&order.id);
-        let is_leaving = order.state.is_open() && self.real.canceling.contains_key(&order.id);
+        let is_leaving = order.state.is_open() && self.canceling.contains_key(&order.id);
         Order {
             id: order.id.clone(),
             mode: TradeMode::Live,

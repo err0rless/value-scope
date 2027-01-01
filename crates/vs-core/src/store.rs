@@ -29,6 +29,8 @@ pub struct Store {
     pub watched: Vec<Symbol>,
     pub orders: Vec<Order>,
     pub rules: Vec<Rule>,
+    /// What goes on in accounts that aren't on screen.
+    pub elsewhere: Vec<Elsewhere>,
     pub mode: TradeMode,
     pub limits: Limits,
     pub ai: AiSettings,
@@ -104,6 +106,7 @@ impl Store {
             Event::Watched(symbols) => self.watched = symbols,
             Event::Orders(orders) => self.orders = orders,
             Event::Rules(rules) => self.rules = rules,
+            Event::Elsewhere(elsewhere) => self.elsewhere = elsewhere,
             Event::Mode(mode) => self.mode = mode,
             Event::Limits(limits) => self.limits = limits,
             event @ (Event::Ticket(_) | Event::RuleTicket(_) | Event::Message { .. }) => {
@@ -149,8 +152,8 @@ impl Store {
         self.watched.contains(symbol)
     }
 
-    /// Whether there is something with real money to stop. Its orders and rules go on in paper
-    /// mode as well, and after every start.
+    /// Whether there is something with real money to stop, in any account. Its orders and rules go
+    /// on in paper mode as well, and after every start.
     pub fn has_live(&self) -> bool {
         let is_open = |o: &Order| o.mode == TradeMode::Live && o.state.is_open();
         let is_active = |r: &Rule| r.state == RuleState::Watching || r.is_registered;
@@ -158,6 +161,7 @@ impl Store {
         self.mode == TradeMode::Live
             || self.orders.iter().any(is_open)
             || self.rules.iter().any(is_on)
+            || self.elsewhere.iter().any(|e| e.orders + e.rules > 0)
     }
 }
 
@@ -212,5 +216,18 @@ mod tests {
             ..Store::default()
         };
         assert!(store.has_live());
+        // In another account it goes on just the same.
+        for (orders, rules, goes_on) in [(1, 0, true), (0, 1, true), (0, 0, false)] {
+            let elsewhere = vec![Elsewhere {
+                account: Some("···· 5678".into()),
+                orders,
+                rules,
+            }];
+            let store = Store {
+                elsewhere,
+                ..Store::default()
+            };
+            assert_eq!(store.has_live(), goes_on, "{orders} {rules}");
+        }
     }
 }

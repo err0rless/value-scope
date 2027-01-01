@@ -81,6 +81,7 @@ impl Core {
         self.accounts.clear();
         self.account = None;
         self.real = Real::default();
+        self.canceling.clear();
         self.forget_registry();
         self.tell(Event::NoAccount);
         self.set_link(link);
@@ -276,6 +277,8 @@ impl Core {
             self.change_account(chosen);
         } else {
             self.account = chosen;
+            self.stale.orders = true;
+            self.stale.rules = true;
             self.tell(Event::Accounts(self.accounts.clone(), chosen));
         }
     }
@@ -296,7 +299,7 @@ impl Core {
         self.change_account(Some(id));
     }
 
-    /// What belongs to the account before is forgotten, and no order meant for it is sent.
+    /// What is on screen of the account before is forgotten, and no order meant for it is sent.
     fn change_account(&mut self, account: Option<i64>) {
         self.account = account;
         if self.mode == TradeMode::Live {

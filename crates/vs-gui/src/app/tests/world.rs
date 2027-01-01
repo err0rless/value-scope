@@ -184,6 +184,7 @@ impl Service for Engine {
                     }
                 });
                 self.push(Event::Orders(sample::orders()));
+                self.push(Event::Elsewhere(Vec::new()));
             }
             (World::Live, Command::CreateRule(draft)) => self.change_rules(|rules| {
                 let rule = Rule {
@@ -358,6 +359,17 @@ fn live() -> Vec<Event> {
     ];
     events.extend(quotes.into_values().map(Event::Quote));
     events
+}
+
+/// In an account that can be chosen, and in one of other keys.
+pub fn elsewhere() -> Event {
+    let all = [(Some("···· 5678"), 1, 2), (None, 0, 1)];
+    let all = all.map(|(account, orders, rules)| Elsewhere {
+        account: account.map(Into::into),
+        orders,
+        rules,
+    });
+    Event::Elsewhere(all.into())
 }
 
 const OFFLINE: &str = "인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.";

@@ -275,9 +275,9 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
             pressed.stop = button.clicked();
             pressed.stop_place = Some(button.rect);
             button.on_hover_text(if mode.is_live {
-                "모의투자로 돌아가고, 규칙을 모두 멈추고, 미체결 실주문을 취소합니다."
+                "모의투자로 돌아가고, 모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다."
             } else {
-                "규칙을 모두 멈추고, 미체결 실주문을 취소합니다."
+                "모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다."
             });
         });
     }

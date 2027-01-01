@@ -44,7 +44,7 @@ pub enum Command {
     /// Ends with [`Event::Mode`]. Live is refused without a connection.
     SetMode(TradeMode),
     SetLimits(Limits),
-    /// Stops everything: paper mode, all rules paused, open live orders canceled.
+    /// Stops everything in every account: paper mode, all rules paused, open live orders canceled.
     StopAll,
 
     /// Answered with [`Event::RuleTicket`]. Nothing is made.
@@ -127,6 +127,8 @@ pub enum Event {
     RuleTicket(Box<RuleTicket>),
     Orders(Vec<Order>),
     Rules(Vec<Rule>),
+    /// The orders and rules of the accounts that the other two events aren't about.
+    Elsewhere(Vec<Elsewhere>),
     Mode(TradeMode),
     Limits(Limits),
     Message {

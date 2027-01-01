@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use vs_core::{Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, Trigger};
 
 use super::screen::{Screen, Seen, buy, rule};
-use super::server::{Act, World, refusal};
+use super::server::{Act, OTHER, World, refusal};
 
 const ORDERS: &str = "/api/v1/orders";
 const CONDITIONALS: &str = "/api/v1/conditional-orders";
@@ -288,18 +288,11 @@ fn a_stop_tries_again_until_an_order_is_canceled() {
 
 #[test]
 fn a_stop_goes_on_in_an_account_that_isnt_on_screen() {
-    let mut screen = Screen::off();
-    let other = json!({"accountNo": "00000005678", "accountSeq": 7, "accountType": "BROKERAGE"});
-    let mut world = screen.server.world();
-    world.accounts.as_array_mut().unwrap().push(other);
-    drop(world);
-    screen.connect();
-    screen.go_live(50_000_000, 50_000_000, 9);
+    let screen = Screen::with_two_accounts();
     screen.order(buy("AAPL", dec!(190), 1));
     screen.hear("주문 접수");
     create(&screen, dip("다른 계좌"));
-    screen.send(Command::SelectAccount(7));
-    screen.wait("the other account", |s| s.store.account == Some(7));
+    screen.turn_to(OTHER);
     let mut world = screen.server.world();
     let id = world.orders[0].id.clone();
     let path = format!("{ORDERS}/{id}/cancel");
@@ -310,16 +303,11 @@ fn a_stop_goes_on_in_an_account_that_isnt_on_screen() {
     screen.hear("일부를 중지하지 못함");
     wait_canceled(&screen, &id);
     screen.server.wait("the deletion", is_gone);
-    // It asks until it is sure, and no longer.
-    for _ in 0..4 {
+    // Its list says that it is gone, so nobody asks again.
+    for _ in 0..8 {
         screen.rest();
     }
-    let calls = screen.server.world().calls("POST", &path).len();
-    assert_eq!(calls, 5);
-    for _ in 0..4 {
-        screen.rest();
-    }
-    assert_eq!(screen.server.world().calls("POST", &path).len(), calls);
+    assert_eq!(screen.server.world().calls("POST", &path).len(), 4);
 }
 
 // --- What a rule has ordered just before it goes ------------------------------

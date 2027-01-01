@@ -105,6 +105,11 @@ impl Hand {
                     let notices = &mut self.app().notices;
                     notices.add(&ctx, tone, title.into(), detail.into());
                 }
+                // What goes on in the accounts that aren't on screen.
+                "elsewhere" => {
+                    self.engine.push(world::elsewhere());
+                    self.steps(2);
+                }
                 // What the assistant does, after that many seconds: `working 12 company NVDA`.
                 "working" | "failed" | "answer" | "endless" | "bare" => {
                     let (seconds, rest) = rest.split_once(' ').unwrap_or((rest, ""));

@@ -279,17 +279,7 @@ fn a_second_window_leaves_the_account_alone() {
 
 #[test]
 fn another_account_has_its_own_money_and_orders() {
-    let mut screen = Screen::off();
-    let other = json!({"accountNo": "00000005678", "accountSeq": 7, "accountType": "BROKERAGE"});
-    screen
-        .server
-        .world()
-        .accounts
-        .as_array_mut()
-        .unwrap()
-        .push(other);
-    screen.connect();
-    screen.go_live(50_000_000, 50_000_000, 9);
+    let mut screen = Screen::with_two_accounts();
     screen.order(buy("AAPL", dec!(190), 1));
     screen.hear("주문 접수");
     let ticket = screen.check(buy("NVDA", dec!(140), 1));

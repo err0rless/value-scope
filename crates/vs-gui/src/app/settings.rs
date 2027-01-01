@@ -10,7 +10,7 @@ use vs_core::{
     TradeMode,
 };
 
-use super::{Act, Cx, Dialog, Page, ai};
+use super::{Act, Cx, Dialog, Page, ai, trade};
 use crate::choices::Appearance;
 use crate::format::{self, own};
 use crate::theme;
@@ -706,7 +706,7 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
         if is_live {
             point(ui, Icon::Warning, "주문을 확인하면 토스증권 계좌의 실제 돈으로 거래합니다.");
             point(ui, Icon::Refresh, "모의투자로 돌아가도 이미 낸 주문과 실거래 규칙은 남습니다.");
-            point(ui, Icon::Stop, "'모두 중지'는 규칙을 멈추고 미체결 주문을 취소한 뒤 모의투자로 돌아갑니다.");
+            point(ui, Icon::Stop, "'모두 중지'는 모든 계좌의 규칙을 멈추고 미체결 주문을 취소한 뒤 모의투자로 돌아갑니다.");
         } else {
             point(ui, Icon::Check, "가상의 돈으로 연습합니다. 어떤 주문도 토스증권에 가지 않습니다.");
             point(ui, Icon::Warning, "실거래를 켜면 확인한 주문이 내 계좌의 실제 돈으로 나갑니다.");
@@ -721,6 +721,9 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
             if store.has_live() {
                 point(ui, Icon::Stop, "남아 있는 실주문과 실거래 규칙은 지금도 계속됩니다. '모두 중지'로 멈출 수 있습니다.");
             }
+        }
+        for left in &store.elsewhere {
+            point(ui, Icon::Info, &trade::elsewhere(left));
         }
     });
     if is_live {

@@ -1,15 +1,17 @@
 //! Orders and the rules that trade by themselves, next to the panel that makes orders.
 
+use std::hash::Hash;
+
 use eframe::egui::{
     Align, Align2, Color32, CornerRadius, Id, Layout, Rect, Sense, Ui, WidgetInfo, WidgetType,
     pos2, vec2,
 };
 use vs_core::{
-    Command, Country, Currency, Decimal, Holding, Order, OrderSize, OrderState, Origin, Rule,
-    RuleState, Side, Store, Symbol, TradeMode, Trigger,
+    Command, Country, Currency, Decimal, Elsewhere, Holding, Order, OrderSize, OrderState, Origin,
+    Rule, RuleState, Side, Store, Symbol, TradeMode, Trigger,
 };
 
-use super::{Act, Cx, Dialog, is_cut_off, order, rules};
+use super::{Act, Cx, Dialog, Page, is_cut_off, order, rules};
 use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
@@ -45,7 +47,8 @@ pub(super) fn show(
 ) {
     page::scroll(ui, "trade", window, 0..2, |ui, grid| {
         cash(ui, cx, grid, symbol);
-        others(ui, cx, state);
+        let is_told = others(ui, cx, state);
+        other_accounts(ui, cx, !is_told);
         ui.add_space(SECTION);
         let mode = shown_mode(cx.store, state);
         page::columns(ui, grid, [1, 1], |[left, right]| {
@@ -123,8 +126,9 @@ fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
     }
 }
 
-/// Orders and rules of the other kind of money go on while this one is used.
-fn others(ui: &mut Ui, cx: &Cx, state: &mut State) {
+/// Orders and rules of the other kind of money go on while this one is used. Returns whether
+/// there are any.
+fn others(ui: &mut Ui, cx: &Cx, state: &mut State) -> bool {
     let store = cx.store;
     let other = match store.mode {
         TradeMode::Paper => TradeMode::Live,
@@ -137,7 +141,7 @@ fn others(ui: &mut Ui, cx: &Cx, state: &mut State) {
     let rules = store.rules.iter().filter(is_on).count();
     if orders + rules == 0 {
         state.is_other = false;
-        return;
+        return false;
     }
     let is_live = other == TradeMode::Live;
     let name = chrome::mode_name(is_live);
@@ -156,30 +160,74 @@ fn others(ui: &mut Ui, cx: &Cx, state: &mut State) {
             format!("{name} 미체결 주문 {orders}건과 {what} 규칙 {rules}개가 있습니다.")
         }
     };
-    ui.add_space(20.0);
-    let size = vec2(ui.available_width(), 32.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
-    let y = rect.center().y;
-    chrome::paint_sign(ui.painter(), pos2(rect.left() + 10.0, y), 20.0, is_live);
-    let (action, name) = if state.is_other {
+    let action = if state.is_other {
         ("돌아가기", "지금 거래 방식의 주문과 규칙 보기")
     } else {
         ("보기", "다른 거래 방식의 주문과 규칙 보기")
     };
+    if aside(ui, "other mode", (is_live, true), &text, Some(action)) {
+        state.is_other = !state.is_other;
+    }
+    true
+}
+
+/// They go on in the accounts that aren't on screen as well, and nothing below shows them.
+fn other_accounts(ui: &mut Ui, cx: &mut Cx, is_first: bool) {
+    let store = cx.store;
+    for (i, left) in store.elsewhere.iter().enumerate() {
+        // One that these keys don't know can't be chosen.
+        let action = left.account.as_ref();
+        let action = action.map(|_| ("계좌 바꾸기", "설정에서 계좌 바꾸기"));
+        let (salt, kind) = (("other account", i), (true, is_first && i == 0));
+        if aside(ui, salt, kind, &elsewhere(left), action) {
+            cx.act(Act::Go(Page::Settings));
+        }
+    }
+}
+
+/// What goes on in an account that isn't on screen.
+pub(super) fn elsewhere(left: &Elsewhere) -> String {
+    let what = match (left.orders, left.rules) {
+        (0, rules) => format!("규칙 {rules}개가"),
+        (orders, 0) => format!("미체결 주문 {orders}건이"),
+        (orders, rules) => format!("미체결 주문 {orders}건과 규칙 {rules}개가"),
+    };
+    match &left.account {
+        Some(account) => format!("화면에 없는 계좌 {account}에 실거래 {what} 있습니다."),
+        None => format!(
+            "지금 키로 볼 수 없는 계좌에 실거래 {what} 있습니다. 토스증권 앱에서만 취소할 수 있습니다."
+        ),
+    }
+}
+
+/// A line about what the lists below leave out, and what can be done about it. Returns whether
+/// the user wants that.
+fn aside(
+    ui: &mut Ui,
+    salt: impl Hash,
+    (is_live, is_first): (bool, bool),
+    text: &str,
+    action: Option<(&str, &str)>,
+) -> bool {
+    ui.add_space(if is_first { 20.0 } else { 2.0 });
+    let size = vec2(ui.available_width(), 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    let y = rect.center().y;
+    chrome::paint_sign(ui.painter(), pos2(rect.left() + 10.0, y), 20.0, is_live);
     let at = pos2(rect.left() + 30.0, y);
     let room = rect.width() - 130.0;
     let font = theme::semibold(15.0);
-    let (end, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::text());
-    whole_on_hover(response, is_cut, &text);
+    let (end, is_cut) = text::paint_elided(ui, at, room, text, font, theme::text());
+    whole_on_hover(response, is_cut, text);
+    let Some((action, name)) = action else {
+        return false;
+    };
     let place = rect.with_min_x(end.right() + 16.0);
     let layout = Layout::left_to_right(Align::Center);
-    let is_clicked = inside(ui, "other mode", place, layout, |ui| {
+    inside(ui, salt, place, layout, |ui| {
         more(ui, action, name).clicked()
-    });
-    if is_clicked {
-        state.is_other = !state.is_other;
-    }
+    })
 }
 
 // --- Orders -------------------------------------------------------------------

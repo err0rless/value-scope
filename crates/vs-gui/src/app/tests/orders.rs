@@ -447,7 +447,7 @@ fn everything_can_be_stopped_from_everywhere() {
 /// The app starts in paper mode every time, and what was made with real money goes on.
 #[test]
 fn what_is_live_can_be_stopped_in_paper_mode_as_well() {
-    let on_paper = |has_rules: bool, has_orders: bool, script: &str| {
+    let on_paper = |[has_rules, has_orders, is_elsewhere]: [bool; 3], script: &str| {
         let mut hand = Hand::new(World::Live);
         let store = &hand.app().store;
         let (mut rules, mut orders) = (store.rules.clone(), store.orders.clone());
@@ -456,19 +456,27 @@ fn what_is_live_can_be_stopped_in_paper_mode_as_well() {
         hand.engine.push(vs_core::Event::Rules(rules));
         hand.engine.push(vs_core::Event::Orders(orders));
         hand.engine.push(vs_core::Event::Mode(TradeMode::Paper));
+        if is_elsewhere {
+            hand.engine.push(elsewhere(Some("···· 5678"), 1, 0));
+        }
         hand.rest();
         hand.play(script);
         hand
     };
+    let all = [
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+    ];
     for script in [
         "page 홈",
         "page 매매",
         "page 홈; key ctrl+K; rest",
         "page 홈; click 거래 방식: 모의투자; rest",
     ] {
-        for (has_rules, has_orders) in [(true, false), (false, true)] {
+        for what in all {
             for stop in [stop_with_the_mouse, stop_with_keys] {
-                let mut hand = on_paper(has_rules, has_orders, script);
+                let mut hand = on_paper(what, script);
                 stop(&mut hand);
                 assert!(hand.sent().contains(&Command::StopAll), "{script}");
                 // It goes as soon as there is nothing left.
@@ -476,10 +484,70 @@ fn what_is_live_can_be_stopped_in_paper_mode_as_well() {
                 assert!(!hand.has_control("모두 중지"), "{script}");
             }
         }
-        let mut hand = on_paper(false, false, script);
+        let mut hand = on_paper([false; 3], script);
         assert!(!hand.has_control("모두 중지"), "{script}");
         stop_with_keys(&mut hand);
         assert!(!hand.sent().contains(&Command::StopAll), "{script}");
+    }
+}
+
+/// What is left in one account that isn't on screen.
+fn elsewhere(account: Option<&str>, orders: usize, rules: usize) -> vs_core::Event {
+    let account = account.map(Into::into);
+    vs_core::Event::Elsewhere(vec![vs_core::Elsewhere {
+        account,
+        orders,
+        rules,
+    }])
+}
+
+#[test]
+fn what_goes_on_in_another_account_is_told_with_its_name() {
+    const OTHER: &str = "화면에 없는 계좌 ···· 5678에 실거래 ";
+    const UNREACHED: &str = "지금 키로 볼 수 없는 계좌에 실거래 ";
+    const GO: &str = "설정에서 계좌 바꾸기";
+    let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
+    for mode in [TradeMode::Paper, TradeMode::Live] {
+        for (orders, rules, text) in [
+            (1, 2, "미체결 주문 1건과 규칙 2개가 있습니다."),
+            (3, 0, "미체결 주문 3건이 있습니다."),
+            (0, 1, "규칙 1개가 있습니다."),
+        ] {
+            let mut hand = Hand::new(World::Live);
+            hand.engine.push(vs_core::Event::Mode(mode));
+            hand.play("page 매매; rest");
+            assert!(!says(&hand, OTHER) && !hand.has_control(GO));
+            hand.engine
+                .push(elsewhere(Some("···· 5678"), orders, rules));
+            hand.rest();
+            assert!(says(&hand, &format!("{OTHER}{text}")), "{text}");
+            // The mode of trading is about all of them.
+            hand.click(&format!(
+                "거래 방식: {}",
+                crate::ui::chrome::mode_name(mode == TradeMode::Live)
+            ));
+            hand.rest();
+            let told = hand.texts();
+            let told = told
+                .iter()
+                .filter(|t| t.contains(&format!("{OTHER}{text}")));
+            assert_eq!(told.count(), 2, "{text}");
+            hand.key(Modifiers::NONE, Key::Escape);
+            hand.rest();
+            hand.click(GO);
+            hand.rest();
+            assert_eq!(hand.app().page, Page::Settings);
+            // Another one is chosen here, but not if these keys don't know it.
+            hand.play("page 매매; rest");
+            hand.engine.push(elsewhere(None, orders, rules));
+            hand.rest();
+            assert!(says(&hand, &format!("{UNREACHED}{text}")), "{text}");
+            assert!(
+                says(&hand, "토스증권 앱에서만 취소할 수 있습니다."),
+                "{text}"
+            );
+            assert!(!hand.has_control(GO));
+        }
     }
 }
 

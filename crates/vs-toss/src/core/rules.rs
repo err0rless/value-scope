@@ -19,7 +19,7 @@ use super::look::{Look, Purpose};
 use super::market::read_candles;
 use super::recall::{Left, STOPPED, TRACING, Trace, Undone, Work, undo};
 use super::trade::{ARRIVAL, new_key};
-use super::{Core, RULES, Task};
+use super::{Core, RULES, Reading, Task};
 use crate::auto::{
     Guard, Listed, Remote, Run, action, bad_rule, cap, excess, is_open_ended, is_over,
     live_warnings, met, met_daily, needed, order_price, out_of_range, read_conditional, read_guard,
@@ -495,8 +495,8 @@ impl Core {
                     worth(draft, price)?.saturating_mul(rate).ceil()
                 }
             };
-            let text = format!("{}(약 {})", title(draft), wire::money(won, Currency::Krw));
-            (won > limits.per_order).then_some(text)
+            let (name, won_text) = (self.name_of(kept), wire::money(won, Currency::Krw));
+            (won > limits.per_order).then(|| format!("{name}(약 {won_text})"))
         });
         let too_large: Vec<String> = too_large.collect();
         let all = self.reserved(None);
@@ -1124,7 +1124,10 @@ impl Core {
                     title(&draft)
                 );
                 self.problem("규칙 등록을 확인하지 못함", &text);
-                self.hurry(&[Task::Conditionals, Task::Strategies]);
+                let account = self.journal.get(key).map(|e| e.account);
+                if let Some(account) = account {
+                    self.hurry_for(account, &[Task::Conditionals, Task::Strategies]);
+                }
             }
         }
     }
@@ -1189,10 +1192,11 @@ impl Core {
         let key = id.to_owned();
         self.take_rule_back(client, id, move |core, left| {
             let now = core.now();
+            let found = core.kept.iter().find(|k| k.rule.id == key);
+            let name = found.map_or_else(String::new, |k| core.name_of(k));
             let Some(kept) = core.kept_rule(&key) else {
                 return;
             };
-            let name = title(&kept.rule.draft);
             let was_told = std::mem::replace(&mut kept.is_stuck, matches!(left, Left::Failed(_)));
             match left {
                 Left::Gone => core.let_go(&key, &why),
@@ -1224,10 +1228,10 @@ impl Core {
             e.is_over = true;
             e.note = Some(why.into());
         });
-        let Some(kept) = self.kept_rule(id) else {
+        let Some(kept) = self.kept.iter().find(|k| k.rule.id == id) else {
             return;
         };
-        let text = format!("{}: {why}", title(&kept.rule.draft));
+        let text = format!("{}: {why}", self.name_of(kept));
         if sent == Some(kept.rule.created) {
             self.drop_rule(id);
         } else {
@@ -1250,83 +1254,96 @@ impl Core {
         wanted.filter_map(|k| k.remote.clone()).collect()
     }
 
-    pub(super) fn ask_conditionals(&mut self) {
+    pub(super) fn reading_of_conditionals(&self, account: i64) -> Reading {
         const ID: &str = "conditionalOrderId";
-        let Some(account) = self.account else {
-            return self.settle(Task::Conditionals);
-        };
         let asked = self.now();
         let wanted = self.wanted(account, false);
         let is_lost = |k: &Kept| k.remote.is_none() && k.rule.state == RuleState::Watching;
-        let has_lost = self.kept.iter().any(is_lost);
-        self.ask(
-            Task::Conditionals,
-            move |client| {
-                let list = |status| {
-                    let path = "/api/v1/conditional-orders";
-                    let call = Call::get(Group::ConditionalHistory, path).of(account);
-                    read_pages(client, &call.with("status", status), "conditionalOrders")
-                };
-                let (mut all, mut is_whole) = list("OPEN")?;
-                if has_lost {
-                    let (closed, is_end) = list("CLOSED")?;
-                    is_whole &= is_end;
-                    // One that has ended in between is in both, and the later list is right.
-                    all.retain(|v| v.text(ID).is_none_or(|id| !has(&closed, ID, id)));
-                    all.extend(closed);
-                }
-                let gone = complete(client, account, &wanted, ID, &mut all);
-                Ok((all, is_whole, gone))
-            },
-            move |core, (all, is_whole, gone)| {
-                let quotes = &core.market.quotes;
-                let price = |s: &Symbol| quotes.get(s).map(|q| q.price);
-                let listed = all.iter().filter_map(|v| read_conditional(v, price));
-                let listed: Vec<Listed> = listed.collect();
-                core.follow_rules(account, asked, &listed, &gone, is_whole, false);
-                if listed.iter().any(|l| l.is_ordering && core.is_mine(l)) {
-                    core.hasten(Task::Conditionals, core.setup.pace.second * SOON);
-                }
-                core.registry.conditionals = core.foreign(listed);
-                core.tell_odd();
-            },
-        );
+        let mut mine = self.kept.iter().filter(|k| k.account == account);
+        let has_lost = mine.any(is_lost);
+        Box::new(move |client| {
+            let list = |status| {
+                let path = "/api/v1/conditional-orders";
+                let call = Call::get(Group::ConditionalHistory, path).of(account);
+                read_pages(client, &call.with("status", status), "conditionalOrders")
+            };
+            let (mut all, mut is_whole) = list("OPEN")?;
+            if has_lost {
+                let (closed, is_end) = list("CLOSED")?;
+                is_whole &= is_end;
+                // One that has ended in between is in both, and the later list is right.
+                all.retain(|v| v.text(ID).is_none_or(|id| !has(&closed, ID, id)));
+                all.extend(closed);
+            }
+            let gone = complete(client, account, &wanted, ID, &mut all);
+            Ok(Box::new(move |core: &mut Self| {
+                core.take_conditionals(account, asked, &all, is_whole, &gone);
+            }))
+        })
     }
 
-    pub(super) fn ask_strategies(&mut self) {
-        let Some(account) = self.account else {
-            return self.settle(Task::Strategies);
-        };
+    fn take_conditionals(
+        &mut self,
+        account: i64,
+        asked: Time,
+        all: &[Value],
+        is_whole: bool,
+        gone: &[Remote],
+    ) {
+        let quotes = &self.market.quotes;
+        let price = |s: &Symbol| quotes.get(s).map(|q| q.price);
+        let listed = all.iter().filter_map(|v| read_conditional(v, price));
+        let listed: Vec<Listed> = listed.collect();
+        self.follow_rules(account, asked, &listed, gone, is_whole, false);
+        if listed.iter().any(|l| l.is_ordering && self.is_mine(l)) {
+            let task = self.task_for(account, Task::Conditionals);
+            self.hasten(task, self.setup.pace.second * SOON);
+        }
+        // What was made elsewhere is only shown for the account on screen.
+        if !self.is_elsewhere(account) {
+            self.registry.conditionals = self.foreign(listed);
+            self.tell_odd();
+        }
+    }
+
+    pub(super) fn reading_of_strategies(&self, account: i64) -> Reading {
         let asked = self.now();
         let wanted = self.wanted(account, true);
         let known: Vec<String> = self.registry.trees.keys().cloned().collect();
-        self.ask(
-            Task::Strategies,
-            move |client| read_strategies(client, account, &wanted, &known),
-            move |core, answer| {
-                core.registry.trees.extend(answer.trees);
-                let trees = &core.registry.trees;
-                let listed = answer.all.iter().filter_map(|v| {
-                    let mut listed = read_strategy(v)?;
-                    let tree = v.text("strategyId").and_then(|id| trees.get(id));
-                    if let Some(whole) = tree.and_then(read_strategy) {
-                        listed.draft = listed.draft.or(whole.draft);
-                    }
-                    Some(listed)
-                });
-                let listed: Vec<Listed> = listed.collect();
-                let (gone, is_whole) = (answer.gone, answer.is_whole);
-                let is_working = core.follow_runs(account, asked, &listed, &gone, &answer.runs);
-                core.follow_rules(account, asked, &listed, &gone, is_whole, true);
-                core.follow_guards(account);
-                core.follow_shares(account, asked);
-                if is_working {
-                    core.hasten(Task::Strategies, core.setup.pace.second * SOON);
-                }
-                core.registry.strategies = core.foreign(listed);
-                core.tell_odd();
-            },
-        );
+        Box::new(move |client| {
+            let answer = read_strategies(client, account, &wanted, &known)?;
+            Ok(Box::new(move |core: &mut Self| {
+                core.take_strategies(account, asked, answer);
+            }))
+        })
+    }
+
+    fn take_strategies(&mut self, account: i64, asked: Time, answer: Strategies) {
+        self.registry.trees.extend(answer.trees);
+        let trees = &self.registry.trees;
+        let listed = answer.all.iter().filter_map(|v| {
+            let mut listed = read_strategy(v)?;
+            let tree = v.text("strategyId").and_then(|id| trees.get(id));
+            if let Some(whole) = tree.and_then(read_strategy) {
+                listed.draft = listed.draft.or(whole.draft);
+            }
+            Some(listed)
+        });
+        let listed: Vec<Listed> = listed.collect();
+        let (gone, is_whole) = (answer.gone, answer.is_whole);
+        let is_working = self.follow_runs(account, asked, &listed, &gone, &answer.runs);
+        self.follow_rules(account, asked, &listed, &gone, is_whole, true);
+        self.follow_guards(account);
+        if is_working {
+            let task = self.task_for(account, Task::Strategies);
+            self.hasten(task, self.setup.pace.second * SOON);
+        }
+        // Only its shares are known, and only what was made elsewhere there is shown.
+        if !self.is_elsewhere(account) {
+            self.follow_shares(account, asked);
+            self.registry.strategies = self.foreign(listed);
+            self.tell_odd();
+        }
     }
 
     fn is_mine(&self, listed: &Listed) -> bool {
@@ -1432,12 +1449,12 @@ impl Core {
                 }
             }),
         );
-        self.hurry(&[Task::Orders]);
+        self.hurry_for(kept.account, &[Task::Orders]);
     }
 
     /// It doesn't protect or buy anything any more.
     fn tell_gone(&mut self, kept: &Kept) {
-        let name = title(&kept.rule.draft);
+        let name = self.name_of(kept);
         if kept.is_unwanted {
             // That is what the user wanted, and the answer about it was lost.
             self.end_rule(&kept.rule.id, RuleState::Paused, STOPPED);
@@ -1450,7 +1467,7 @@ impl Core {
 
     /// The same for one of which nobody knows what it has done until then.
     fn tell_lost(&self, kept: &Kept) {
-        let name = title(&kept.rule.draft);
+        let name = self.name_of(kept);
         let text = format!("{name}: {DELETED} 직전에 주문했는지 확인하고 있습니다.");
         self.problem("규칙이 멈춤", &text);
     }
@@ -1473,7 +1490,7 @@ impl Core {
                 let why = "조건주문이 끝났지만 만들어진 주문이 없습니다. 토스증권 앱에서 이유를 \
                            확인해 주세요.";
                 self.end_rule(id, RuleState::Failed, why);
-                let text = format!("{}: {why}", title(&kept.rule.draft));
+                let text = format!("{}: {why}", self.name_of(kept));
                 self.problem("규칙 실행 실패", &text);
             }
             (RuleState::Expired, _) => {
@@ -1491,7 +1508,7 @@ impl Core {
                     note(&mut kept.rule, now, why);
                 }
                 self.keep_rules();
-                let text = format!("{}: {why}", title(&kept.rule.draft));
+                let text = format!("{}: {why}", self.name_of(kept));
                 self.problem("규칙이 멈춤", &text);
             }
             (RuleState::Watching, RuleState::Paused) => {
@@ -1532,7 +1549,7 @@ impl Core {
         };
         let text = format!(
             "{}: {} 주문을{count} 보냈습니다.",
-            title(draft),
+            self.name_of(kept),
             action(draft)
         );
         self.done("규칙 실행", &text);
@@ -1555,10 +1572,7 @@ impl Core {
             note(&mut kept.rule, now, text);
         }
         self.keep_rules();
-        let text = format!(
-            "{}: {text} 주문 내역을 확인해 주세요.",
-            title(&kept.rule.draft)
-        );
+        let text = format!("{}: {text} 주문 내역을 확인해 주세요.", self.name_of(kept));
         self.problem("규칙 실행", &text);
     }
 
@@ -1678,7 +1692,7 @@ impl Core {
             false => self.keep_rules(),
         }
         if state == RuleState::Failed {
-            let text = format!("{}: {}", title(&kept.rule.draft), notes.concat());
+            let text = format!("{}: {}", self.name_of(kept), notes.concat());
             self.problem("규칙 실행 실패", &text);
         } else {
             let orders: Vec<String> = days.iter().flat_map(|r| r.orders.clone()).collect();
@@ -1767,10 +1781,11 @@ impl Core {
             return;
         }
         self.remove_rule(client, id, move |core, left| {
+            let found = core.kept.iter().find(|k| k.rule.id == key);
+            let name = found.map_or_else(String::new, |k| core.name_of(k));
             let Some(kept) = core.kept_rule(&key) else {
                 return;
             };
-            let name = title(&kept.rule.draft);
             match left {
                 Left::Failed(failure) => {
                     // It is tried again with the next list.
@@ -1842,7 +1857,7 @@ impl Core {
         let is_late = self.is_late(&entry, asked);
         if let Some(first) = first {
             self.rule_arrived(id, &entry.key, first.remote.id());
-            let text = format!("{}: 등록된 것을 확인했습니다.", title(draft));
+            let text = format!("{}: 등록된 것을 확인했습니다.", self.name_of(kept));
             self.tell_found("규칙", &text, count);
         } else if let Some(odd) = odd {
             // The right one may still come, or it may only be that nobody has asked for the rules
@@ -1871,7 +1886,7 @@ impl Core {
     /// registered, and the user has to have a look at it.
     fn take_odd(&mut self, kept: &Kept, key: &str, odd: &Listed) {
         let (id, now) = (kept.rule.id.as_str(), self.now());
-        let name = title(&kept.rule.draft);
+        let name = self.name_of(kept);
         let (what, why) = match &odd.draft {
             Some(_) => (
                 "종목과 방향, 수량, 등록 시각",
@@ -2127,8 +2142,8 @@ impl Core {
     pub(super) fn all_rules(&self) -> Vec<Rule> {
         let mut all = self.ledger().rules.clone();
         if !self.is_sample {
-            let is_mine = |k: &&Kept| self.account.is_none_or(|account| k.account == account);
-            all.extend(self.kept.iter().filter(is_mine).map(|k| Rule {
+            let is_here = |k: &&Kept| !self.is_elsewhere(k.account);
+            all.extend(self.kept.iter().filter(is_here).map(|k| Rule {
                 is_registered: k.remote.is_some() && k.trace.is_none(),
                 ..k.rule.clone()
             }));

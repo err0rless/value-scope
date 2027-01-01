@@ -24,6 +24,17 @@ pub struct Account {
     pub kind: String,
 }
 
+/// What this app has left open in an account that isn't on screen. It goes on there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Elsewhere {
+    /// The [`Account::label`]. `None` if these keys don't reach the account.
+    pub account: Option<String>,
+    /// Orders that are open or on their way, or may be.
+    pub orders: usize,
+    /// Rules that are registered at the broker, or may be.
+    pub rules: usize,
+}
+
 /// Korean won, and dollars if there are any. Not converted into each other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Money {

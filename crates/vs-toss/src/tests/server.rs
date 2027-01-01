@@ -25,6 +25,8 @@ pub const SECRET: &str = "test-client-secret";
 /// The number of no real account.
 pub const NUMBER: &str = "00000001234";
 pub const ACCOUNT: i64 = 3;
+/// The number of the second account if there is one.
+pub const OTHER: i64 = 7;
 /// A Thursday evening in Korea, one hour into the regular session in America. The next day
 /// is a holiday there.
 pub const EVENING: &str = "2026-07-02T23:30:00+09:00";
@@ -109,6 +111,7 @@ pub struct World {
     pub holdings: BTreeMap<String, (Decimal, Decimal)>,
     pub cash: (Decimal, Decimal),
     pub orders: Vec<Order>,
+    /// With an `account`, which is [`ACCOUNT`] if it is missing.
     pub conditionals: Vec<Value>,
     pub strategies: Vec<Value>,
     pub runs: HashMap<String, Vec<Value>>,
@@ -203,6 +206,13 @@ impl World {
     fn id(&mut self, kind: &str) -> String {
         self.next += 1;
         format!("{kind}-{}", self.next)
+    }
+
+    /// The user has a second account, with nothing in it.
+    pub fn add_account(&mut self) {
+        let other = json!({"accountNo": "00000005678", "accountSeq": OTHER,
+            "accountType": "BROKERAGE"});
+        self.accounts.as_array_mut().unwrap().push(other);
     }
 
     /// What is done to the next requests whose path starts like this.
@@ -632,10 +642,13 @@ impl World {
                 let size = if is_open { orders.len() } else { self.page };
                 ok(paged("orders", &orders, &query("cursor"), size))
             }
-            ("GET", ["orders", id]) => match self.orders.iter().find(|o| o.id == *id) {
-                Some(order) => ok(self.placed(order)),
-                None => no(404, "order-not-found"),
-            },
+            ("GET", ["orders", id]) => {
+                let mut mine = self.orders.iter().filter(|o| o.account == account);
+                match mine.find(|o| o.id == *id) {
+                    Some(order) => ok(self.placed(order)),
+                    None => no(404, "order-not-found"),
+                }
+            }
             ("POST", ["orders"]) => {
                 if let Some(why) = schema::trouble("OrderCreateRequest", &seen.body) {
                     return no(400, &why);
@@ -666,7 +679,8 @@ impl World {
             }
             ("POST", ["orders", id, "cancel"]) => {
                 let new = self.id("cancel");
-                match self.orders.iter_mut().find(|o| o.id == *id) {
+                let mut mine = self.orders.iter_mut().filter(|o| o.account == account);
+                match mine.find(|o| o.id == *id) {
                     Some(order) if order.status == "FILLED" => no(409, "already-filled"),
                     Some(order) if order.status == "CANCELED" => no(409, "already-canceled"),
                     Some(order) if order.status == "PENDING_CANCEL" => {
@@ -687,6 +701,7 @@ impl World {
                     matches!(v.text("status"), Some("COMPLETED" | "EXPIRED")) != is_open
                 };
                 let all = self.conditionals.iter().filter(over);
+                let all = all.filter(|c| is_in(c, account));
                 let all = all.filter(|c| self.is_listed(c, "conditionalOrderId"));
                 let all: Vec<Value> = all.map(shown).collect();
                 ok(paged(
@@ -697,7 +712,7 @@ impl World {
                 ))
             }
             ("GET", ["conditional-orders", id]) => {
-                let mut all = self.conditionals.iter();
+                let mut all = self.conditionals.iter().filter(|c| is_in(c, account));
                 // A canceled one is as if it had never been there.
                 match all.find(|c| c["conditionalOrderId"] == *id) {
                     Some(found) => ok(shown(found)),
@@ -715,7 +730,8 @@ impl World {
                     return ok(json!({"conditionalOrderId": known["conditionalOrderId"]}));
                 }
                 let is_twin = |c: &Value| {
-                    c["type"] == "OCO" && c["symbol"] == b["symbol"] && c["status"] == "WATCHING"
+                    let is_same = c["type"] == "OCO" && c["symbol"] == b["symbol"];
+                    is_same && c["status"] == "WATCHING" && is_in(c, account)
                 };
                 if b["type"] == "OCO" && self.conditionals.iter().any(is_twin) {
                     return no(409, "duplicate-conditional-order");
@@ -729,7 +745,8 @@ impl World {
                         "triggerPrice": leg["triggerPrice"], "orderPrice": leg["orderPrice"],
                         "targetProfitRate": null, "triggeredOrderId": null})
                 };
-                self.conditionals.push(json!({"key": key, "conditionalOrderId": id,
+                self.conditionals.push(json!({"key": key, "account": account,
+                    "conditionalOrderId": id,
                     "type": b["type"], "status": "WATCHING", "symbol": b["symbol"],
                     "market": if Self::is_us(b.text("symbol").unwrap_or("A")) { "US" } else { "KR" },
                     "quantity": b["quantity"], "orderType": b["orderType"],
@@ -739,7 +756,8 @@ impl World {
             }
             ("DELETE", ["conditional-orders", id]) => {
                 let mut all = self.conditionals.iter();
-                let Some(found) = all.position(|c| c["conditionalOrderId"] == *id) else {
+                let is_it = |c: &Value| c["conditionalOrderId"] == *id && is_in(c, account);
+                let Some(found) = all.position(is_it) else {
                     return no(404, "conditional-order-not-found");
                 };
                 let is_waiting = ["WATCHING", "PAUSED"].map(Value::from);
@@ -755,6 +773,7 @@ impl World {
                 let wanted =
                     |s: &&Value| matches!(s.text("status"), Some("ACTIVE" | "PAUSED")) == is_open;
                 let all = self.strategies.iter().filter(wanted);
+                let all = all.filter(|s| is_in(s, account));
                 let all = all.filter(|s| self.is_listed(s, "strategyId"));
                 // What they do is only on their own page.
                 let brief = |mut s: Value| {
@@ -765,12 +784,17 @@ impl World {
                 ok(paged("strategies", &all, &query("cursor"), self.page))
             }
             ("GET", ["strategies", id]) => {
-                match self.strategies.iter().find(|s| s["strategyId"] == *id) {
+                let mut mine = self.strategies.iter().filter(|s| is_in(s, account));
+                match mine.find(|s| s["strategyId"] == *id) {
                     Some(strategy) => ok(shown(strategy)),
                     None => no(404, "strategy-not-found"),
                 }
             }
             ("GET", ["strategies", id, "runs"]) => {
+                let mut others = self.strategies.iter().filter(|s| !is_in(s, account));
+                if others.any(|s| s["strategyId"] == *id) {
+                    return no(404, "strategy-not-found");
+                }
                 let runs = self.runs.get(*id).cloned().unwrap_or_default();
                 ok(json!({"runs": runs, "nextCursor": null, "hasNext": false}))
             }
@@ -785,10 +809,11 @@ impl World {
                     return ok(json!({"strategyId": known["strategyId"]}));
                 }
                 let id = self.id("strategy");
-                self.strategies
-                    .push(json!({"key": key, "strategyId": id, "name": b["name"],
+                self.strategies.push(
+                    json!({"key": key, "account": account, "strategyId": id, "name": b["name"],
                     "status": "ACTIVE", "baseMarket": b["baseMarket"], "endDate": b["endDate"],
-                    "tradingRules": b["tradingRules"], "createdAt": now.to_rfc3339()}));
+                    "tradingRules": b["tradingRules"], "createdAt": now.to_rfc3339()}),
+                );
                 ok(json!({"strategyId": id, "clientStrategyId": key}))
             }
             ("DELETE", ["strategies", id]) => {
@@ -797,7 +822,8 @@ impl World {
                 if orders.iter().any(|o| o["status"] == "ORDERING") {
                     return no(409, "already-processing");
                 }
-                match self.strategies.iter_mut().find(|s| s["strategyId"] == *id) {
+                let mut mine = self.strategies.iter_mut().filter(|s| is_in(s, account));
+                match mine.find(|s| s["strategyId"] == *id) {
                     Some(strategy)
                         if matches!(strategy.text("status"), Some("ACTIVE" | "PAUSED")) =>
                     {
@@ -813,10 +839,19 @@ impl World {
     }
 }
 
+/// Whether a rule belongs to this account.
+fn is_in(v: &Value, account: i64) -> bool {
+    v["account"].as_i64().unwrap_or(ACCOUNT) == account
+}
+
 /// Without what only this server knows, and without parts that there aren't.
 fn shown(v: &Value) -> Value {
     let all = v.as_object().unwrap().iter();
-    let all = all.filter(|(key, value)| *key != "key" && !(*key == "second" && value.is_null()));
+    let all = all.filter(|(key, value)| match key.as_str() {
+        "key" | "account" => false,
+        "second" => !value.is_null(),
+        _ => true,
+    });
     Value::Object(all.map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 

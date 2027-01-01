@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
-use vs_core::{OrderSize, OrderState, RuleDraft, RuleState, Time};
+use vs_core::{OrderDraft, OrderSize, RuleDraft, RuleState, Time};
 
-use super::rules::{GRACE, Kept, note, pause_all, title};
+use super::rules::{GRACE, Kept, note, pause_all};
 use super::trade::{ARRIVAL, cancel_call};
 use super::{Core, Task};
 use crate::auto::{Listed, Remote, Run, read_conditional, read_runs};
@@ -156,6 +156,8 @@ pub struct Tally {
     orders: usize,
     rules: usize,
     failed: Vec<String>,
+    /// In accounts of other keys.
+    unreached: Vec<String>,
     notes: Vec<String>,
     /// How many of the rules may have ordered something just before.
     fresh: usize,
@@ -290,7 +292,7 @@ impl Core {
         account: i64,
         then: impl FnOnce(&mut Self, Undone) + Send + 'static,
     ) {
-        self.real.canceling.insert(id.into(), None);
+        self.canceling.insert(id.into(), (account, None));
         self.stale.orders = true;
         let (call, id) = (cancel_call(id, account), id.to_owned());
         let job = move |client: &Client| undo(client, &call, || false).into();
@@ -298,13 +300,13 @@ impl Core {
             let undone = parting.undone;
             if undone.is_taken() {
                 let now = core.now();
-                core.real.canceling.insert(id, Some(now));
+                core.canceling.insert(id, (account, Some(now)));
             } else {
-                core.real.canceling.remove(&id);
+                core.canceling.remove(&id);
             }
             then(core, undone);
             core.stale.orders = true;
-            core.hurry(&[Task::Orders, Task::Cash]);
+            core.hurry_for(account, &[Task::Orders, Task::Cash]);
         });
     }
 
@@ -440,7 +442,8 @@ impl Core {
             let left = core.judge(&id, parting);
             then(core, left);
             core.stale.rules = true;
-            core.hurry(&[Task::Conditionals, Task::Strategies, Task::Orders]);
+            let all = [Task::Conditionals, Task::Strategies, Task::Orders];
+            core.hurry_for(account, &all);
         });
     }
 
@@ -469,7 +472,7 @@ impl Core {
                     let text = format!(
                         "{}: 전략을 삭제하기 직전에 다시 주문했을 수 있습니다. 토스증권 앱에서 주문 \
                          내역을 확인해 주세요.",
-                        title(&kept.rule.draft)
+                        self.name_of(&kept)
                     );
                     self.problem("규칙 확인", &text);
                 }
@@ -562,7 +565,7 @@ impl Core {
         }
         let why = "직전에 낸 주문이 없는 것을 확인했습니다.";
         self.end_rule(id, RuleState::Paused, why);
-        let text = format!("{}: {why}", title(&kept.rule.draft));
+        let text = format!("{}: {why}", self.name_of(kept));
         self.inform("규칙 확인", &text);
     }
 
@@ -572,7 +575,7 @@ impl Core {
         let Some(kept) = self.kept.iter().find(|k| k.rule.id == id) else {
             return;
         };
-        let name = title(&kept.rule.draft);
+        let name = self.name_of(kept);
         match left {
             Left::Failed(failure) => self.problem(undone, &format!("{name}: {}", failure.text())),
             Left::Ordering => {
@@ -602,13 +605,10 @@ impl Core {
         for kept in mine.cloned().collect::<Vec<_>>() {
             let Some(trace) = kept.trace else { continue };
             let draft = &kept.rule.draft;
-            let is_lost = |e: &Entry| {
-                let order = e.order().filter(|_| e.is_unknown());
-                order.is_some_and(|order| order.symbol == draft.symbol)
-            };
+            let is_lost =
+                |(e, order): (&Entry, &OrderDraft)| e.is_unknown() && order.symbol == draft.symbol;
             // Its runs come first, and so does an order of the user that could be the same.
-            if draft.trigger.is_daily() && trace.day.is_none()
-                || self.journal.entries().iter().any(is_lost)
+            if draft.trigger.is_daily() && trace.day.is_none() || self.sent_in(account).any(is_lost)
             {
                 continue;
             }
@@ -618,7 +618,7 @@ impl Core {
             });
             let free = all.iter().filter(|o| self.journal.of(&o.id).is_none());
             let found: Vec<&Placed> = free.filter(|o| is_of(o, draft, trace)).collect();
-            let (id, name) = (kept.rule.id.as_str(), title(draft));
+            let (id, name) = (kept.rule.id.as_str(), self.name_of(&kept));
             match found[..] {
                 [order] => {
                     self.end_rule(id, RuleState::Done, "조건을 충족해 주문을 보냈습니다.");
@@ -629,7 +629,8 @@ impl Core {
                     if !draft.trigger.is_daily() {
                         let left = (trace.since + limit - self.now()).to_std();
                         let soon = self.setup.pace.second * SOON;
-                        self.hasten(Task::Orders, soon.min(left.unwrap_or(soon)));
+                        let task = self.task_for(account, Task::Orders);
+                        self.hasten(task, soon.min(left.unwrap_or(soon)));
                     }
                     continue;
                 }
@@ -698,7 +699,8 @@ impl Core {
                 Some(RuleState::Paused) => self.end_rule(id, RuleState::Done, why),
                 _ => {}
             }
-            let text = format!("{}: {why} 주문 내역을 확인해 주세요.", title(draft));
+            let name = self.name_of(&kept);
+            let text = format!("{name}: {why} 주문 내역을 확인해 주세요.");
             self.problem("규칙 실행", &text);
         }
     }
@@ -712,7 +714,7 @@ impl Core {
         let Some(kept) = there.into_iter().find(|k| k.rule.id == id) else {
             return;
         };
-        let name = title(&kept.rule.draft);
+        let name = self.name_of(kept);
         let text = format!("규칙 {name}");
         self.try_again_later(id);
         let tally = tally.cloned();
@@ -796,10 +798,15 @@ impl Core {
         self.save(super::PAPER, &self.paper);
 
         // One for this function, so that the end is told once and last.
-        let tally = Tally {
+        let mut tally = Tally {
             left: 1,
             ..Tally::default()
         };
+        if self.elsewhere().iter().any(|e| e.account.is_some()) {
+            tally
+                .notes
+                .push("화면에 없는 계좌도 함께 중지합니다.".into());
+        }
         let tally: Shared = Arc::new(Mutex::new(tally));
         self.stop_orders(&tally, now);
         self.stop_rules(&tally);
@@ -815,14 +822,17 @@ impl Core {
                 Fate::Sending => sending += 1,
                 Fate::Unknown => lost += 1,
                 // By hand, a moment ago.
-                Fate::Accepted(id) if self.real.canceling.contains_key(id) => {
+                Fate::Accepted(id) if self.canceling.contains_key(id) => {
                     whole(tally).orders += 1;
                 }
-                Fate::Accepted(_) if is_connected => self.cancel_unwanted(&entry.key, Some(tally)),
-                Fate::Accepted(_) => {
+                Fate::Accepted(_) if !is_connected => {
                     let text = format!("{} ({OFFLINE})", self.text_of(&entry));
                     whole(tally).failed.push(text);
                 }
+                Fate::Accepted(_) if !self.is_reached(entry.account) => {
+                    whole(tally).unreached.push(self.text_of(&entry));
+                }
+                Fate::Accepted(_) => self.cancel_unwanted(&entry.key, Some(tally)),
                 Fate::Refused | Fate::Unsent => {}
             }
         }
@@ -854,22 +864,26 @@ impl Core {
         let is_connected = self.connected_client().is_some();
         let open = self.kept.iter().filter(|k| k.is_open());
         for kept in open.cloned().collect::<Vec<Kept>>() {
-            let text = format!("규칙 {}", title(&kept.rule.draft));
+            let text = format!("규칙 {}", self.name_of(&kept));
             let note = match &kept.remote {
                 None => format!(
                     "{text}은(는) 등록된 것으로 확인되면 바로 해제합니다. 토스증권 앱에서도 \
                      확인해 주세요."
                 ),
+                Some(_) if is_connected && !self.is_reached(kept.account) => {
+                    whole(tally).unreached.push(text);
+                    continue;
+                }
                 Some(_) if kept.trace.is_some() => format!(
                     "{text}은(는) 직전에 주문했는지 확인하고 있습니다. 주문했다면 취소합니다."
                 ),
                 Some(_) if kept.is_leaving => format!("{text}은(는) 해제하는 중입니다."),
-                Some(_) if is_connected => {
-                    self.delete_unwanted(&kept.rule.id, Some(tally));
+                Some(_) if !is_connected => {
+                    whole(tally).failed.push(format!("{text} ({OFFLINE})"));
                     continue;
                 }
                 Some(_) => {
-                    whole(tally).failed.push(format!("{text} ({OFFLINE})"));
+                    self.delete_unwanted(&kept.rule.id, Some(tally));
                     continue;
                 }
             };
@@ -904,15 +918,23 @@ impl Core {
         for note in &tally.notes {
             text += &format!(" {note}");
         }
-        if tally.failed.is_empty() {
-            return self.done("전체 중지", &text);
+        if !tally.failed.is_empty() {
+            text += &format!(
+                " 다음은 아직 중지하지 못해 계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 \
+                 주세요: {}",
+                tally.failed.join(" / ")
+            );
         }
-        let failed = tally.failed.join(" / ");
-        text += &format!(
-            " 다음은 아직 중지하지 못해 계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 \
-             주세요: {failed}"
-        );
-        self.problem("일부를 중지하지 못함", &text);
+        if !tally.unreached.is_empty() {
+            text += &format!(
+                " 다음은 지금 키로 중지할 수 없으니 토스증권 앱에서 직접 취소해 주세요: {}",
+                tally.unreached.join(" / ")
+            );
+        }
+        match tally.failed.is_empty() && tally.unreached.is_empty() {
+            true => self.done("전체 중지", &text),
+            false => self.problem("일부를 중지하지 못함", &text),
+        }
     }
 
     /// Tries again what a stop couldn't take back, and takes back what has turned up since.
@@ -925,20 +947,14 @@ impl Core {
             let attempt = self.attempts.get(key);
             attempt.is_none_or(|a| a.last.elapsed() >= pause)
         };
-        // With other keys there are other accounts.
-        let is_mine = |id: i64| self.accounts.iter().any(|a| a.id == id);
-        let is_canceling = |id: &str| {
-            let mut listed = self.real.orders.iter();
-            self.real.canceling.contains_key(id)
-                || listed.any(|o| o.id == id && o.state == OrderState::Canceling)
-        };
         let orders = self.journal.open_orders(self.now());
-        let orders = orders.filter(|e| e.is_unwanted && is_mine(e.account) && is_due(&e.key));
-        let orders = orders.filter(|e| e.id().is_some_and(|id| !is_canceling(id)));
+        let orders = orders.filter(|e| e.is_unwanted && is_due(&e.key));
+        let orders = orders.filter(|e| self.is_reached(e.account));
+        let orders = orders.filter(|e| e.id().is_some_and(|id| !self.canceling.contains_key(id)));
         let orders: Vec<String> = orders.map(|e| e.key.clone()).collect();
         let rules = self.kept.iter().filter(|k| {
             let is_there = k.remote.is_some() && k.trace.is_none() && !k.is_leaving;
-            k.is_unwanted && is_there && is_mine(k.account) && is_due(&k.rule.id)
+            k.is_unwanted && is_there && self.is_reached(k.account) && is_due(&k.rule.id)
         });
         let rules: Vec<String> = rules.map(|k| k.rule.id.clone()).collect();
         for key in orders {

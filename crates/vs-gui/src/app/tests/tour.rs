@@ -92,6 +92,11 @@ pub const TOUR: &[Stop] = &[
     ),
     ("orders for real money", World::Live, "page 매매"),
     ("rules for real money", World::Live, "page 매매; scroll -10"),
+    (
+        "orders in other accounts",
+        World::Live,
+        "page 매매; elsewhere; rest",
+    ),
     ("orders without anything", World::Empty, "page 매매"),
     ("endless orders", World::Extreme, "page 매매"),
     ("the market", World::Sample, "page 시장"),
@@ -195,6 +200,11 @@ pub const TOUR: &[Stop] = &[
         "paper mode while something with real money goes on",
         World::Live,
         "page 홈; click 거래 방식: 실거래; rest; click 모의투자로 돌아가기; rest",
+    ),
+    (
+        "what live trading is with several accounts",
+        World::Live,
+        "page 홈; elsewhere; click 거래 방식: 실거래; rest",
     ),
     (
         "a ticket",

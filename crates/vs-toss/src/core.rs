@@ -1,6 +1,7 @@
 //! One thread owns all state and tells the screen about it. Requests run on other threads
 //! and come back as messages, so nothing in here ever waits for the network.
 
+mod elsewhere;
 mod link;
 mod look;
 mod market;
@@ -22,8 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vs_core::{
-    Account, Command, Event, Limits, Link, MarketHours, Order, Portfolio, Rule, Symbol, Time, Tone,
-    TradeMode, sample,
+    Account, Command, Elsewhere, Event, Limits, Link, MarketHours, Order, Portfolio, Rule, Symbol,
+    Time, Tone, TradeMode, sample,
 };
 
 use crate::client::{Addresses, Call, Client, Keys, Pace};
@@ -41,6 +42,8 @@ use self::trade::{Desk, Real};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 type Then = Box<dyn FnOnce(&mut Core) + Send>;
+/// Asks the broker for something, and returns what has to be done with the answer.
+type Reading = Box<dyn FnOnce(&Client) -> Result<Then, Failure> + Send>;
 type Job = Box<dyn FnOnce() + Send>;
 
 const SETTINGS: &str = "settings.json";
@@ -143,6 +146,8 @@ enum Task {
     Commissions,
     Conditionals,
     Strategies,
+    /// The orders and rules of the accounts that aren't on screen.
+    Elsewhere,
     Rankings,
     Indices,
     Trends,
@@ -154,7 +159,7 @@ enum Task {
 
 impl Task {
     /// The more important ones first, as they share the threads.
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Probe,
         Self::Calendars,
         Self::Rate,
@@ -169,6 +174,7 @@ impl Task {
         Self::Commissions,
         Self::Conditionals,
         Self::Strategies,
+        Self::Elsewhere,
         Self::Rankings,
         Self::Indices,
         Self::Trends,
@@ -178,7 +184,7 @@ impl Task {
         Self::English,
     ];
     /// What the user wants to see new when they ask for it.
-    const SHOWN: [Self; 15] = [
+    const SHOWN: [Self; 16] = [
         Self::Calendars,
         Self::Rate,
         Self::Holdings,
@@ -189,6 +195,7 @@ impl Task {
         Self::Book,
         Self::Conditionals,
         Self::Strategies,
+        Self::Elsewhere,
         Self::Rankings,
         Self::Indices,
         Self::Trends,
@@ -203,7 +210,7 @@ impl Task {
             Self::Holdings | Self::Bases | Self::Notices => 5,
             Self::Orders => 10,
             Self::Cash | Self::Indices => 15,
-            Self::Conditionals => 30,
+            Self::Conditionals | Self::Elsewhere => 30,
             Self::Rate | Self::Strategies | Self::Rankings => 60,
             Self::Trends => 300,
             Self::Flows => 600,
@@ -257,6 +264,7 @@ struct Stale {
 struct Shown {
     orders: Option<Vec<Order>>,
     rules: Option<Vec<Rule>>,
+    elsewhere: Option<Vec<Elsewhere>>,
     paper: Option<Portfolio>,
     real: Option<Portfolio>,
     hours: Vec<MarketHours>,
@@ -306,6 +314,9 @@ pub struct Core {
 
     /// Goes up when nothing may leave any more. An order only does if it is still the same.
     halts: Arc<AtomicU64>,
+    /// Orders that the broker has been asked to cancel, each with its account and since when the
+    /// broker has the request. The exchange can still refuse it.
+    canceling: HashMap<String, (i64, Option<Time>)>,
     /// What a stop has tried, by the key of an order or the id of a rule.
     attempts: HashMap<String, Attempt>,
     /// What comes after a rule has gone, by its id, once it is known what it has ordered before.
@@ -363,6 +374,7 @@ impl Core {
             kept: Vec::new(),
             registry: Registry::default(),
             halts: Arc::default(),
+            canceling: HashMap::new(),
             attempts: HashMap::new(),
             parted: HashMap::new(),
             late: Vec::new(),
@@ -551,15 +563,16 @@ impl Core {
             Task::Rate => self.ask_rate(),
             Task::Holdings => self.ask_holdings(),
             Task::Cash => self.ask_cash(),
-            Task::Orders => self.ask_orders(),
+            Task::Orders => self.ask_here(task, Self::reading_of_orders),
             Task::Prices => self.ask_prices(),
             Task::Listings => self.ask_listings(),
             Task::Charts => self.ask_charts(),
             Task::Book => self.ask_book(),
             Task::Bases => self.ask_bases(),
             Task::Commissions => self.ask_commissions(),
-            Task::Conditionals => self.ask_conditionals(),
-            Task::Strategies => self.ask_strategies(),
+            Task::Conditionals => self.ask_here(task, Self::reading_of_conditionals),
+            Task::Strategies => self.ask_here(task, Self::reading_of_strategies),
+            Task::Elsewhere => self.ask_elsewhere(),
             Task::Rankings => self.ask_rankings(),
             Task::Indices => self.ask_indices(),
             Task::Trends => self.ask_trends(),
@@ -672,6 +685,14 @@ impl Core {
             }
             Err(failure) => core.fail(task, &failure),
         });
+    }
+
+    /// The same about the account on screen.
+    fn ask_here(&mut self, task: Task, reading: fn(&Self, i64) -> Reading) {
+        match self.account {
+            Some(account) => self.ask(task, reading(self, account), |core, then| then(core)),
+            None => self.settle(task),
+        }
     }
 
     /// Sends an order or a rule that is in the journal. `then` always gets to know what came
@@ -817,6 +838,13 @@ impl Core {
         if self.quoted.elapsed() >= CALM {
             self.quoted = Instant::now();
             self.show_market();
+        }
+        if self.stale.orders || self.stale.rules {
+            let elsewhere = self.elsewhere();
+            if self.shown.elsewhere.as_ref() != Some(&elsewhere) {
+                self.shown.elsewhere = Some(elsewhere.clone());
+                self.tell(Event::Elsewhere(elsewhere));
+            }
         }
         if std::mem::take(&mut self.stale.orders) {
             let orders = self.all_orders();

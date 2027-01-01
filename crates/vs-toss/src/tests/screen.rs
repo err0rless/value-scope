@@ -104,6 +104,24 @@ impl Screen {
         screen
     }
 
+    /// The same with a second account that isn't on screen.
+    pub fn with_two_accounts() -> Self {
+        let mut screen = Self::off();
+        screen.server.world().add_account();
+        screen.connect();
+        screen.go_live(50_000_000, 200_000_000, 50);
+        screen
+    }
+
+    /// Goes to another account.
+    #[track_caller]
+    pub fn turn_to(&self, account: i64) {
+        self.send(Command::SelectAccount(account));
+        self.wait("the other account", |s| {
+            s.store.account == Some(account) && s.store.mode == TradeMode::Paper
+        });
+    }
+
     pub fn go_live(&self, per_order: i64, per_day: i64, orders_per_day: u32) {
         self.send(Command::SetLimits(Limits {
             per_order: per_order.into(),
