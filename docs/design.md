@@ -109,6 +109,7 @@ If the shaders don't work, everything is opaque and looks the same otherwise.
 Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes over the current speed. Only what is painted moves: a button can be clicked where it ends up from the first frame on. Everything comes to rest within three quarters of a second, and then no frame is drawn until something changes. When animations are off in Windows, nothing moves.
 
 - Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
+- On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
 - Among words to choose from, the strong letters go over from one word to the other.
 - The arrow of `새로 고침` turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
@@ -153,6 +154,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+1` to `Ctrl+6`, `Ctrl+Tab` | Another page |
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
+| The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again |
 | `F5`, `Ctrl+R` | Get everything again |
 | `Ctrl+H` | Hide how much the user has, or show it again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |

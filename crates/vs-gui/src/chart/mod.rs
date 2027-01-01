@@ -1,6 +1,7 @@
 //! Pictures of numbers.
 
 pub mod bars;
+mod bend;
 pub mod candles;
 pub mod curve;
 pub mod spark;

@@ -10,7 +10,7 @@ use vs_core::{
 
 use super::order::session_name;
 use super::{Act, Cx, is_cut_off, stock};
-use crate::chart::curve::{self, Curve, Yields, curve, yields};
+use crate::chart::curve::{self, Curve, Yields, curve_at, yields};
 use crate::chart::spark;
 use crate::format;
 use crate::theme;
@@ -375,19 +375,23 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
     let size = vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let id = ui.id().with(("chosen", state.chosen));
+    // Whatever is chosen, its line comes from the one before.
+    let place = ui.id().with("line");
     match (state.view, terms) {
         (View::Terms, Some(terms)) => {
             let lines = lines(store, terms);
             let names: Vec<&str> = terms.iter().map(|(_, name)| *name).collect();
             let chosen = terms.iter().position(|(id, _)| *id == state.chosen);
-            yields(ui, id, rect, &names, &lines, chosen);
+            // The same for all bonds of a country, of which only the mark moves.
+            let id = place.with(terms[0].0);
+            yields(ui, place, id, rect, &names, &lines, chosen);
         }
         (view, _) => {
             let months = match view {
                 View::Months(months) => months,
                 View::Terms => 12,
             };
-            way(ui, id, rect, indicator, months, is_fund);
+            way(ui, [place, id], rect, indicator, months, is_fund);
         }
     }
 }
@@ -430,7 +434,7 @@ fn count_since(history: &[(NaiveDate, f32)], months: u32) -> usize {
 /// Its own way, with a scale beside it.
 fn way(
     ui: &mut Ui,
-    id: eframe::egui::Id,
+    [place, id]: [eframe::egui::Id; 2],
     rect: Rect,
     indicator: &Indicator,
     months: u32,
@@ -460,7 +464,7 @@ fn way(
         }),
         note,
     };
-    curve(ui, id, rect, &value);
+    curve_at(ui, Some(place), id, rect, &value);
 }
 
 /// The yields of now, of a month ago and of a year ago, as far as they are known.

@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 use vs_core::chrono::{Datelike, Months, NaiveDate};
 
+use super::bend::{Bent, bend};
 use super::{Scale, step};
 use crate::format;
 use crate::theme;
@@ -51,6 +52,12 @@ pub fn since(values: &Values, months: u32) -> usize {
 
 /// Draws the line. Another number of values zooms to them, and with another unit it bends.
 pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
+    curve_at(ui, None, id, rect, curve)
+}
+
+/// The same where other lines may have been before, which bend into this one. `place` is the
+/// same for all of them, and `id` is only its own.
+pub fn curve_at(ui: &mut Ui, place: Option<Id>, id: Id, rect: Rect, curve: &Curve) -> Response {
     const DOT: f32 = 4.5;
     let response = ui.interact(rect, id, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, curve.name));
@@ -78,7 +85,17 @@ pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
     let x = |i: usize| plot.left() + (i as f32 - from) / (last as f32 - from) * plot.width();
     let y = |i: usize| turn.place([0, 1].map(|unit| height(both[unit][i].1, scales.both[unit])));
 
+    // One more in front, so the line goes on to the edge while it moves.
+    let seen = (from.floor() as usize)..all.len();
+    let line: Vec<Pos2> = seen.map(|i| pos2(x(i), y(i))).collect();
+    let Bent { line, way } = match place {
+        Some(place) => bend(ui, place, id, rect, line),
+        None => Bent { line, way: 1.0 },
+    };
     let painter = ui.painter().clone();
+    let opacity = ui.opacity();
+    // What names the values comes with them.
+    ui.multiply_opacity(way);
     if let Some(write) = curve.scale {
         let ends = *scales.front();
         levels(ui, plot, ends, &|value| height(value, ends), write);
@@ -89,16 +106,14 @@ pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
     });
     let note = note(ui, rect, plot, curve.note);
     months(ui, plot, all, from, &x, note);
-    // One more in front, so the line goes on to the edge while it moves.
-    let seen = (from.floor() as usize)..all.len();
-    let points: Vec<Pos2> = seen.map(|i| pos2(x(i), y(i))).collect();
-    let end = points[points.len() - 1];
+    ui.set_opacity(opacity);
+    let end = line[line.len() - 1];
     let clip = Rect::from_min_max(
         plot.min - vec2(0.0, 12.0),
         pos2(rect.right(), plot.bottom() + 6.0),
     );
     let clipped = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
-    clipped.add(Shape::line(points, Stroke::new(2.0, theme::text())));
+    clipped.add(Shape::line(line, Stroke::new(2.0, theme::text())));
     clipped.circle_filled(end, DOT, theme::text());
     if let Some(i) = pointed.filter(|i| *i <= last) {
         let (day, value) = all[i];
@@ -255,9 +270,11 @@ pub struct Yields {
 const LOOKS: [(f32, f32); 3] = [(1.0, 2.0), (0.5, 1.5), (0.28, 1.5)];
 
 /// The yields by term, now and before. The newest line comes first and is the one to read.
-/// `chosen` is the term that the page is about.
+/// `chosen` is the term that the page is about. Another line with the same `place` bends into the
+/// newest one.
 pub fn yields(
     ui: &mut Ui,
+    place: Id,
     id: Id,
     rect: Rect,
     terms: &[&str],
@@ -287,14 +304,24 @@ pub fn yields(
     let last = terms.len().max(2) - 1;
     let x = |i: usize| plot.left() + i as f32 / last as f32 * plot.width();
     let y = |v: f64| plot.bottom() - ((v - low) / (high - low)) as f32 * plot.height();
-    let painter = ui.painter();
-    // The older ones below the newest.
-    for (line, (strength, width)) in lines.iter().zip(LOOKS).rev() {
+    let points = |line: &Yields| -> Vec<Pos2> {
         let points = line.values.iter().enumerate();
         let points = points.filter_map(|(i, value)| Some(pos2(x(i), y((*value)?))));
+        points.collect()
+    };
+    let newest = lines.first().map(points).unwrap_or_default();
+    let Bent { line: newest, way } = bend(ui, place, id, rect, newest);
+    let above = ui.painter().clone();
+    let opacity = ui.opacity();
+    ui.multiply_opacity(way);
+    let painter = ui.painter();
+    // The older ones below the newest.
+    for (line, (strength, width)) in lines.iter().zip(LOOKS).skip(1).rev() {
         let color = theme::text().gamma_multiply(strength);
-        painter.add(Shape::line(points.collect(), Stroke::new(width, color)));
+        painter.add(Shape::line(points(line), Stroke::new(width, color)));
     }
+    let (_, width) = LOOKS[0];
+    above.add(Shape::line(newest, Stroke::new(width, theme::text())));
     for (i, term) in terms.iter().enumerate() {
         let is_chosen = chosen == Some(i);
         let (color, font) = if is_chosen {
@@ -336,6 +363,7 @@ pub fn yields(
         };
         text::paint(ui, at, Align2::LEFT_CENTER, name, font, color);
     }
+    ui.set_opacity(opacity);
     response
 }
 

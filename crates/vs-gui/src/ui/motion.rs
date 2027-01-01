@@ -35,6 +35,8 @@ impl Spring {
     pub const LIVELY: Self = Self::new(0.29, 0.78);
     /// Answers to the pointer.
     pub const QUICK: Self = Self::new(0.13, 1.0);
+    /// A curve that turns into another one.
+    pub const BEND: Self = Self::new(0.36, 1.0);
     /// Amounts that turn, slow enough to see what comes and goes.
     pub const WHEEL: Self = Self::new(0.42, 1.0);
 
