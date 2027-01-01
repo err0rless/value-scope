@@ -2,8 +2,8 @@
 //!
 //! By day the ground is porcelain in soft light, and all text is ink on it. At night both change
 //! places. Either way the only colors are red and blue, for where a price goes and for buying and
-//! selling. Real money is told by words and by the strongest surface there is, never by a color
-//! of its own.
+//! selling, and a green dot for a connection that works. Real money is told by words and by the
+//! strongest surface there is, never by a color of its own.
 
 mod palette;
 

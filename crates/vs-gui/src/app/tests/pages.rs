@@ -157,8 +157,9 @@ fn every_color(worlds: &[World], check: impl Fn(Appearance, &str, Color32) + Syn
     });
 }
 
-/// A color is only believed as long as it never says anything else. There are two: red for what
-/// rises and for buying, blue for what falls and for selling.
+/// A color is only believed as long as it never says anything else. Red is for what
+/// rises and for buying, blue for what falls and for selling. A connection that works has a green
+/// dot in the settings.
 #[test]
 fn colors_only_say_what_they_mean() {
     /// How far the channels are apart in what still is a gray.
@@ -172,7 +173,11 @@ fn colors_only_say_what_they_mean() {
         }
         let is_red = r == most && g.abs_diff(b) < 40;
         let is_blue = b == most && g <= b && r <= g;
-        assert!(is_red || is_blue, "{page} has {color:?}, {appearance:?}");
+        let is_dot = page == "설정" && g == most;
+        assert!(
+            is_red || is_blue || is_dot,
+            "{page} has {color:?}, {appearance:?}"
+        );
     });
 }
 

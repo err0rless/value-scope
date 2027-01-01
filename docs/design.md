@@ -12,7 +12,7 @@
 
 ## Colors
 
-Red and blue tell where a price goes, buying and selling, as everywhere in Korea. There are no others. Everything else differs by words, by shape, or by how much ink it has:
+Red and blue tell where a price goes, buying and selling, as everywhere in Korea. The only other color is the green dot of a connection that works. Everything else differs by words, by shape, or by how much ink it has:
 
 | What | How it is seen |
 | --- | --- |
@@ -25,7 +25,7 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | The results of a company | They are no price, so their changes only have an arrow |
 | How important news are | The number of full bars, and the reasons in words |
 | Averages in the chart | The longer the time, the paler and thicker the line |
-| A connection | A full dot, or a ring without it |
+| A connection | A full green dot, or a ring without it, and a word next to it |
 | Something that failed | An icon, and a sentence that says what to do |
 | A point of the assistant without a source | `AI 배경지식` in small letters where the numbers of the sources would be. It may be right, but is not from what the app has sent, and may be old |
 | Made-up data | `예시` next to the title |
@@ -58,7 +58,7 @@ The user chooses `라이트`, `다크` or `시스템 설정` in the settings, wh
 | `muted`, `up`, `down` | 4.5:1 | Everywhere |
 | `on_solid` | 4.5:1 | On the solid surface |
 | `on_color` | 4.5:1 | On red and blue |
-| `faint`, `data`, `up_mark`, `down_mark` | – | Marks, bars and lines. Never for something that has to be read |
+| `faint`, `data`, `up_mark`, `down_mark`, `works` | – | Marks, bars and lines. Never for something that has to be read |
 
 Rows get lighter under the pointer, as small text would lose contrast on something darker. At night they do so by less. Glass limits what shines through, by day how dark it can get and at night how bright. Tests watch over this, too, in both modes: `every_text_can_be_read_by_day` and `every_text_can_be_read_at_night` visit every page, sheet and state of the tour (`src/app/tests/tour.rs`), draw it and measure each text against the pixels below it. Those in `glass.rs` next to it put the darkest and the brightest contents behind every kind of glass, and check that none is nearly white or black.
 

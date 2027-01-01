@@ -158,6 +158,9 @@ mixed! {
         down_fill: Color32,
         on_color: Color32,
 
+        /// The dot of a connection that works. Never for a price, and never text.
+        works: Color32,
+
         /// What marks and lines are thinned from, see [`thin`].
         ink: Color32,
         /// What shadows are made of, and how strong they have to be to be seen.
@@ -315,6 +318,8 @@ pub const LIGHT: Palette = Palette {
     down_fill: rgb(0x2452a8),
     on_color: rgb(0xf4f3f0),
 
+    works: rgb(0x2b8049),
+
     ink: INK,
     shade: INK,
     shade_strength: 1.0,
@@ -422,6 +427,8 @@ pub const DARK: Palette = Palette {
     up_fill: rgb(0xa4392c),
     down_fill: rgb(0x2d59ad),
     on_color: rgb(0xf4f1ed),
+
+    works: rgb(0x55b878),
 
     ink: CHALK,
     shade: Color32::BLACK,

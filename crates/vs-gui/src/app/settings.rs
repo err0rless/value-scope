@@ -116,7 +116,7 @@ fn section(ui: &mut Ui, [title, about]: [&str; 2], link: Option<&Link>, add: imp
     ui.add_space(SECTION);
 }
 
-/// A disc that is full once a connection works. What doesn't work has a cross through it.
+/// A disc that is full and green once a connection works. What doesn't work has a cross through it.
 fn paint_link(ui: &Ui, at: Pos2, link: &Link) {
     let painter = ui.painter();
     match link {
@@ -124,7 +124,7 @@ fn paint_link(ui: &Ui, at: Pos2, link: &Link) {
             painter.circle_stroke(at, 3.5, Stroke::new(1.5, theme::muted()));
         }
         Link::Connected => {
-            painter.circle_filled(at, 4.0, theme::text());
+            painter.circle_filled(at, 4.0, theme::works());
         }
         Link::Failed(_) => {
             paint_icon(painter, at, 13.0, Icon::Warning, theme::text());

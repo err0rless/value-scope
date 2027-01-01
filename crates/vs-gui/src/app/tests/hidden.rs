@@ -232,6 +232,11 @@ fn nothing_tells_how_much_there_is() {
         hand.enrich();
         hand.rest();
         let (larger, louder) = (hand.painted(), hand.heard());
+        // A question counts the seconds. If one has passed, it is no longer the same picture.
+        let clock = |heard: &[String]| heard.iter().find(|text| text.ends_with("초째")).cloned();
+        if clock(&heard) != clock(&louder) {
+            return wrong;
+        }
         wrong.extend(moved(&page, &hand.layers()[0]));
         wrong.extend(louder.into_iter().filter(|text| !heard.contains(text)));
         let differ = |((a, _), (b, _)): (&(Pos2, Color32), &(Pos2, Color32))| a.distance(*b) > 0.01;
