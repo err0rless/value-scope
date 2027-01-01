@@ -208,7 +208,8 @@ fn read_lists(
         match client.read(&call) {
             Ok(order) => single.push((id.clone(), wire::placed(&order, Place::Page(asked)))),
             Err(failure) if failure.is("order-not-found") => single.push((id.clone(), None)),
-            Err(failure) => return Err(failure),
+            // Nothing is known of this one, and that is no reason to forget the others.
+            Err(_) => {}
         }
     }
     Ok(Lists {

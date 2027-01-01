@@ -569,6 +569,34 @@ fn a_partly_filled_order_that_the_lists_dont_have_yet_is_still_open() {
 }
 
 #[test]
+fn one_order_that_cant_be_read_doesnt_hide_the_others() {
+    let screen = Screen::live();
+    for (i, order) in [buy("AAPL", dec!(190), 1), buy("NVDA", dec!(140), 2)]
+        .into_iter()
+        .enumerate()
+    {
+        screen.order(order);
+        screen.server.wait("the order", |w| w.orders.len() == i + 1);
+    }
+    screen.wait("both orders", |s| s.store.orders.len() == 2);
+    let mut world = screen.server.world();
+    let of = |w: &super::server::World, symbol: &str| {
+        let mut all = w.orders.iter();
+        all.find(|o| o.body["symbol"] == symbol).unwrap().id.clone()
+    };
+    let (lost, other) = (of(&world, "AAPL"), of(&world, "NVDA"));
+    let broken = Act::Say(500, refusal("internal-error"));
+    world.trouble("GET", &format!("{ORDERS}/{lost}"), broken, usize::MAX);
+    world.hidden.insert(lost.clone());
+    world.fill(&other, dec!(139));
+    drop(world);
+    screen.hear("체결: 종목 NVDA 매수 2주");
+    // Nothing is known of this one, so it counts as open.
+    let state = screen.seen().order(&lost).map(|o| o.state);
+    assert_eq!(state, Some(OrderState::Pending));
+}
+
+#[test]
 fn what_wasnt_bought_doesnt_count_for_the_day() {
     let screen = Screen::connected();
     screen.go_live(300_000, 300_000, 9);

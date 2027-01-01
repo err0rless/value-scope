@@ -16,7 +16,7 @@ use vs_core::{
 };
 
 use super::look::{Look, Purpose};
-use super::market::{or_none, read_candles};
+use super::market::read_candles;
 use super::recall::{Left, STOPPED, Trace, Undone, Work, undo};
 use super::trade::{ARRIVAL, new_key};
 use super::{Core, RULES, Task};
@@ -52,6 +52,7 @@ const SOON: u32 = 3;
 const SETTLED: u32 = 120;
 const PAGES: usize = 10;
 const UNCLEAR: &str = "직전에 주문했는지 확인하고 있습니다. 확인된 뒤에 다시 시도해 주세요.";
+const DELETED: &str = "토스증권에서 삭제되어 멈췄습니다.";
 const LEAVING: &str = "토스증권에서 등록을 해제하는 중입니다. 잠시 후 다시 시도해 주세요.";
 /// Strategies whose rules are asked for in one go.
 const TREES: usize = 10;
@@ -276,14 +277,15 @@ struct Strategies {
 }
 
 /// Adds those to a list that aren't in it, each from its own page. Returns what the broker
-/// doesn't know at all: a list may be behind, so only that means that something is gone.
+/// doesn't know at all: a list may be behind, so only that means that something is gone. Of
+/// one that can't be read nothing is known, and that is no reason to forget the others.
 fn complete(
     client: &Client,
     account: i64,
     wanted: &[Remote],
     key: &str,
     all: &mut Vec<Value>,
-) -> Result<Vec<Remote>, Failure> {
+) -> Vec<Remote> {
     let mut gone = Vec::new();
     for remote in wanted {
         if has(all, key, remote.id()) {
@@ -292,10 +294,10 @@ fn complete(
         match client.read(&remote.page(account)) {
             Ok(details) => all.push(details),
             Err(failure) if remote.is_missing(&failure) => gone.push(remote.clone()),
-            Err(failure) => return Err(failure),
+            Err(_) => {}
         }
     }
-    Ok(gone)
+    gone
 }
 
 fn read_strategies(
@@ -314,13 +316,13 @@ fn read_strategies(
         };
         if trees.len() < TREES && !known.iter().any(|k| k == id) {
             let page = Remote::Strategy(id.into()).page(account);
-            trees.extend(or_none(client.read(&page))?.map(|v| (id.to_owned(), v)));
+            trees.extend(client.read(&page).map(|v| (id.to_owned(), v)));
         }
     }
-    let gone = complete(client, account, wanted, ID, &mut all)?;
+    let gone = complete(client, account, wanted, ID, &mut all);
     let mut runs = HashMap::new();
     for remote in wanted.iter().filter(|r| !gone.contains(r)) {
-        if let Some(result) = or_none(client.read(&remote.runs(account)))? {
+        if let Ok(result) = client.read(&remote.runs(account)) {
             runs.insert(remote.id().to_owned(), read_runs(&result));
         }
     }
@@ -1197,7 +1199,7 @@ impl Core {
                     all.retain(|v| v.text(ID).is_none_or(|id| !has(&closed, ID, id)));
                     all.extend(closed);
                 }
-                let gone = complete(client, account, &wanted, ID, &mut all)?;
+                let gone = complete(client, account, &wanted, ID, &mut all);
                 Ok((all, is_whole, gone))
             },
             move |core, (all, is_whole, gone)| {
@@ -1236,11 +1238,9 @@ impl Core {
                     }
                     Some(listed)
                 });
-                let mut listed: Vec<Listed> = listed.collect();
-                let is_working = core.follow_runs(account, asked, &listed, &answer.runs);
-                // Without its runs nobody knows what a deleted one has done.
-                listed.retain(|l| !l.is_deleted || answer.runs.contains_key(l.remote.id()));
+                let listed: Vec<Listed> = listed.collect();
                 let (gone, is_whole) = (answer.gone, answer.is_whole);
+                let is_working = core.follow_runs(account, asked, &listed, &gone, &answer.runs);
                 core.follow_rules(account, asked, &listed, &gone, is_whole, true);
                 core.follow_guards(account);
                 core.follow_shares(account, asked);
@@ -1297,7 +1297,6 @@ impl Core {
         is_whole: bool,
         is_daily: bool,
     ) {
-        let grace = self.span(GRACE);
         let mine = self.kept.iter().filter(|k| {
             k.account == account && k.rule.draft.trigger.is_daily() == is_daily && !k.is_leaving
         });
@@ -1313,14 +1312,9 @@ impl Core {
             if !kept.is_waiting() || kept.trace.is_some() || kept.is_ordering && is_daily {
                 continue;
             }
-            let found = listed.iter().find(|l| l.remote == *remote);
-            let is_gone = match found {
-                Some(found) => found.is_deleted,
-                None => gone.contains(remote) && kept.since.is_none_or(|s| asked - s > grace),
-            };
-            if is_gone {
+            if self.is_gone(&kept, asked, listed, gone) {
                 self.tell_gone(&kept);
-            } else if let Some(found) = found {
+            } else if let Some(found) = listed.iter().find(|l| l.remote == *remote) {
                 self.take_state(&kept, found);
                 if let Some(kept) = self.kept_rule(id) {
                     kept.is_ordering = found.is_ordering;
@@ -1329,6 +1323,19 @@ impl Core {
                     }
                 }
             }
+        }
+    }
+
+    /// Whether a rule isn't at the broker any more. One that was registered a moment ago may not be
+    /// known everywhere yet.
+    fn is_gone(&self, kept: &Kept, asked: Time, listed: &[Listed], gone: &[Remote]) -> bool {
+        let Some(remote) = &kept.remote else {
+            return false;
+        };
+        let grace = self.span(GRACE);
+        match listed.iter().find(|l| l.remote == *remote) {
+            Some(found) => found.is_deleted,
+            None => gone.contains(remote) && kept.since.is_none_or(|s| asked - s > grace),
         }
     }
 
@@ -1341,9 +1348,15 @@ impl Core {
             let text = "전체 중지 때 해제하지 못한 규칙이 없어진 것을 확인했습니다.";
             return self.inform("규칙 해제", &format!("{name}: {text}"));
         }
-        let why = "토스증권에서 삭제되어 멈췄습니다.";
-        self.end_rule(&kept.rule.id, RuleState::Paused, why);
-        self.problem("규칙이 멈춤", &format!("{name}: {why}"));
+        self.end_rule(&kept.rule.id, RuleState::Paused, DELETED);
+        self.problem("규칙이 멈춤", &format!("{name}: {DELETED}"));
+    }
+
+    /// The same for one of which nobody knows what it has done until then.
+    fn tell_lost(&self, kept: &Kept) {
+        let name = title(&kept.rule.draft);
+        let text = format!("{name}: {DELETED} 직전에 주문했는지 확인하고 있습니다.");
+        self.problem("규칙이 멈춤", &text);
     }
 
     pub(super) fn take_state(&mut self, kept: &Kept, found: &Listed) {
@@ -1418,6 +1431,7 @@ impl Core {
         account: i64,
         asked: Time,
         listed: &[Listed],
+        gone: &[Remote],
         runs: &HashMap<String, Vec<Run>>,
     ) -> bool {
         let mut is_any_working = false;
@@ -1433,20 +1447,23 @@ impl Core {
                 self.retire(id);
                 continue;
             }
+            let is_gone = kept.trace.is_some() || self.is_gone(&kept, asked, listed, gone);
             let Some(runs) = runs.get(remote.id()) else {
                 // If nobody can tell any more what it has done, only the orders can.
+                let day = |at| Some(trading_date(kept.rule.draft.symbol.country(), at));
                 let limit = self.span(ARRIVAL);
-                let lost = kept
-                    .trace
-                    .filter(|t| t.day.is_none() && asked - t.since > limit);
-                if let Some(trace) = lost {
-                    let day = trading_date(kept.rule.draft.symbol.country(), trace.since);
-                    self.start_trace(id, Some(day), false);
+                match kept.trace {
+                    Some(trace) if trace.day.is_none() && asked - trace.since > limit => {
+                        self.start_trace(id, day(trace.since), false);
+                    }
+                    None if is_gone => {
+                        self.start_trace(id, day(asked), false);
+                        self.tell_lost(&kept);
+                    }
+                    _ => {}
                 }
                 continue;
             };
-            let is_deleted = |l: &Listed| l.remote == *remote && l.is_deleted;
-            let is_gone = kept.trace.is_some() || listed.iter().any(is_deleted);
             let work = self.take_runs(&kept, runs, is_gone);
             is_any_working |= matches!(work, Work::Going);
             if let Some(kept) = self.kept_rule(id) {

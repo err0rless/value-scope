@@ -830,8 +830,9 @@ fn lost_and_odd(name: &str, change: impl Fn(&mut Value)) -> Screen {
 fn a_lost_strategy_is_found_by_its_name_if_its_rules_cant_be_read() {
     let screen = lost_and_odd("유실", |_| {});
     screen.hear("규칙 확인: '유실': 이름과 기한, 등록 시각이 같은 전략이 토스증권에 있어");
-    let rule = screen.wait_rule("유실", RuleState::Watching);
-    assert!(rule.is_registered);
+    screen.wait("the rule", |s| {
+        s.rule("유실").is_some_and(|r| r.is_registered)
+    });
     for _ in 0..3 {
         screen.rest();
     }
@@ -1044,6 +1045,73 @@ fn a_rule_that_was_deleted_elsewhere_is_paused() {
         screen.wait_rule(name, RuleState::Paused);
         assert!(has_history(&screen, name, "토스증권에서 삭제되어"));
         screen.hear(&format!("규칙이 멈춤: '{name}': 토스증권에서 삭제되어"));
+    }
+}
+
+#[test]
+fn one_rule_that_cant_be_read_doesnt_hide_the_others() {
+    let broken = || Act::Say(500, refusal("internal-error"));
+    let screen = Screen::live();
+    create(&screen, dip("막힌 것", dec!(185)));
+    create(&screen, dip("다른 것", dec!(190)));
+    let mut world = screen.server.world();
+    let gone = world.conditionals.remove(0);
+    let id = gone["conditionalOrderId"].as_str().unwrap();
+    let page = format!("{CONDITIONALS}/{id}");
+    world.trouble("GET", &page, broken(), usize::MAX);
+    world.place("by-rule", two_apples());
+    world.conditionals[0]["status"] = json!("COMPLETED");
+    world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
+    drop(world);
+    screen.wait_rule("다른 것", RuleState::Done);
+    // Nothing is known of this one.
+    screen.wait_rule("막힌 것", RuleState::Watching);
+    screen.server.world().calm();
+    screen.hear("규칙이 멈춤: '막힌 것'");
+
+    let screen = Screen::live();
+    create(&screen, cross("막힌 것"));
+    create(&screen, cross("다른 것"));
+    let mut world = screen.server.world();
+    let id = |v: &Value| v["strategyId"].as_str().unwrap().to_owned();
+    let (first, second) = (id(&world.strategies[0]), id(&world.strategies[1]));
+    let runs = format!("{STRATEGIES}/{first}/runs");
+    world.trouble("GET", &runs, broken(), usize::MAX);
+    world.place("by-rule", two_apples());
+    let run = json!({"runDate": "2026-07-02", "status": "TRIGGERED", "reason": null,
+        "orders": [{"orderId": "by-rule", "symbol": "AAPL", "orderSide": "BUY",
+            "status": "ORDERED", "reason": null}]});
+    world.runs.insert(second, vec![run]);
+    drop(world);
+    screen.wait_rule("다른 것", RuleState::Done);
+}
+
+#[test]
+fn a_strategy_that_was_deleted_elsewhere_and_cant_be_read_is_looked_for_in_the_orders() {
+    for has_ordered in [true, false] {
+        let screen = Screen::live();
+        create(&screen, cross("지워진 것"));
+        let mut world = screen.server.world();
+        let id = world.strategies[0]["strategyId"].as_str().unwrap();
+        let runs = format!("{STRATEGIES}/{id}/runs");
+        let unknown = Act::Say(404, refusal("strategy-not-found"));
+        world.trouble("GET", &runs, unknown, usize::MAX);
+        world.strategies[0]["status"] = json!("DELETED");
+        if has_ordered {
+            world.place("by-rule", two_apples());
+        }
+        drop(world);
+        screen.hear(
+            "규칙이 멈춤: '지워진 것': 토스증권에서 삭제되어 멈췄습니다. 직전에 주문했는지 \
+             확인하고 있습니다",
+        );
+        if has_ordered {
+            screen.hear("규칙 실행: '지워진 것': 매수 2주 주문을 보냈습니다");
+            screen.wait_rule("지워진 것", RuleState::Done);
+        } else {
+            screen.hear("규칙 확인: '지워진 것': 직전에 낸 주문이 없는 것을 확인했습니다");
+            screen.wait_rule("지워진 것", RuleState::Paused);
+        }
     }
 }
 
