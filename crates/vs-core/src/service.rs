@@ -60,6 +60,9 @@ pub enum Command {
     CancelAi(AiJobId),
     /// Looks for the tool and whether the user is signed in, too.
     SetAi(AiSettings),
+    /// The [`crate::AiModel::id`] that answers from now on, for one tool. Answered with
+    /// [`Event::AiModels`].
+    SetAiModel(AiTool, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +96,7 @@ pub enum Event {
     /// [`Link::Missing`] means that the tool isn't installed.
     AiLink(AiTool, Link),
     AiSettings(AiSettings),
+    AiModels(AiTool, AiModels),
     /// A job has started, ended or failed.
     Ai(AiJob),
     Accounts(Vec<Account>, Option<i64>),

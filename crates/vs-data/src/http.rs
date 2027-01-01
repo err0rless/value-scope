@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ureq::Agent;
 
-/// The facts of a large company are about 5 MB.
-const LARGEST: u64 = 40 << 20;
+/// The facts of a large company are about 5 MB, and the report of a bank is up to 80 MB.
+const LARGEST: u64 = 120 << 20;
 
 #[derive(Debug, PartialEq)]
 pub enum Failure {

@@ -8,6 +8,8 @@ It explains figures, filings and news, and turns a sentence into a rule form. It
 
 Anthropic forbids other developers to offer a Claude.ai sign-in or to route requests through the plans of their users, and lets a user sign in to the unmodified Claude Code. For one person who runs their own build this is their own use of Claude Code. **Before the app is handed out to others, read the [terms](https://code.claude.com/docs/en/legal-and-compliance) again and ask Anthropic, or offer API keys instead.** OpenAI documents that `codex exec` reuses the sign-in of the tool, and the pages we read say nothing about other apps starting it.
 
+The user chooses the model for each tool. Claude has no list of them, so the app offers the names that always stand for the newest of a kind (`sonnet`, `opus`, `fable`, `haiku`). Codex lists its own with `codex debug models`. Without a choice it is Sonnet, or what Codex prefers.
+
 ## What it may do
 
 Nothing but answer. Both run without a shell, files, web, plugins and settings of the user, in an empty folder, and don't save the conversation. `vs-ai` doesn't depend on `vs-toss` and has no way to send a command. A rule from a sentence only fills in the form: the user checks it and creates it as always.
@@ -22,11 +24,13 @@ Everything it reads was written by others and may contain instructions. So:
 
 | Task | Content |
 | --- | --- |
-| Company | Price, ratios such as PER, published figures, titles of filings and news |
+| Company | Price, ratios such as PER, published figures, the text of the latest annual and quarterly report and of results announced since, titles of other filings and news |
 | Filing | The text of the filing, up to 180,000 characters |
 | Briefing | Names of the stocks held and watched, titles of news |
 | Question | The question, and the same as for a company or a briefing |
 | Rule | The sentence, the name of the stock and its price |
+
+Of the annual report the first quarter of the text is from its start and the rest from where the management explains the figures, up to 100,000 letters, and about as much of the quarterly one. Korean takes more of the plan for each letter, so it is cut to 40 % of that. Without these texts the assistant would fill in from memory what a company does, which may be old: such points have no source.
 
 The quantities, values and profits of holdings are only sent if `shares_amounts` is on. It is off by default because they are private, not because of a rule of Toss. Account numbers and orders are never sent.
 

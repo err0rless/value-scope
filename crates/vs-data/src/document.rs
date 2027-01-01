@@ -4,11 +4,6 @@ use std::io::Read;
 
 use crate::news::plain;
 
-/// About 30,000 words of English. A whole annual report would be five times that.
-const LONGEST: usize = 180_000;
-/// What a report starts with: the company, the period and a summary.
-const START: usize = 30_000;
-
 /// Where the management explains the figures. The first one is in the table of contents.
 const HEART: &[&str] = &[
     "discussion and analysis of financial condition",
@@ -85,12 +80,32 @@ fn is_title(lower: &str, at: usize, words: &str) -> bool {
             || after.trim_start().starts_with("5.a"))
 }
 
-/// The start of a long text and the part that explains the figures.
-fn shortened(text: &str) -> String {
+/// Whether a sentence begins behind a title without a number. In the middle of one it is only
+/// a mention, and the reports of banks have many and no such title: they begin with what the
+/// management has to say.
+fn begins(text: &str, end: usize) -> bool {
+    let after = &text[end..];
+    let more = " and results of operations";
+    let has_more = after
+        .get(..more.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(more));
+    let after = if has_more {
+        &after[more.len()..]
+    } else {
+        after
+    };
+    after.trim_start().starts_with(char::is_uppercase)
+}
+
+/// The start of a long text and the part that explains the figures, with at most about so many
+/// letters. An annual report may have a million.
+fn shortened(text: &str, most: usize) -> String {
     let count = text.chars().count();
-    if count <= LONGEST {
+    if count <= most {
         return text.to_owned();
     }
+    // What a report starts with: the company, the period, its business or a summary.
+    let begin = most / 4;
     let lower = text.to_ascii_lowercase();
     let heart = HEART.iter().find_map(|words| {
         let places = lower.match_indices(words).map(|(at, _)| at);
@@ -99,7 +114,8 @@ fn shortened(text: &str) -> String {
         // Otherwise the last one that still has a good part of the text behind it.
         title.or_else(|| {
             places
-                .filter(|at| *at > START && *at < text.len() * 9 / 10)
+                .filter(|at| *at > begin && *at < text.len() * 9 / 10)
+                .filter(|at| !words.is_ascii() || begins(text, at + words.len()))
                 .last()
         })
     });
@@ -107,30 +123,30 @@ fn shortened(text: &str) -> String {
     match heart {
         Some(at) => format!(
             "{}\n[중략]\n{}\n[이하 생략]",
-            take(text, START),
-            take(&text[at..], LONGEST - START)
+            take(text, begin),
+            take(&text[at..], most - begin)
         ),
-        None => format!("{}\n[이하 생략]", take(text, LONGEST)),
+        None => format!("{}\n[이하 생략]", take(text, most)),
     }
 }
 
-pub fn read_page(bytes: &[u8]) -> Option<String> {
+pub fn read_page(bytes: &[u8], most: usize) -> Option<String> {
     let mut text = decoded(bytes);
     // `ix:header` holds figures for machines in reports to the SEC.
     for tag in ["style", "script", "ix:header"] {
         text = without(&text, tag);
     }
     let text = plain(&joined(&text));
-    (!text.is_empty()).then(|| shortened(&text))
+    (!text.is_empty()).then(|| shortened(&text, most))
 }
 
 /// OpenDART packs documents. The first file is the filing, the others are attachments.
-pub fn read_archive(bytes: &[u8]) -> Option<String> {
+pub fn read_archive(bytes: &[u8], most: usize) -> Option<String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
     let mut page = Vec::new();
     let file = archive.by_index(0).ok()?;
     file.take(60 << 20).read_to_end(&mut page).ok()?;
-    read_page(&page)
+    read_page(&page, most)
 }
 
 /// The press release that comes with an announcement. The page itself often only names it.
@@ -155,16 +171,24 @@ pub fn press_release(index: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    const LONGEST: usize = 180_000;
+
     #[test]
     fn only_what_people_read_is_left() {
         let page = "<html><STYLE>p { color: red }</STYLE><ix:header><a>123</a></ix:header>\
                     <p>Revenue&nbsp;was <b>$5</b></p><script>x()</script></html>";
-        assert_eq!(read_page(page.as_bytes()).unwrap(), "Revenue was $5");
+        assert_eq!(
+            read_page(page.as_bytes(), LONGEST).unwrap(),
+            "Revenue was $5"
+        );
         let split = "<td><b>FINAN</b><SPAN style='x'>CIAL</SPAN></td><td>1</td><br/>a < b";
-        assert_eq!(read_page(split.as_bytes()).unwrap(), "FINANCIAL 1 a < b");
+        assert_eq!(
+            read_page(split.as_bytes(), LONGEST).unwrap(),
+            "FINANCIAL 1 a < b"
+        );
         let (old, _, _) = encoding_rs::EUC_KR.encode("<p>유상증자 결정</p>");
-        assert_eq!(read_page(&old).unwrap(), "유상증자 결정");
-        assert_eq!(read_page(b"<p></p>"), None);
+        assert_eq!(read_page(&old, LONGEST).unwrap(), "유상증자 결정");
+        assert_eq!(read_page(b"<p></p>", LONGEST), None);
     }
 
     #[test]
@@ -172,7 +196,7 @@ mod tests {
         let heart = "Management's Discussion and Analysis of Financial Condition";
         let filler = "word ".repeat(60_000);
         let text = format!("Cover {heart} 30 {filler} {heart} Sales rose. {filler}");
-        let short = shortened(&text);
+        let short = shortened(&text, LONGEST);
         assert!(short.chars().count() < LONGEST + 100);
         assert!(short.starts_with("Cover"));
         assert!(short.contains("Sales rose."));
@@ -187,13 +211,27 @@ mod tests {
             "Item 2. {title} 28 {filler} see “{title}” {filler} ITEM 2. {title} Sales rose. {filler} \
              as defined in Item 7. {title}—Overview {filler} refer to Part II, Item 7. {title} in our report"
         );
-        assert!(shortened(&text).contains("Sales rose."));
+        assert!(shortened(&text, LONGEST).contains("Sales rose."));
         let title = "Operating and Financial Review and Prospects";
         let text = format!(
             "Item 5. {title} 72 {filler} {filler} ITEM 5. {title} 5.A Results Sales rose. {filler} \
              see “Item 5. {title} — 5.A Results”"
         );
-        assert!(shortened(&text).contains("Sales rose."));
+        assert!(shortened(&text, LONGEST).contains("Sales rose."));
+    }
+
+    #[test]
+    fn a_report_that_begins_with_the_explanation_is_kept_from_the_start() {
+        let filler = "word ".repeat(60_000);
+        let text = format!(
+            "Executive Summary Profits rose. {filler} statements in Management’s Discussion and \
+             Analysis of Financial Condition and Results of Operations, are “forward-looking” {filler}"
+        );
+        let short = shortened(&text, LONGEST);
+        assert!(short.starts_with("Executive Summary Profits rose."));
+        assert!(!short.contains("[중략]"));
+        let korean = format!("표지 {filler} IV. 이사의 경영진단 및 분석의견 매출 증가 {filler}");
+        assert!(shortened(&korean, LONGEST).contains("매출 증가"));
     }
 
     /// Shows what is kept of the pages of `real_reports`:
@@ -203,7 +241,7 @@ mod tests {
     fn reports_look() {
         let pages = std::fs::read_dir(std::env::var("VS_PAGES").unwrap()).unwrap();
         for path in pages.map(|page| page.unwrap().path()) {
-            let text = read_page(&std::fs::read(&path).unwrap()).unwrap();
+            let text = read_page(&std::fs::read(&path).unwrap(), LONGEST).unwrap();
             let heart = text.split_once("[중략]\n").map(|(_, heart)| heart);
             let heart = heart.map(|heart| heart.chars().take(150).collect::<String>());
             println!("{:?} {} {heart:?}", path.file_name().unwrap(), text.len());

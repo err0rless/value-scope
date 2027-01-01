@@ -203,11 +203,12 @@ impl Dart<'_> {
         Ok(filings(all, symbol))
     }
 
-    /// The filing itself. `number` is the one it was received under.
-    pub fn document(&self, number: &str) -> Result<String, Trouble> {
+    /// The filing itself, with at most about so many letters. `number` is the one it was
+    /// received under.
+    pub fn document(&self, number: &str, most: usize) -> Result<String, Trouble> {
         let url = self.url("document.xml", &format!("&rcept_no={number}"));
         let bytes = self.http.get(&url, self.agent)?;
-        document::read_archive(&bytes).ok_or(Trouble::Empty)
+        document::read_archive(&bytes, most).ok_or(Trouble::Empty)
     }
 
     /// The notes only add detail, so nothing fails without them.
@@ -713,6 +714,7 @@ impl Reports {
             .into(),
             as_of: span(month.0, 1, month.1).map(|(_, last)| last),
             notes,
+            is_behind: false,
         }
     }
 }

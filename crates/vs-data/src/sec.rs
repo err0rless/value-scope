@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use vs_core::{Currency, Figures, Filing, FilingKind, Origin, Symbol};
 
+use crate::instance;
 use crate::statements::{Statements, UNKNOWN_EBITDA, add, derive, subtract};
 
 #[derive(Deserialize)]
@@ -33,6 +34,76 @@ struct Fact {
     filed: Option<NaiveDate>,
     #[serde(default)]
     form: String,
+}
+
+/// A periodic report with a file for machines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    form: String,
+    /// The last day that it covers.
+    pub end: NaiveDate,
+    filed: NaiveDate,
+    pub url: String,
+}
+
+/// Companies file four a year. Older ones are in the collection for sure.
+const LATE: usize = 4;
+
+impl Facts {
+    /// Reports that the collection of the SEC lacks, newest first. It has gone without those
+    /// of Citigroup for a whole year, although each of them is there.
+    pub fn missing(&self, reports: &[Report]) -> Vec<Report> {
+        let Some(gaap) = self.facts.get("us-gaap") else {
+            return Vec::new();
+        };
+        let income = INCOME.iter().filter_map(|name| gaap.get(*name));
+        let facts = income.flat_map(|concept| concept.units.values().flatten());
+        let Some(last) = facts.map(|fact| fact.end).max() else {
+            return Vec::new();
+        };
+        let missing = reports.iter().filter(|report| {
+            let is_new = report.end > last && !near(report.end, last, 8);
+            is_new && (report.end - last).num_days() < 400
+        });
+        missing.take(LATE).cloned().collect()
+    }
+
+    /// Adds what the file of a report says about the company as a whole. Returns whether
+    /// there was anything.
+    pub fn add(&mut self, report: &Report, file: &str) -> bool {
+        let is_wanted = |name: &str| name.starts_with("us-gaap:") || name.starts_with("dei:");
+        let mut has_any = false;
+        for fact in instance::facts(file, is_wanted) {
+            let unit = match fact.unit.as_deref() {
+                Some("iso4217:USD") => "USD",
+                Some("shares" | "xbrli:shares") => "shares",
+                _ => continue,
+            };
+            let (Some(end), true) = (fact.context.end, fact.context.members.is_empty()) else {
+                continue;
+            };
+            let Some((kind, name)) = fact.name.split_once(':') else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str(&fact.value.to_string()) else {
+                continue;
+            };
+            let concepts = self.facts.entry(kind.to_owned()).or_default();
+            let concept = concepts.entry(name.to_owned()).or_insert_with(|| Concept {
+                units: HashMap::new(),
+            });
+            let facts = concept.units.entry(unit.to_owned()).or_default();
+            facts.push(Fact {
+                start: fact.context.start,
+                end,
+                val,
+                filed: Some(report.filed),
+                form: report.form.clone(),
+            });
+            has_any |= end == report.end;
+        }
+        has_any
+    }
 }
 
 /// From the first to the last day.
@@ -421,6 +492,7 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
         source: "SEC EDGAR".into(),
         as_of: Some(end),
         notes,
+        is_behind: false,
     })
 }
 
@@ -437,6 +509,28 @@ impl Submissions {
         let plain = |ticker: &str| ticker.replace(['.', '/'], "-");
         let mut tickers = self.tickers.iter().flatten();
         self.tickers.is_empty() || tickers.any(|t| plain(t) == plain(symbol.as_str()))
+    }
+
+    /// The latest annual and quarterly reports, newest first.
+    pub fn reports(&self, cik: u32) -> Vec<Report> {
+        let all = &self.filings.recent;
+        let report = |(i, form): (usize, &String)| {
+            let is_periodic = matches!(form.as_str(), "10-K" | "10-Q" | "20-F" | "40-F");
+            if !is_periodic || *all.is_inline_xbrl.get(i)? != 1 {
+                return None;
+            }
+            // `c-20260930.htm` comes with `c-20260930_htm.xml`.
+            let name = all.primary_document.get(i)?.strip_suffix(".htm")?;
+            let file = format!("{name}_htm.xml");
+            Some(Report {
+                form: form.clone(),
+                end: all.report_date.get(i)?.parse().ok()?,
+                filed: all.filing_date.get(i)?.parse().ok()?,
+                url: address(cik, all.accession_number.get(i)?, &file),
+            })
+        };
+        let all = all.form.iter().enumerate();
+        all.filter_map(report).take(2 * LATE).collect()
     }
 }
 
@@ -455,6 +549,15 @@ struct Columns {
     items: Vec<String>,
     #[serde(default)]
     primary_document: Vec<String>,
+    #[serde(default)]
+    report_date: Vec<String>,
+    #[serde(default, rename = "isInlineXBRL")]
+    is_inline_xbrl: Vec<u8>,
+}
+
+fn address(cik: u32, number: &str, file: &str) -> String {
+    let folder = number.replace('-', "");
+    format!("https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{file}")
 }
 
 /// Newest first.
@@ -462,7 +565,7 @@ pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filin
     let all = submissions.filings.recent;
     let text = |column: &Vec<String>, i: usize| column.get(i).cloned().unwrap_or_default();
     let mut filings = Vec::new();
-    let mut insiders = 0;
+    let (mut insiders, mut prospectuses) = (0, 0);
     for (i, form) in all.form.iter().enumerate() {
         let (Some(number), Some(date)) = (all.accession_number.get(i), all.filing_date.get(i))
         else {
@@ -477,7 +580,13 @@ pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filin
                 continue;
             }
         }
-        let folder = number.replace('-', "");
+        // Banks sell dozens of notes a day, each with a document of its own.
+        if form.starts_with("424B") || form == "FWP" {
+            prospectuses += 1;
+            if prospectuses > 5 {
+                continue;
+            }
+        }
         let document = text(&all.primary_document, i);
         filings.push(Filing {
             id: number.clone(),
@@ -488,9 +597,7 @@ pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filin
             source: "SEC".into(),
             submitter: None,
             form: Some(form.clone()),
-            url: Some(format!(
-                "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{document}"
-            )),
+            url: Some(address(cik, number, &document)),
             is_critical,
             origin: Origin::Live,
         });
@@ -623,6 +730,84 @@ mod tests {
         // The fourth quarter is never reported alone.
         let quarter = s.quarters.iter().find(|q| q.period == "2025.12").unwrap();
         assert_eq!(quarter.net_income, Some(dec!(30)));
+    }
+
+    #[test]
+    fn reports_that_the_collection_lacks_are_read_from_their_own_files() {
+        let submissions: Submissions = serde_json::from_value(json!({
+            "tickers": ["C"],
+            "filings": { "recent": {
+                "accessionNumber": ["1-26-4", "1-26-3", "1-26-2", "1-26-1"],
+                "filingDate": ["2026-12-31", "2026-11-05", "2026-08-06", "2026-02-20"],
+                "reportDate": ["", "2026-09-30", "2026-06-30", "2025-12-31"],
+                "form": ["424B2", "10-Q", "10-Q", "10-K"],
+                "primaryDocument": ["n.htm", "c-20260930.htm", "c-20260630.htm", "c-20251231.htm"],
+                "isInlineXBRL": [0, 1, 1, 1],
+            } },
+        }))
+        .unwrap();
+        let reports = submissions.reports(7);
+        assert_eq!(reports.len(), 3);
+        let income = usd(vec![
+            flow("2025-01-01", "2025-09-30", 70),
+            flow("2025-01-01", "2025-12-31", 100),
+        ]);
+        let mut facts = facts(json!({ "NetIncomeLoss": income }));
+        let missing = facts.missing(&reports);
+        assert_eq!(missing, reports[..2]);
+        assert_eq!(
+            missing[0].url,
+            "https://www.sec.gov/Archives/edgar/data/7/1263/c-20260930_htm.xml"
+        );
+
+        let context = |id: &str, period: &str, part: &str| {
+            format!(
+                "<context id=\"{id}\"><entity><identifier>7</identifier><segment>{part}</segment>\
+                 </entity><period>{period}</period></context>"
+            )
+        };
+        let so_far = "<startDate>2026-01-01</startDate><endDate>2026-09-30</endDate>";
+        let file = [
+            "<xbrl>",
+            &context("all", so_far, ""),
+            &context("part", so_far, "<x:explicitMember dimension=\"a\">c:Cards</x:explicitMember>"),
+            &context("own", so_far, "<x:typedMember dimension=\"c:Deal\"><c:deal>4</c:deal></x:typedMember>"),
+            &context("end", "<instant>2026-09-30</instant>", ""),
+            "<unit id=\"u\"><measure>iso4217:USD</measure></unit>",
+            "<unit id=\"each\"><divide><unitNumerator><measure>iso4217:USD</measure></unitNumerator>\
+             <unitDenominator><measure>shares</measure></unitDenominator></divide></unit>",
+            "<us-gaap:NetIncomeLoss contextRef=\"part\" unitRef=\"u\">1</us-gaap:NetIncomeLoss>",
+            "<us-gaap:NetIncomeLoss contextRef=\"own\" unitRef=\"u\">2</us-gaap:NetIncomeLoss>",
+            "<us-gaap:NetIncomeLoss contextRef=\"all\" unitRef=\"u\">90</us-gaap:NetIncomeLoss>",
+            "<us-gaap:Assets contextRef=\"end\" unitRef=\"u\">5000</us-gaap:Assets>",
+            "<us-gaap:Revenues contextRef=\"all\" unitRef=\"each\">3</us-gaap:Revenues>",
+            "</xbrl>",
+        ]
+        .concat();
+        assert!(facts.add(&missing[0], &file));
+        assert!(!facts.add(&missing[1], "<xbrl></xbrl>"));
+        assert!(facts.missing(&reports).is_empty());
+        let s = statements(facts, &Symbol::new("C")).unwrap();
+        assert_eq!(s.as_of, NaiveDate::from_ymd_opt(2026, 9, 30));
+        assert_eq!(s.latest.net_income, Some(dec!(120)));
+        assert_eq!(s.latest.revenue, None);
+        assert_eq!(s.assets, Some(dec!(5000)));
+    }
+
+    #[test]
+    fn notes_of_a_bank_dont_push_out_its_reports() {
+        let count = 200;
+        let mut forms = vec!["424B2"; count];
+        forms.push("10-Q");
+        let submissions = serde_json::from_value(json!({ "filings": { "recent": {
+            "accessionNumber": vec!["1"; count + 1],
+            "filingDate": vec!["2026-12-31"; count + 1],
+            "form": forms,
+        } } }))
+        .unwrap();
+        let filings = filings(submissions, &Symbol::new("C"), 7);
+        assert_eq!(filings.len(), 6);
+        assert_eq!(filings[5].form.as_deref(), Some("10-Q"));
     }
 
     #[test]

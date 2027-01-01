@@ -411,6 +411,7 @@ pub fn long_answer() -> AiAnswer {
     };
     AiAnswer {
         tool: AiTool::Claude,
+        model: Some("Opus".into()),
         summary: "데이터센터용 GPU가 매출의 대부분을 만들고 있으며, 최근 4분기 매출과 이익이 모두 크게 늘었습니다. 고객이 몇 곳에 몰려 있는 점은 확인이 필요합니다.".into(),
         sections: vec![
             section(
@@ -474,6 +475,7 @@ pub fn endless_answer() -> AiAnswer {
     };
     AiAnswer {
         tool: AiTool::Codex,
+        model: Some("Opus".into()),
         summary: text(800),
         sections: (0..10)
             .map(|i| AiSection {
@@ -500,6 +502,7 @@ pub fn bare_answer() -> AiAnswer {
     };
     AiAnswer {
         tool: AiTool::Codex,
+        model: Some("Opus".into()),
         summary: "자료에 답이 없습니다.".into(),
         sections: vec![AiSection {
             title: "확인한 것".into(),

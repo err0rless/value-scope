@@ -37,10 +37,10 @@ impl Engine {
             let (library, sender, wake) = (library.clone(), sender.clone(), wake.clone());
             Assistant::start(
                 settings.dir.clone(),
-                Arc::new(move |filing| {
+                Arc::new(move |filing, most| {
                     let research = library.get().and_then(Weak::upgrade);
                     let research = research.ok_or("앱을 시작하는 중입니다.")?;
-                    research.read_filing(filing)
+                    research.read_filing(filing, most)
                 }),
                 Arc::new(move |event| {
                     let _ = sender.send(event);
@@ -168,6 +168,76 @@ mod tests {
         }
         drop(engine);
         assert!(alive.upgrade().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the assistant says about a company, with its newest reports:
+    /// `VS_SEC_CONTACT=… VS_STOCKS=C VS_MODEL=opus cargo test -p vs-engine companies_are -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet and the real tools"]
+    fn companies_are_explained() {
+        let var = |name| std::env::var(name).unwrap();
+        let dir = std::env::temp_dir().join(format!("value-scope-co-{}", std::process::id()));
+        let settings = Settings {
+            dir: dir.clone(),
+            dart_key: None,
+            keep_key: Box::new(|_| Ok(())),
+        };
+        let engine = Engine::start(settings, |_| Box::new(|_| {}), || {});
+        let symbol = Symbol::new(var("VS_STOCKS"));
+        engine.send(Command::SetSecContact(var("VS_SEC_CONTACT")));
+        engine.send(Command::SetAi(vs_core::AiSettings {
+            tool: Some(vs_core::AiTool::Claude),
+            shares_amounts: false,
+        }));
+        engine.send(Command::Open(symbol.clone()));
+        let started = Instant::now();
+        let mut store = vs_core::Store::default();
+        let mut is_asked = false;
+        let answer = loop {
+            assert!(started.elapsed() < Duration::from_secs(400), "too slow");
+            for event in engine.poll() {
+                store.apply(event);
+            }
+            let models = store.ai_models.get(&vs_core::AiTool::Claude);
+            let has_models = models.is_some_and(|models| !models.all.is_empty());
+            if !is_asked && has_models && store.filings.contains_key(&symbol) {
+                is_asked = true;
+                engine.send(Command::SetAiModel(
+                    vs_core::AiTool::Claude,
+                    var("VS_MODEL"),
+                ));
+                engine.send(Command::AskAi(1, AiTask::Company(symbol.clone())));
+            }
+            match store.ai_jobs.first().map(|job| job.state.clone()) {
+                Some(AiState::Done(answer)) => break answer,
+                Some(AiState::Failed(why)) => panic!("{why}"),
+                _ => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        let points = answer.sections.iter().flat_map(|section| &section.points);
+        let bare = points.clone().filter(|point| point.sources.is_empty());
+        println!(
+            "{:?} {:?}\n{}",
+            started.elapsed(),
+            answer.model,
+            answer.summary
+        );
+        for section in &answer.sections {
+            println!("# {}", section.title);
+            for point in &section.points {
+                println!("- {} {:?}", point.text, point.sources);
+            }
+        }
+        for (i, source) in answer.sources.iter().enumerate().take(6) {
+            println!("[{i}] {}", source.title);
+        }
+        println!(
+            "{} points, {} without a source",
+            points.count(),
+            bare.count()
+        );
+        drop(engine);
         let _ = std::fs::remove_dir_all(dir);
     }
 

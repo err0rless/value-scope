@@ -500,7 +500,8 @@ impl Core {
             | Command::SetSecContact(_)
             | Command::AskAi(..)
             | Command::CancelAi(_)
-            | Command::SetAi(_) => {}
+            | Command::SetAi(_)
+            | Command::SetAiModel(..) => {}
         }
     }
 

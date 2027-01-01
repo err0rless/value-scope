@@ -100,16 +100,28 @@ struct Desk<'a> {
     /// Or why there are none.
     statements: HashMap<Symbol, (Instant, Result<Statements, String>)>,
     filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
-    /// The number of a company at the SEC and its filings.
-    american: HashMap<Symbol, (Instant, u32, Vec<Filing>)>,
+    american: HashMap<Symbol, (Instant, American)>,
     /// The stock and price on screen.
     shown: Option<(Symbol, Option<Decimal>, Instant)>,
+}
+
+/// A company at the SEC.
+#[derive(Clone)]
+struct American {
+    cik: u32,
+    filings: Vec<Filing>,
+    reports: Vec<sec::Report>,
 }
 
 #[derive(Deserialize)]
 struct Listed {
     cik_str: u32,
     ticker: String,
+}
+
+/// Whether there is nothing newer to get.
+fn is_whole(found: &Result<Statements, String>) -> bool {
+    found.as_ref().is_ok_and(|s| !s.is_behind)
 }
 
 fn trouble(source: &str, failure: &Failure) -> String {
@@ -121,6 +133,27 @@ fn trouble(source: &str, failure: &Failure) -> String {
         Failure::Status(404) => format!("{source}에 이 기업의 자료가 없습니다."),
         Failure::Status(code) => format!("{source}가 응답하지 않습니다 ({code})."),
         Failure::Malformed => format!("{source}의 응답을 읽지 못했습니다."),
+    }
+}
+
+impl<'a> Desk<'a> {
+    fn new(settings: Settings, emit: &'a Emit) -> Self {
+        let dir = settings.dir.clone();
+        Self {
+            emit,
+            http: Http::new(),
+            kept: read(&dir.join("research.json")).unwrap_or_default(),
+            cache: Cache(dir.join("cache")),
+            settings,
+            stocks: HashMap::new(),
+            quotes: HashMap::new(),
+            open: None,
+            companies: None,
+            statements: HashMap::new(),
+            filings: HashMap::new(),
+            american: HashMap::new(),
+            shown: None,
+        }
     }
 }
 
@@ -149,9 +182,9 @@ impl Desk<'_> {
                 // What has just been loaded is fresh enough.
                 let is_fresh = |at: &Instant| at.elapsed() < Duration::from_secs(60);
                 self.filings.retain(|_, (at, _)| is_fresh(at));
-                self.american.retain(|_, (at, ..)| is_fresh(at));
+                self.american.retain(|_, (at, _)| is_fresh(at));
                 self.statements
-                    .retain(|_, (at, found)| found.is_ok() || is_fresh(at));
+                    .retain(|_, (at, found)| is_whole(found) || is_fresh(at));
                 self.shown = None;
             }
             Input::Command(Command::SaveDartKey(key)) => self.save_key(key),
@@ -170,12 +203,12 @@ impl Desk<'_> {
             Input::Command(Command::SetSecContact(contact)) => {
                 self.kept.sec_contact = contact.trim().to_owned();
                 write(&self.settings.dir.join("research.json"), &self.kept);
-                self.statements.retain(|_, (_, found)| found.is_ok());
+                self.statements.retain(|_, (_, found)| is_whole(found));
                 self.shown = None;
             }
-            Input::Read(filing, answer) => {
+            Input::Read(filing, most, answer) => {
                 // The one who asked may have given up.
-                let _ = answer.send(self.read_filing(&filing));
+                let _ = answer.send(self.read_filing(&filing, most));
             }
             Input::Seen(Event::Stock(stock)) => {
                 self.stocks.insert(stock.symbol.clone(), stock);
@@ -328,21 +361,62 @@ impl Desk<'_> {
     }
 
     /// The number of a company, and what it filed lately.
-    fn american(&mut self, symbol: &Symbol) -> Result<(u32, Vec<Filing>), String> {
-        if let Some((at, cik, filings)) = self.american.get(symbol)
+    fn american(&mut self, symbol: &Symbol) -> Result<American, String> {
+        if let Some((at, company)) = self.american.get(symbol)
             && at.elapsed() < FILINGS_LAST
         {
-            return Ok((*cik, filings.clone()));
+            return Ok(company.clone());
         }
         let cik = self.cik(symbol)?;
         let found: sec::Submissions = self.ask_sec(&format!("submissions/CIK{cik:010}.json"))?;
         if !found.is_of(symbol) {
             return Err(NO_CIK.into());
         }
-        let filings = sec::filings(found, symbol, cik);
+        let company = American {
+            cik,
+            reports: found.reports(cik),
+            filings: sec::filings(found, symbol, cik),
+        };
         self.american
-            .insert(symbol.clone(), (Instant::now(), cik, filings.clone()));
-        Ok((cik, filings))
+            .insert(symbol.clone(), (Instant::now(), company.clone()));
+        Ok(company)
+    }
+
+    /// What the SEC has collected, and what only the reports themselves say.
+    fn american_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
+        let American { cik, reports, .. } = self.american(symbol)?;
+        let path = format!("api/xbrl/companyfacts/CIK{cik:010}.json");
+        let mut facts: sec::Facts = self.ask_sec(&path)?;
+        let mut unread = None;
+        for report in facts.missing(&reports) {
+            let file = self.sec_document(&report.url);
+            let file = file.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            if !file.is_ok_and(|file| facts.add(&report, &file)) {
+                unread.get_or_insert(report.end);
+            }
+        }
+        let mut statements = sec::statements(facts, symbol)?;
+        if let Some(end) = unread {
+            let day = end.format("%Y년 %-m월");
+            let help = if self.kept.sec_contact.is_empty() {
+                " 설정에서 SEC 연락처를 입력하면 보고서에서 직접 읽습니다."
+            } else {
+                ""
+            };
+            let note = format!("{day}까지의 보고서가 나왔지만 수치를 읽지 못했습니다.{help}");
+            statements.notes.insert(0, note);
+            statements.is_behind = true;
+        }
+        Ok(statements)
+    }
+
+    /// Unlike the figures, documents are only for those who say how to reach them.
+    fn sec_document(&self, url: &str) -> Result<Vec<u8>, String> {
+        if self.kept.sec_contact.is_empty() {
+            return Err(NO_CONTACT.into());
+        }
+        let found = self.http.get(url, &agent(&self.kept.sec_contact));
+        found.map_err(|f| trouble("SEC", &f))
     }
 
     fn load_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
@@ -352,7 +426,7 @@ impl Desk<'_> {
         if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
             return Err(NO_KEY.into());
         }
-        let name = format!("statements-{symbol}");
+        let name = format!("reports-{symbol}");
         if let Some(statements) = self.cache.get(&name, STATEMENTS_LAST) {
             return Ok(statements);
         }
@@ -361,13 +435,11 @@ impl Desk<'_> {
                 let today = now().date_naive();
                 self.with_dart(symbol, |dart, code| dart.statements(code, today))?
             }
-            Country::Us => {
-                let (cik, _) = self.american(symbol)?;
-                let facts = self.ask_sec(&format!("api/xbrl/companyfacts/CIK{cik:010}.json"))?;
-                sec::statements(facts, symbol)?
-            }
+            Country::Us => self.american_statements(symbol)?,
         };
-        self.cache.put(&name, &statements);
+        if !statements.is_behind {
+            self.cache.put(&name, &statements);
+        }
         Ok(statements)
     }
 
@@ -377,44 +449,39 @@ impl Desk<'_> {
                 let today = now().date_naive();
                 self.with_dart(symbol, |dart, code| dart.filings(code, symbol, today))
             }
-            Country::Us => self.american(symbol).map(|(_, filings)| filings),
+            Country::Us => self.american(symbol).map(|company| company.filings),
         }
     }
 
-    fn read_filing(&mut self, filing: &Filing) -> Result<String, String> {
+    fn read_filing(&mut self, filing: &Filing, most: usize) -> Result<String, String> {
         if filing.origin == Origin::Sample {
             return Err("예시 공시라서 원문이 없습니다.".into());
         }
         match filing.source.as_str() {
             "DART" if filing.id.bytes().all(|b| b.is_ascii_digit()) => {
-                self.with_dart(&filing.symbol, |dart, _| dart.document(&filing.id))
+                self.with_dart(&filing.symbol, |dart, _| dart.document(&filing.id, most))
             }
-            "SEC" => self.read_american_filing(filing),
+            "SEC" => self.read_american_filing(filing, most),
             _ => Err("원문을 제공하지 않는 공지입니다.".into()),
         }
     }
 
-    fn read_american_filing(&self, filing: &Filing) -> Result<String, String> {
+    fn read_american_filing(&self, filing: &Filing, most: usize) -> Result<String, String> {
         let url = filing
             .url
             .as_deref()
             .filter(|url| url.starts_with("https://www.sec.gov/"));
         let url = url.ok_or("공시 원문의 주소를 알 수 없습니다.")?;
-        // Unlike the figures, documents are only for those who say how to reach them.
-        if self.kept.sec_contact.is_empty() {
-            return Err(NO_CONTACT.into());
-        }
-        let agent = agent(&self.kept.sec_contact);
-        let get = |url: &str| self.http.get(url, &agent).map_err(|f| trouble("SEC", &f));
+        let get = |url: &str| self.sec_document(url);
         let unreadable = "공시 원문에서 글을 찾지 못했습니다.";
-        let mut text = document::read_page(&get(url)?).ok_or(unreadable)?;
+        let mut text = document::read_page(&get(url)?, most).ok_or(unreadable)?;
         if matches!(filing.form.as_deref(), Some("8-K" | "8-K/A" | "6-K"))
             && let Some((folder, _)) = url.rsplit_once('/')
         {
             let release = get(&format!("{folder}/index.json")).ok();
             let release = release.and_then(|index| document::press_release(&index));
             let release = release.and_then(|name| get(&format!("{folder}/{name}")).ok());
-            if let Some(release) = release.and_then(|page| document::read_page(&page)) {
+            if let Some(release) = release.and_then(|page| document::read_page(&page, most)) {
                 text = format!("{text}\n\n[첨부 보도자료]\n{release}");
             }
         }
@@ -451,8 +518,8 @@ impl Desk<'_> {
         {
             return self.tell(Event::Fundamentals(Box::new(sample)));
         }
-        let is_fresh = |(at, found): &(Instant, Result<_, _>)| {
-            let lasts = if found.is_ok() {
+        let is_fresh = |(at, found): &(Instant, Result<Statements, String>)| {
+            let lasts = if is_whole(found) {
                 STATEMENTS_LAST
             } else {
                 HOUR / 6
@@ -501,22 +568,7 @@ impl Desk<'_> {
 }
 
 pub fn run(settings: Settings, inbox: &Receiver<Input>, emit: &Emit) {
-    let dir = settings.dir.clone();
-    let mut desk = Desk {
-        emit,
-        http: Http::new(),
-        kept: read(&dir.join("research.json")).unwrap_or_default(),
-        cache: Cache(dir.join("cache")),
-        settings,
-        stocks: HashMap::new(),
-        quotes: HashMap::new(),
-        open: None,
-        companies: None,
-        statements: HashMap::new(),
-        filings: HashMap::new(),
-        american: HashMap::new(),
-        shown: None,
-    };
+    let mut desk = Desk::new(settings, emit);
     match desk.settings.dart_key.clone() {
         Some(key) => {
             desk.link(Source::Dart, Link::Connecting);
@@ -602,6 +654,64 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What is known of companies, and whether that is up to date:
+    /// `VS_SEC_CONTACT=… VS_STOCKS="C AAPL" cargo test -p vs-data real_figures -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet"]
+    fn real_figures_are_up_to_date() {
+        let var = |name| std::env::var(name).unwrap();
+        let dir = std::env::temp_dir().join(format!("value-scope-new-{}", std::process::id()));
+        let emit: Emit = Arc::new(|_| {});
+        let mut desk = Desk::new(
+            Settings {
+                dir: dir.clone(),
+                dart_key: None,
+                keep_key: Box::new(|_| Ok(())),
+            },
+            &emit,
+        );
+        desk.kept.sec_contact = var("VS_SEC_CONTACT");
+        for symbol in var("VS_STOCKS").split(' ').map(Symbol::new) {
+            let started = Instant::now();
+            let s = desk.load_statements(&symbol).unwrap();
+            let company = desk.american(&symbol).unwrap();
+            let forms = company.filings.iter().filter_map(|f| f.form.as_deref());
+            println!(
+                "{symbol} {:?} as of {:?}, reports to {:?}, {} filings {:?}\n  {:?}\n  {:?}\n  {:?}",
+                started.elapsed(),
+                s.as_of,
+                company.reports.first().map(|r| r.end),
+                company.filings.len(),
+                forms.take(12).collect::<Vec<_>>(),
+                s.latest,
+                s.quarters
+                    .iter()
+                    .map(|q| (&q.period, q.revenue, q.net_income))
+                    .collect::<Vec<_>>(),
+                s.notes,
+            );
+            assert!(!s.is_behind);
+            let newest = company.reports.first().unwrap().end;
+            assert!((newest - s.as_of.unwrap()).num_days().abs() <= 8);
+            for form in ["10-K", "10-Q"] {
+                let filing = company
+                    .filings
+                    .iter()
+                    .find(|f| f.form.as_deref() == Some(form));
+                let Some(filing) = filing else { continue };
+                let text = desk.read_filing(filing, 50_000).unwrap();
+                let heart = text.split_once("[중략]\n").map_or("-", |(_, heart)| heart);
+                let start = |text: &str| text.chars().take(300).collect::<String>();
+                println!(
+                    "  {form} {} letters\n    {}",
+                    text.chars().count(),
+                    start(heart)
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Keeps the latest annual and quarterly reports in a directory for `reports_look`:

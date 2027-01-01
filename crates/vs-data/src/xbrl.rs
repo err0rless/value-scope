@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 
 use chrono::NaiveDate;
-use quick_xml::events::{BytesStart, Event};
 use rust_decimal::Decimal;
+
+use crate::instance::{self, Context};
 
 /// Ways to say it, best first. All parts of one are needed.
 const WAYS: &[&[&str]] = &[
@@ -26,6 +27,11 @@ const WAYS: &[&[&str]] = &[
 ];
 const LEASES: &str = "DepreciationRightofuseAssets";
 
+fn known(name: &str) -> Option<&'static str> {
+    let all = WAYS.iter().copied().flatten().chain(&[LEASES]);
+    all.copied().find(|known| *known == name)
+}
+
 pub type Span = (NaiveDate, NaiveDate);
 
 /// What one report says, by way and period.
@@ -33,21 +39,6 @@ pub type Span = (NaiveDate, NaiveDate);
 pub struct Notes {
     ways: Vec<BTreeMap<Span, Decimal>>,
     leases: BTreeMap<Span, Decimal>,
-}
-
-#[derive(Default)]
-struct Context {
-    start: Option<NaiveDate>,
-    end: Option<NaiveDate>,
-    members: Vec<String>,
-}
-
-fn attribute(tag: &BytesStart, name: &[u8]) -> Option<String> {
-    let found = tag
-        .attributes()
-        .flatten()
-        .find(|a| a.key.as_ref() == name)?;
-    Some(String::from_utf8_lossy(&found.value).into_owned())
 }
 
 impl Notes {
@@ -65,57 +56,8 @@ impl Notes {
     }
 
     fn parse(text: &str, whole: bool) -> Self {
-        let mut reader = quick_xml::Reader::from_str(text);
-        let mut contexts: HashMap<String, Context> = HashMap::new();
-        let mut facts: Vec<(&str, String, Decimal)> = Vec::new();
-        let mut context: Option<(String, Context)> = None;
-        // The fact that is open, and the tag inside of a context.
-        let mut fact: Option<(&str, String)> = None;
-        let mut inner = Vec::new();
-        while let Ok(event) = reader.read_event() {
-            match event {
-                Event::Start(tag) => {
-                    let name = tag.local_name();
-                    if name.as_ref() == b"context" {
-                        context = attribute(&tag, b"id").map(|id| (id, Context::default()));
-                    } else if context.is_some() {
-                        inner = name.as_ref().to_vec();
-                    } else {
-                        let known = WAYS.iter().copied().flatten().chain(&[LEASES]);
-                        let wanted = known.copied().find(|w| w.as_bytes() == name.as_ref());
-                        fact = wanted.and_then(|w| Some((w, attribute(&tag, b"contextRef")?)));
-                    }
-                }
-                Event::Text(text) => {
-                    let Ok(text) = text.decode() else { continue };
-                    let text = text.trim();
-                    if let Some((_, context)) = &mut context {
-                        match inner.as_slice() {
-                            b"startDate" => context.start = text.parse().ok(),
-                            b"endDate" => context.end = text.parse().ok(),
-                            b"explicitMember" | b"typedMember" if !text.is_empty() => {
-                                let member = text.rsplit(':').next().unwrap_or(text);
-                                context.members.push(member.to_owned());
-                            }
-                            _ => {}
-                        }
-                    } else if let Some((name, at)) = fact.take()
-                        && let Ok(value) = text.parse()
-                    {
-                        facts.push((name, at, value));
-                    }
-                }
-                Event::End(tag) => {
-                    inner.clear();
-                    fact = None;
-                    if tag.local_name().as_ref() == b"context" {
-                        contexts.extend(context.take());
-                    }
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-        }
+        let local = |name: &str| name.rsplit(':').next().and_then(known);
+        let facts = instance::facts(text, |name| local(name).is_some());
 
         let group = if whole {
             "ConsolidatedMember"
@@ -123,13 +65,16 @@ impl Notes {
             "SeparateMember"
         };
         let mut values: HashMap<(&str, Span), Decimal> = HashMap::new();
-        for (name, at, value) in facts {
-            let Some(Context {
+        for fact in facts {
+            let Context {
                 start: Some(start),
                 end: Some(end),
                 members,
-            }) = contexts.get(&at)
+            } = &fact.context
             else {
+                continue;
+            };
+            let Some(name) = local(&fact.name) else {
                 continue;
             };
             // Anything else is only a part, such as one segment or kind of asset.
@@ -138,7 +83,9 @@ impl Notes {
                     .iter()
                     .all(|m| m == group || m == "ReportedAmountMember");
             if is_total {
-                values.entry((name, (*start, *end))).or_insert(value.abs());
+                values
+                    .entry((name, (*start, *end)))
+                    .or_insert(fact.value.abs());
             }
         }
         let ways = WAYS.iter().map(|parts| {

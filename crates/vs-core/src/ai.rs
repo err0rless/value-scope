@@ -32,6 +32,32 @@ pub struct AiSettings {
     pub shares_amounts: bool,
 }
 
+/// One of the models that a tool can answer with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiModel {
+    /// What the tool calls it.
+    pub id: String,
+    /// For the screen, such as `Opus`.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AiModels {
+    /// The default one first. Empty until the tool has said which there are.
+    pub all: Vec<AiModel>,
+    /// The [`AiModel::id`] that the user has chosen.
+    pub chosen: Option<String>,
+}
+
+impl AiModels {
+    /// The one that answers: what the user has chosen, as long as there is such a model.
+    pub fn current(&self) -> Option<&AiModel> {
+        let chosen = self.chosen.as_ref();
+        let chosen = chosen.and_then(|id| self.all.iter().find(|model| model.id == *id));
+        chosen.or(self.all.first())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AiTask {
     /// What a company does, how its figures changed, what speaks for it and against it.
@@ -69,6 +95,9 @@ pub struct AiSource {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiAnswer {
     pub tool: AiTool,
+    /// The name of the model, if that is known.
+    #[serde(default)]
+    pub model: Option<String>,
     /// One or two sentences.
     pub summary: String,
     pub sections: Vec<AiSection>,

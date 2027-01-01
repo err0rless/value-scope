@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use vs_core::{AiTool, Link};
+use vs_core::{AiModel, AiTool, Link};
 
-const LONGEST: Duration = Duration::from_secs(240);
+/// Large models read whole reports for minutes.
+const LONGEST: Duration = Duration::from_secs(480);
 const PAUSE: Duration = Duration::from_millis(60);
 
 /// What Codex could do besides answering. Names come and go, so only known ones are used.
@@ -187,9 +188,66 @@ pub fn check(tool: AiTool, folder: &Path) -> Link {
     }
 }
 
-/// Asks once. The answer has the shape of `schema`.
+/// Which models there are, the default one first.
+pub fn models(tool: AiTool, folder: &Path) -> Vec<AiModel> {
+    let model = |id: &str, name: &str| AiModel {
+        id: id.into(),
+        name: name.into(),
+    };
+    match tool {
+        // It has no list, but names that always stand for the newest of a kind.
+        AiTool::Claude => vec![
+            model("sonnet", "Sonnet"),
+            model("opus", "Opus"),
+            model("fable", "Fable"),
+            model("haiku", "Haiku"),
+        ],
+        AiTool::Codex => {
+            let Some(program) = find(tool) else {
+                return Vec::new();
+            };
+            let mut command = command(&program, folder);
+            command.args(["debug", "models"]);
+            let is_canceled = AtomicBool::new(false);
+            let output = run(command, None, Duration::from_secs(30), &is_canceled);
+            output.map_or(Vec::new(), |output| catalog(&output.text))
+        }
+    }
+}
+
+/// What Codex offers to people, in its order.
+fn catalog(text: &str) -> Vec<AiModel> {
+    let catalog: Value = serde_json::from_str(text.trim()).unwrap_or_default();
+    let all = catalog["models"].as_array().into_iter().flatten();
+    let mut all: Vec<(i64, AiModel)> = all
+        .filter(|model| model["visibility"] == "list")
+        .filter_map(|model| {
+            let id = model["slug"].as_str().filter(|id| is_id(id))?;
+            let name = model["display_name"].as_str().unwrap_or(id);
+            let known = AiModel {
+                id: id.into(),
+                name: name.chars().take(40).collect(),
+            };
+            Some((model["priority"].as_i64().unwrap_or(i64::MAX), known))
+        })
+        .collect();
+    all.sort_by_key(|(priority, _)| *priority);
+    all.into_iter().map(|(_, model)| model).take(30).collect()
+}
+
+/// It becomes an argument, so it can't be another option.
+pub fn is_id(id: &str) -> bool {
+    let is_plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.:/[]".contains(&b);
+    id.len() <= 80
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.bytes().all(is_plain)
+}
+
+/// Asks once. The answer has the shape of `schema`. Without a `model` the tool chooses.
+#[allow(clippy::too_many_arguments)]
 pub fn ask(
     tool: AiTool,
+    model: Option<&str>,
     folder: &Path,
     rules: &str,
     question: &str,
@@ -204,7 +262,8 @@ pub fn ask(
             command
                 .args(["-p", "--safe-mode", "--tools", "", "--strict-mcp-config"])
                 .args(["--setting-sources", "", "--no-session-persistence"])
-                .args(["--model", "sonnet", "--output-format", "json"])
+                .args(["--model", model.unwrap_or("sonnet")])
+                .args(["--output-format", "json"])
                 .args([
                     "--system-prompt",
                     rules,
@@ -239,6 +298,9 @@ pub fn ask(
                 ])
                 .args(["--json", "--output-schema"])
                 .arg(&file);
+            if let Some(model) = model {
+                command.args(["--model", model]);
+            }
             for name in known(&features) {
                 command.args(["--disable", name]);
             }
@@ -394,6 +456,21 @@ mod tests {
             panic!()
         };
         assert!(why.contains("한도"));
+    }
+
+    #[test]
+    fn models_are_listed_as_the_tool_offers_them() {
+        let list = json!({ "models": [
+            { "slug": "b", "display_name": "B", "visibility": "list", "priority": 2 },
+            { "slug": "hidden", "display_name": "H", "visibility": "hide", "priority": 1 },
+            { "slug": "--yolo", "display_name": "Y", "visibility": "list", "priority": 1 },
+            { "slug": "a", "display_name": "A", "visibility": "list", "priority": 1 },
+        ] });
+        let names = |text: &str| -> Vec<String> {
+            catalog(text).into_iter().map(|model| model.name).collect()
+        };
+        assert_eq!(names(&list.to_string()), ["A", "B"]);
+        assert!(names("error: unknown command").is_empty());
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub struct Store {
     pub limits: Limits,
     pub ai: AiSettings,
     pub ai_links: HashMap<AiTool, Link>,
+    pub ai_models: HashMap<AiTool, AiModels>,
     /// Newest first.
     pub ai_jobs: Vec<AiJob>,
 }
@@ -48,6 +49,9 @@ impl Store {
                 self.ai_links.insert(tool, link);
             }
             Event::AiSettings(settings) => self.ai = settings,
+            Event::AiModels(tool, models) => {
+                self.ai_models.insert(tool, models);
+            }
             Event::Ai(job) => match self.ai_jobs.iter_mut().find(|known| known.id == job.id) {
                 Some(known) => *known = job,
                 None => {

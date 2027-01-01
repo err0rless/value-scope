@@ -30,6 +30,8 @@ done
 - OpenDART only offers TLS with an RSA key exchange, which rustls refuses, so `vs-data` uses the TLS of the system (`libssl-dev` on Linux).
 - OpenDART takes about nine requests per company, and the SEC one of up to 5 MB. Results are kept for 12 hours in `cache/`.
 - With a sample price, the ratios are samples, too: a made-up price on real earnings would look real and be wrong.
+- The collection of the SEC (`companyfacts`) can lack reports: it had none of Citigroup for all of 2026, although each was filed. So the list of filings is compared with it, and up to four newer reports are read from their own XBRL file (`…_htm.xml`, about 1 MB each on the way) on `www.sec.gov`. If that fails, a note says which report is missing, and it is tried again within the hour.
+- Banks file dozens of prospectuses for notes every day. Only the newest five are listed, or nothing else would be.
 - The SEC knows companies by number. `ciks.tsv` has about 2,700 of them, from Wikidata, an open list of the S&P 500 and the SEC itself. Before a number is used, the SEC is asked whether the ticker still belongs to it. The rest comes from a list on `www.sec.gov`, which needs the contact address.
 - Foreign companies that don't report under US-GAAP in dollars, such as TSMC and Novo Nordisk, have filings but no figures.
 

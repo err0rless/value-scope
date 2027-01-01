@@ -27,6 +27,9 @@ pub struct Statements {
     pub source: String,
     pub as_of: Option<NaiveDate>,
     pub notes: Vec<String>,
+    /// A newer report is out, but could not be read.
+    #[serde(default)]
+    pub is_behind: bool,
 }
 
 pub const UNKNOWN_EBITDA: &str = "감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.";
@@ -170,6 +173,7 @@ mod tests {
             source: String::new(),
             as_of: None,
             notes: Vec::new(),
+            is_behind: false,
         }
     }
 

@@ -713,6 +713,36 @@ pub fn notable() -> Vec<Notable> {
 }
 
 /// What an assistant could say, for tests and pictures.
+pub fn ai_models(tool: AiTool) -> AiModels {
+    let all: &[(&str, &str)] = match tool {
+        AiTool::Claude => &[
+            ("sonnet", "Sonnet"),
+            ("opus", "Opus"),
+            ("fable", "Fable"),
+            ("haiku", "Haiku"),
+        ],
+        AiTool::Codex => &[
+            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+            ("gpt-6.2-astra", "GPT-6.2-Astra"),
+            ("gpt-6.2-sol", "GPT-6.2-Sol"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6.1-sol", "GPT-6.1-Sol"),
+            ("gpt-6-astra", "GPT-6-Astra"),
+            ("gpt-6-sol", "GPT-6-Sol"),
+            ("gpt-6-luna", "GPT-6-Luna"),
+            ("gpt-5.6-luna", "GPT-5.6-Luna"),
+        ],
+    };
+    let model = |(id, name): &(&str, &str)| AiModel {
+        id: (*id).into(),
+        name: (*name).into(),
+    };
+    AiModels {
+        all: all.iter().map(model).collect(),
+        chosen: None,
+    }
+}
+
 pub fn ai_answer(task: &AiTask) -> AiAnswer {
     let point = |text: &str, sources: &[usize]| AiPoint {
         text: text.into(),
@@ -737,6 +767,7 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
     };
     AiAnswer {
         tool: AiTool::Claude,
+        model: Some("Sonnet".into()),
         summary: "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.".into(),
         sections: vec![
             section(
@@ -982,6 +1013,8 @@ impl SampleService {
                 Event::AiLink(AiTool::Claude, Link::Connected),
                 Event::AiLink(AiTool::Codex, Link::Missing),
             ]);
+            let models = AiTool::ALL.map(|tool| Event::AiModels(tool, ai_models(tool)));
+            inner.events.extend(models);
         }
         service
     }
@@ -1217,6 +1250,13 @@ impl Service for SampleService {
                 inner.events.push(Event::Ai(job(answer)));
             }
             Command::SetAi(settings) => inner.events.push(Event::AiSettings(settings)),
+            Command::SetAiModel(tool, id) => {
+                let models = AiModels {
+                    chosen: Some(id),
+                    ..ai_models(tool)
+                };
+                inner.events.push(Event::AiModels(tool, models));
+            }
             Command::CancelAi(_)
             | Command::SaveTossKeys { .. }
             | Command::DeleteTossKeys
