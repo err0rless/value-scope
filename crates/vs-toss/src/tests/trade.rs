@@ -711,11 +711,13 @@ fn stopping_everything_cancels_what_it_can_and_tells_the_rest() {
     assert!(text.contains("미체결 주문 1건은 그대로"), "{text}");
     assert_eq!(seen.store.mode, TradeMode::Paper);
     drop(seen);
-    let status = |world: &super::server::World, i: usize| world.orders[i].status.clone();
+    let is = |order: &super::server::Order, status: &str| order.status == status;
+    screen
+        .server
+        .wait("the cancellation", |w| is(&w.orders[1], "CANCELED"));
     let world = screen.server.world();
-    assert_eq!(status(&world, 0), "PENDING");
-    assert_eq!(status(&world, 1), "CANCELED");
-    assert_eq!(status(&world, 2), "PENDING");
+    assert!(is(&world.orders[0], "PENDING"));
+    assert!(is(&world.orders[2], "PENDING"));
     drop(world);
     screen.send(Command::ConfirmOrder(ticket.id));
     screen.hear("거래 모드나 계좌, 연결이 바뀌었습니다");
@@ -733,9 +735,10 @@ fn an_order_on_its_way_is_taken_back_when_everything_stops() {
         .wait("the order", |w| !w.calls("POST", ORDERS).is_empty());
     screen.send(Command::StopAll);
     screen.hear("전체 중지 전에 보낸 주문의 취소를 요청했습니다");
-    let world = screen.server.world();
-    assert_eq!(world.orders.len(), 1);
-    assert_eq!(world.orders[0].status, "CANCELED");
+    screen
+        .server
+        .wait("the cancellation", |w| w.orders[0].status == "CANCELED");
+    assert_eq!(screen.server.world().orders.len(), 1);
 }
 
 #[test]

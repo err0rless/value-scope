@@ -6,6 +6,7 @@ mod link;
 mod market;
 mod rules;
 mod samples;
+mod schema;
 mod screen;
 mod server;
 mod socket;

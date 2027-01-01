@@ -15,6 +15,7 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
 use vs_core::{Country, INDICATORS, Secret, Time};
 
+use super::schema;
 use crate::client::{Addresses, Keys};
 use crate::hours::{new_york, trading_date};
 use crate::wire::{Fields, seoul};
@@ -29,6 +30,8 @@ pub const ACCOUNT: i64 = 3;
 pub const EVENING: &str = "2026-07-02T23:30:00+09:00";
 /// In the day market of America and the regular session of Korea.
 pub const MORNING: &str = "2026-07-02T10:00:00+09:00";
+/// How long a request is known by the id in it. Later the same one is a new order.
+const MEMORY: Span = Span::minutes(10);
 
 pub fn keys() -> Keys {
     Keys {
@@ -90,6 +93,8 @@ pub struct Order {
     pub filled: Decimal,
     pub average: Option<Decimal>,
     pub at: Time,
+    /// When the exchange was asked to cancel it.
+    leaving: Option<Instant>,
 }
 
 /// Everything the server knows. Tests change it as they need.
@@ -118,6 +123,10 @@ pub struct World {
     pub traded: HashMap<String, Time>,
     /// How many orders or rules fit on a page.
     pub page: usize,
+    /// Orders and rules that the lists don't have yet, although each can be read by its id.
+    pub hidden: HashSet<String>,
+    /// How long the exchange takes to cancel an order.
+    pub cancels_in: Duration,
     clock: (Time, Instant),
     next: u64,
 }
@@ -168,6 +177,8 @@ impl World {
             minutes: 30,
             traded: HashMap::new(),
             page: 100,
+            hidden: HashSet::new(),
+            cancels_in: Duration::from_millis(20),
             clock: (time(EVENING), Instant::now()),
             next: 1,
         }
@@ -219,8 +230,30 @@ impl World {
             filled: dec!(0),
             average: None,
             at,
+            leaving: None,
         });
         self.orders.last_mut().unwrap()
+    }
+
+    /// What has happened since somebody has looked.
+    fn catch_up(&mut self) {
+        let time = self.cancels_in;
+        let is_due = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() >= time);
+        for order in &mut self.orders {
+            if order.status == "PENDING_CANCEL" && is_due(order.leaving) {
+                order.status = "CANCELED".into();
+            }
+        }
+    }
+
+    /// Whether the request with this key has been taken before, a moment ago.
+    fn is_known(&self, key: &Value, made: &Value) -> bool {
+        let at = made.time("createdAt").unwrap();
+        !key.is_null() && made["key"] == *key && self.now() - at < MEMORY
+    }
+
+    fn is_listed(&self, v: &Value, id: &str) -> bool {
+        !self.hidden.contains(v.text(id).unwrap())
     }
 
     /// Somebody takes all of an order.
@@ -584,6 +617,7 @@ impl World {
                 let is_open = query("status") == "OPEN";
                 let from = query("from").parse().unwrap_or(NaiveDate::MIN);
                 let orders = self.orders.iter().rev().filter(|o| o.account == account);
+                let orders = orders.filter(|o| !self.hidden.contains(&o.id));
                 let orders: Vec<Value> = orders
                     .filter(|o| Self::open(&o.status) == is_open && o.at.date_naive() >= from)
                     .map(|o| self.placed(o))
@@ -596,11 +630,13 @@ impl World {
                 None => no(404, "order-not-found"),
             },
             ("POST", ["orders"]) => {
+                if let Some(why) = schema::trouble("OrderCreateRequest", &seen.body) {
+                    return no(400, &why);
+                }
                 let client = seen.body.text("clientOrderId").map(str::to_owned);
-                let known = self
-                    .orders
-                    .iter()
-                    .find(|o| o.client == client && client.is_some());
+                let mut known = self.orders.iter();
+                let known =
+                    known.find(|o| o.client == client && client.is_some() && now - o.at < MEMORY);
                 if let Some(known) = known {
                     if known.body != seen.body {
                         return no(422, "idempotency-key-conflict");
@@ -617,6 +653,7 @@ impl World {
                     filled: dec!(0),
                     average: None,
                     at: now,
+                    leaving: None,
                 });
                 ok(json!({"orderId": id, "clientOrderId": client}))
             }
@@ -625,8 +662,13 @@ impl World {
                 match self.orders.iter_mut().find(|o| o.id == *id) {
                     Some(order) if order.status == "FILLED" => no(409, "already-filled"),
                     Some(order) if order.status == "CANCELED" => no(409, "already-canceled"),
+                    Some(order) if order.status == "PENDING_CANCEL" => {
+                        no(409, "already-processing")
+                    }
                     Some(order) => {
-                        order.status = "CANCELED".into();
+                        // That it was asked for doesn't say that it is canceled.
+                        order.status = "PENDING_CANCEL".into();
+                        order.leaving = Some(Instant::now());
                         ok(json!({"orderId": new}))
                     }
                     None => no(404, "order-not-found"),
@@ -637,7 +679,9 @@ impl World {
                 let over = |v: &&Value| {
                     matches!(v.text("status"), Some("COMPLETED" | "EXPIRED")) != is_open
                 };
-                let all: Vec<Value> = self.conditionals.iter().filter(over).map(shown).collect();
+                let all = self.conditionals.iter().filter(over);
+                let all = all.filter(|c| self.is_listed(c, "conditionalOrderId"));
+                let all: Vec<Value> = all.map(shown).collect();
                 ok(paged(
                     "conditionalOrders",
                     &all,
@@ -645,11 +689,29 @@ impl World {
                     self.page,
                 ))
             }
+            ("GET", ["conditional-orders", id]) => {
+                let mut all = self.conditionals.iter();
+                // A canceled one is as if it had never been there.
+                match all.find(|c| c["conditionalOrderId"] == *id) {
+                    Some(found) => ok(shown(found)),
+                    None => no(404, "conditional-order-not-found"),
+                }
+            }
             ("POST", ["conditional-orders"]) => {
-                let key = seen.body.text("clientOrderId").unwrap_or_default();
-                let known = self.conditionals.iter().find(|c| c["key"] == key);
-                if let Some(known) = known {
+                let b = &seen.body;
+                if let Some(why) = schema::trouble("ConditionalOrderCreateRequest", b) {
+                    return no(400, &why);
+                }
+                let key = &b["clientOrderId"];
+                let mut known = self.conditionals.iter();
+                if let Some(known) = known.find(|c| self.is_known(key, c)) {
                     return ok(json!({"conditionalOrderId": known["conditionalOrderId"]}));
+                }
+                let is_twin = |c: &Value| {
+                    c["type"] == "OCO" && c["symbol"] == b["symbol"] && c["status"] == "WATCHING"
+                };
+                if b["type"] == "OCO" && self.conditionals.iter().any(is_twin) {
+                    return no(409, "duplicate-conditional-order");
                 }
                 let id = self.id("conditional");
                 let leg = |leg: &Value| {
@@ -660,7 +722,6 @@ impl World {
                         "triggerPrice": leg["triggerPrice"], "orderPrice": leg["orderPrice"],
                         "targetProfitRate": null, "triggeredOrderId": null})
                 };
-                let b = &seen.body;
                 self.conditionals.push(json!({"key": key, "conditionalOrderId": id,
                     "type": b["type"], "status": "WATCHING", "symbol": b["symbol"],
                     "market": if Self::is_us(b.text("symbol").unwrap_or("A")) { "US" } else { "KR" },
@@ -670,11 +731,15 @@ impl World {
                 ok(json!({"conditionalOrderId": id, "clientOrderId": key}))
             }
             ("DELETE", ["conditional-orders", id]) => {
-                let before = self.conditionals.len();
-                self.conditionals.retain(|c| c["conditionalOrderId"] != *id);
-                if self.conditionals.len() == before {
+                let mut all = self.conditionals.iter();
+                let Some(found) = all.position(|c| c["conditionalOrderId"] == *id) else {
                     return no(404, "conditional-order-not-found");
+                };
+                let is_waiting = ["WATCHING", "PAUSED"].map(Value::from);
+                if !is_waiting.contains(&self.conditionals[found]["status"]) {
+                    return no(409, "already-processing");
                 }
+                self.conditionals.remove(found);
                 (204, Value::Null)
             }
             ("GET", ["strategies"]) => {
@@ -682,6 +747,7 @@ impl World {
                 let wanted =
                     |s: &&Value| matches!(s.text("status"), Some("ACTIVE" | "PAUSED")) == is_open;
                 let all = self.strategies.iter().filter(wanted);
+                let all = all.filter(|s| self.is_listed(s, "strategyId"));
                 // What they do is only on their own page.
                 let brief = |mut s: Value| {
                     s.as_object_mut().unwrap().remove("tradingRules");
@@ -702,8 +768,12 @@ impl World {
             }
             ("POST", ["strategies"]) => {
                 let b = seen.body.clone();
+                if let Some(why) = schema::trouble("StrategyCreateRequest", &b) {
+                    return no(400, &why);
+                }
                 let key = b["clientStrategyId"].clone();
-                if let Some(known) = self.strategies.iter().find(|s| s["key"] == key) {
+                let mut known = self.strategies.iter();
+                if let Some(known) = known.find(|s| self.is_known(&key, s)) {
                     return ok(json!({"strategyId": known["strategyId"]}));
                 }
                 let id = self.id("strategy");
@@ -714,6 +784,11 @@ impl World {
                 ok(json!({"strategyId": id, "clientStrategyId": key}))
             }
             ("DELETE", ["strategies", id]) => {
+                let orders = self.runs.get(*id).and_then(|runs| runs.first());
+                let orders = orders.map_or(&[][..], |run| run.list("orders"));
+                if orders.iter().any(|o| o["status"] == "ORDERING") {
+                    return no(409, "already-processing");
+                }
                 match self.strategies.iter_mut().find(|s| s["strategyId"] == *id) {
                     Some(strategy)
                         if matches!(strategy.text("status"), Some("ACTIVE" | "PAUSED")) =>
@@ -777,6 +852,14 @@ fn whole<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl Shared {
+    fn world(&self) -> MutexGuard<'_, World> {
+        let mut world = whole(&self.world);
+        world.catch_up();
+        world
+    }
+}
+
 impl Server {
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -811,7 +894,7 @@ impl Server {
     }
 
     pub fn world(&self) -> MutexGuard<'_, World> {
-        whole(&self.shared.world)
+        self.shared.world()
     }
 
     /// Until something has happened at the server.
@@ -946,7 +1029,7 @@ fn respond(
     mut stream: &TcpStream,
     (seen, token, form): (Seen, Option<String>, String),
 ) -> bool {
-    let mut world = whole(&shared.world);
+    let mut world = shared.world();
     world.seen.push(seen.clone());
     let act = world.act(&seen.method, &seen.path);
     let mut extra = String::new();
@@ -962,7 +1045,7 @@ fn respond(
             if let Some(Act::Wait(time)) = act {
                 drop(world);
                 std::thread::sleep(time);
-                world = whole(&shared.world);
+                world = shared.world();
             }
             if let Some(Act::Revoke) = act {
                 world.token = Some("someone-elses".into());
