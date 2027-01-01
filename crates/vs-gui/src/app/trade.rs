@@ -89,7 +89,7 @@ fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
                 label: LABEL,
                 about,
                 is_sample: false,
-                number: format::UNKNOWN,
+                number: format::UNKNOWN.to_owned().into(),
                 taken: 0.0,
             };
             let around = page::hero(ui, grid, &hero);
@@ -114,15 +114,12 @@ fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
         label: LABEL,
         about,
         is_sample: portfolio.origin == Origin::Sample,
-        number: &sum(currency),
+        number: sum(currency).into(),
         taken: 0.0,
     };
     let around = page::hero(ui, grid, &hero);
     if portfolio.cash.is_some() {
-        let layout = Layout::left_to_right(Align::Center);
-        inside(ui, "other cash", around.below, layout, |ui| {
-            named_value(ui, name, &sum(other), None);
-        });
+        named_value(ui, around.below.min, name, &sum(other).into(), None);
     }
 }
 

@@ -11,6 +11,7 @@ use crate::format;
 use crate::theme;
 use crate::ui::motion::{self, Spring};
 use crate::ui::text;
+use crate::ui::wheels::Faces;
 use crate::ui::within;
 
 /// The line of months below the plot.
@@ -19,12 +20,15 @@ pub const FOOT: f32 = 28.0;
 const AXIS: f32 = 60.0;
 const SMALL: f32 = 13.0;
 
+/// By day, oldest first.
+pub type Values = [(NaiveDate, f64)];
+
 /// A value over time.
 pub struct Curve<'a> {
     /// For screen readers.
     pub name: &'a str,
-    /// By day, oldest first.
-    pub values: &'a [(NaiveDate, f64)],
+    /// In another unit for the same days.
+    pub values: Faces<&'a Values>,
     /// How many of them can be seen, from the newest on.
     pub count: usize,
     /// How a value is written at the pointer.
@@ -36,7 +40,7 @@ pub struct Curve<'a> {
 }
 
 /// How many of the values are not older than that many months before the newest one.
-pub fn since(values: &[(NaiveDate, f64)], months: u32) -> usize {
+pub fn since(values: &Values, months: u32) -> usize {
     let Some((last, _)) = values.last() else {
         return 0;
     };
@@ -45,12 +49,13 @@ pub fn since(values: &[(NaiveDate, f64)], months: u32) -> usize {
     values.len() - before
 }
 
-/// Draws the line. Another number of values zooms to them.
+/// Draws the line. Another number of values zooms to them, and with another unit it bends.
 pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
     const DOT: f32 = 4.5;
     let response = ui.interact(rect, id, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, curve.name));
-    let all = curve.values;
+    let Faces { both, turn } = &curve.values;
+    let all = *curve.values.front();
     let Some(last) = all.len().checked_sub(1).filter(|last| *last > 0) else {
         return response;
     };
@@ -65,18 +70,18 @@ pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
         Spring::SMOOTH,
     ) / 16.0;
     let from = within(from, 0.0, last as f32 - 1.0);
-    let wanted = fitting(all[first..].iter().map(|(_, value)| *value));
-    let known: Option<Scale> = ui.data(|data| data.get_temp(id));
-    let mut scale = known.unwrap_or(Scale::at(wanted));
-    scale.follow(ui, wanted);
-    ui.data_mut(|data| data.insert_temp(id, scale));
-    let [low, high] = scale.ends;
+    // Every unit has its own.
+    let scales = turn.faces([0, 1].map(|i| scale(ui, id.with(i), &both[i][first..])));
+    let height = |v: f64, [low, high]: [f64; 2]| {
+        plot.bottom() - ((v - low) / (high - low)) as f32 * plot.height()
+    };
     let x = |i: usize| plot.left() + (i as f32 - from) / (last as f32 - from) * plot.width();
-    let y = |v: f64| plot.bottom() - ((v - low) / (high - low)) as f32 * plot.height();
+    let y = |i: usize| turn.place([0, 1].map(|unit| height(both[unit][i].1, scales.both[unit])));
 
     let painter = ui.painter().clone();
     if let Some(write) = curve.scale {
-        levels(ui, plot, [low, high], &y, write);
+        let ends = *scales.front();
+        levels(ui, plot, ends, &|value| height(value, ends), write);
     }
     let pointed = response.hover_pos().map(|at| {
         let share = ((at.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
@@ -86,7 +91,7 @@ pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
     months(ui, plot, all, from, &x, note);
     // One more in front, so the line goes on to the edge while it moves.
     let seen = (from.floor() as usize)..all.len();
-    let points: Vec<Pos2> = seen.map(|i| pos2(x(i), y(all[i].1))).collect();
+    let points: Vec<Pos2> = seen.map(|i| pos2(x(i), y(i))).collect();
     let end = points[points.len() - 1];
     let clip = Rect::from_min_max(
         plot.min - vec2(0.0, 12.0),
@@ -97,11 +102,21 @@ pub fn curve(ui: &mut Ui, id: Id, rect: Rect, curve: &Curve) -> Response {
     clipped.circle_filled(end, DOT, theme::text());
     if let Some(i) = pointed.filter(|i| *i <= last) {
         let (day, value) = all[i];
-        let at = pos2(x(i).max(plot.left()), y(value));
+        let at = pos2(x(i).max(plot.left()), y(i));
         let words = [format::full_day(day), (curve.write)(value)];
         reading(ui, rect, plot, at, &words);
     }
     response
+}
+
+/// The values at the lower and the upper edge, on their way to what fits.
+fn scale(ui: &Ui, id: Id, seen: &Values) -> [f64; 2] {
+    let wanted = fitting(seen.iter().map(|(_, value)| *value));
+    let known: Option<Scale> = ui.data(|data| data.get_temp(id));
+    let mut scale = known.unwrap_or(Scale::at(wanted));
+    scale.follow(ui, wanted);
+    ui.data_mut(|data| data.insert_temp(id, scale));
+    scale.ends
 }
 
 /// The lowest and the highest value with a little room. What hardly moves stays flat.
@@ -157,14 +172,7 @@ fn foot(plot: Rect) -> f32 {
 }
 
 /// Names the months where they begin, as many as fit.
-fn months(
-    ui: &Ui,
-    plot: Rect,
-    values: &[(NaiveDate, f64)],
-    from: f32,
-    x: &dyn Fn(usize) -> f32,
-    end: f32,
-) {
+fn months(ui: &Ui, plot: Rect, values: &Values, from: f32, x: &dyn Fn(usize) -> f32, end: f32) {
     const BETWEEN: f32 = 52.0;
     let first = from.ceil() as usize;
     let starts: Vec<usize> = (first.max(1)..values.len())

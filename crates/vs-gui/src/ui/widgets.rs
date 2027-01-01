@@ -15,6 +15,7 @@ use super::icons::{Icon, paint_arrow, paint_icon};
 use super::inside;
 use super::motion::{self, Spring};
 use super::text;
+use super::wheels::Faces;
 use crate::theme;
 
 /// How far the pointer is with a control, 0 to 1 each.
@@ -202,26 +203,38 @@ fn put_change(
     rect
 }
 
-/// What something is called, and its value behind it. With a direction the value has an
-/// arrow and the color of it.
-pub fn named_value(ui: &mut Ui, name: &str, text: &str, trend: Option<Trend>) -> Response {
+/// What something is called, and its value behind it. `start` is the upper left corner. With a
+/// direction the value has an arrow and the color of it.
+pub fn named_value(
+    ui: &mut Ui,
+    start: Pos2,
+    name: &str,
+    value: &Faces<String>,
+    trend: Option<Trend>,
+) {
     const HEIGHT: f32 = 24.0;
-    let size = vec2(named_width(ui, name, text, trend), HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let size = vec2(named_width(ui, name, value.front(), trend), HEIGHT);
+    let rect = Rect::from_min_size(start, size);
+    let response = ui.interact(rect, ui.id().with(("value", name)), Sense::hover());
     response.widget_info(|| {
-        let text = format!("{name} {text}");
+        let text = format!("{name} {}", value.front());
         WidgetInfo::labeled(WidgetType::Label, true, text)
     });
     let left = Align2::LEFT_CENTER;
     let font = theme::regular(NAMED);
     let end = text::paint(ui, rect.left_center(), left, name, font, theme::muted());
-    let at = pos2(end.right() + NAMED_GAP, rect.center().y);
-    let galley = text::number(ui, text, theme::semibold(NAMED));
-    match trend {
-        Some(trend) => put_change(ui, at, left, galley, (trend, trend.text()), NAMED),
-        None => text::put(ui.painter(), at, left, galley, theme::text()),
-    };
-    response
+    let mut at = pos2(end.right() + NAMED_GAP, rect.center().y);
+    let color = trend.map_or(theme::text(), Trend::text);
+    if let Some(trend) = trend.filter(|trend| *trend != Trend::Flat) {
+        let middle = at + vec2(NAMED * ARROW / 2.0, 0.0);
+        let is_up = trend == Trend::Up;
+        paint_arrow(ui.painter(), middle, NAMED * ARROW, is_up, color);
+        at.x += NAMED * (ARROW + ARROW_GAP);
+    }
+    value.paint(ui.painter(), color, |text| {
+        let galley = text::number(ui, text, theme::semibold(NAMED));
+        text::placed(at, left, galley)
+    });
 }
 
 const NAMED: f32 = 16.0;
@@ -571,7 +584,7 @@ fn word_width(ui: &Ui, text: &str) -> f32 {
 }
 
 /// Exclusive choices as plain words, at the left or the right end of the place. The chosen
-/// one is ink. Returns whether another one was chosen.
+/// one is ink, which goes over to another one. Returns whether another one was chosen.
 pub fn words<T: Copy + PartialEq>(
     ui: &mut Ui,
     salt: impl Hash,
@@ -601,22 +614,34 @@ pub fn words<T: Copy + PartialEq>(
             WidgetInfo::selected(kind, ui.is_enabled(), is_chosen, choice.name)
         });
         let touch = Touch::of(ui, &response);
-        let color = if is_chosen {
-            choice.color
-        } else {
-            theme::muted().lerp_to_gamma(theme::text(), touch.hover)
-        };
-        let font = if is_chosen {
-            theme::semibold(WORD)
-        } else {
-            theme::regular(WORD)
-        };
-        let galley = text::line(ui, choice.text, font);
+        let on = motion::on(ui.ctx(), response.id, is_chosen, Spring::SMOOTH);
+        let plain = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
         let (at, anchor) = match align {
             Align::Max => (word.right_center(), Align2::RIGHT_CENTER),
             _ => (word.left_center(), Align2::LEFT_CENTER),
         };
-        text::put(ui.painter(), at, anchor, galley, color);
+        // The stronger letters grow out of the plain ones.
+        if on < 1.0 {
+            let galley = text::line(ui, choice.text, theme::regular(WORD));
+            let color = plain.lerp_to_gamma(choice.color, on);
+            text::put(
+                ui.painter(),
+                at,
+                anchor,
+                galley,
+                color.gamma_multiply(1.0 - on * on),
+            );
+        }
+        if on > 0.0 {
+            let galley = text::line(ui, choice.text, theme::semibold(WORD));
+            text::put(
+                ui.painter(),
+                at,
+                anchor,
+                galley,
+                choice.color.gamma_multiply(on),
+            );
+        }
         focus_ring(ui, &response, area.shrink2(vec2(4.0, 3.0)), 9.0);
         response.on_hover_cursor(CursorIcon::PointingHand);
     }

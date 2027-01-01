@@ -35,6 +35,8 @@ impl Spring {
     pub const LIVELY: Self = Self::new(0.29, 0.78);
     /// Answers to the pointer.
     pub const QUICK: Self = Self::new(0.13, 1.0);
+    /// Amounts that turn, slow enough to see what comes and goes.
+    pub const WHEEL: Self = Self::new(0.42, 1.0);
 
     const fn new(response: f32, damping: f32) -> Self {
         Self { response, damping }
@@ -552,11 +554,12 @@ impl Ghost {
 mod tests {
     use super::*;
 
-    const ALL: [Spring; 4] = [
+    const ALL: [Spring; 5] = [
         Spring::SMOOTH,
         Spring::SNAPPY,
         Spring::LIVELY,
         Spring::QUICK,
+        Spring::WHEEL,
     ];
 
     /// Seconds until a spring is at rest, and how far it went beyond the target.

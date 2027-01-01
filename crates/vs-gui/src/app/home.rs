@@ -22,6 +22,7 @@ use crate::ui::inside;
 use crate::ui::menus;
 use crate::ui::page::{self, Grid, Hero};
 use crate::ui::text;
+use crate::ui::wheels::{Faces, Turn};
 use crate::ui::widgets::{
     Choice, Trend, icon_button, more, named_value, named_width, paint_fitted_change, skeleton,
     words,
@@ -32,6 +33,9 @@ const BELOW_HERO: f32 = 30.0;
 /// The curve and what stands beside it.
 const MIDDLE: f32 = 206.0;
 const BELOW_MIDDLE: f32 = 50.0;
+
+/// What sums can be in, in the order of the two words above them.
+const BOTH: [Currency; 2] = [Currency::Krw, Currency::Usd];
 
 pub(super) struct State {
     /// Sums are in dollars instead of won.
@@ -61,13 +65,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
                 watched(side, cx);
                 return;
             };
-            account(main, cx, state, grid, portfolio);
+            let id = main.id().with("currency of sums");
+            let turn = Turn::to(main.ctx(), id, state.in_dollars);
+            account(main, cx, state, grid, portfolio, turn);
             main.add_space(BELOW_HERO);
             if past(cx.store, state, portfolio) {
-                way(main, state, middle);
+                way(main, state, turn, middle);
                 main.add_space(BELOW_MIDDLE);
             }
-            holdings(main, cx, state, portfolio);
+            holdings(main, cx, portfolio, turn);
             cash(side, portfolio, grid);
             side.add_space(BELOW_HERO);
             spread(side, portfolio, state.currency(), middle);
@@ -79,11 +85,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
 
 impl State {
     fn currency(&self) -> Currency {
-        if self.in_dollars {
-            Currency::Usd
-        } else {
-            Currency::Krw
-        }
+        BOTH[usize::from(self.in_dollars)]
     }
 }
 
@@ -173,7 +175,14 @@ fn money_in(currency: Currency, value: Decimal) -> Money {
 }
 
 /// How much there is, and how it has changed.
-fn account(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, portfolio: &Portfolio) {
+fn account(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    state: &mut State,
+    grid: &Grid,
+    portfolio: &Portfolio,
+    turn: Turn,
+) {
     let is_sample = portfolio.origin == Origin::Sample;
     let (label, shown) = match total(portfolio) {
         Some(total) => ("총 자산", total),
@@ -187,7 +196,7 @@ fn account(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, portfolio: 
         let at = portfolio.at;
         about.extend(at.map(|at| format!("{} 기준", format::ago(cx.now, at))));
     }
-    let currency = state.currency();
+    let sums = BOTH.map(|currency| worth(portfolio, shown, currency, format::sum));
     let around = page::hero(
         ui,
         grid,
@@ -195,7 +204,7 @@ fn account(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, portfolio: 
             label,
             about: &about.join(" · "),
             is_sample,
-            number: &worth(portfolio, shown, currency, format::sum),
+            number: turn.faces(sums),
             taken: 250.0,
         },
     );
@@ -241,7 +250,7 @@ fn account(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, portfolio: 
         );
         below.max.x -= 190.0;
     }
-    changes(ui, portfolio, currency, below);
+    changes(ui, portfolio, turn, below);
 }
 
 /// What to do as long as nothing is known about the money of the user.
@@ -271,12 +280,16 @@ fn no_account(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
 }
 
 /// How the value changes, as long as there is room.
-fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) {
+fn changes(ui: &mut Ui, portfolio: &Portfolio, turn: Turn, rect: Rect) {
     const SPACE: f32 = 28.0;
-    let texts = |ui: &Ui, show: fn(Currency, Decimal) -> String| {
-        let change = |name: &'static str, change: Money| {
+    let all = [
+        ("오늘", portfolio.day_profit),
+        ("총 수익", portfolio.profit),
+    ];
+    let all = all.map(|(name, change)| (name, change, trend_of(portfolio, change)));
+    let write = |currency: Currency, show: fn(Currency, Decimal) -> String| {
+        all.map(|(name, change, trend)| {
             // The arrow says which way it goes.
-            let trend = trend_of(portfolio, change);
             let size = match trend {
                 Trend::Flat => change,
                 _ => Money {
@@ -291,32 +304,31 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) {
             let rate = rate(portfolio, change, portfolio.value);
             let rate = rate.map(|rate| format::percent_fine(rate.abs()));
             let parts: Vec<String> = [size].into_iter().chain(rate).collect();
-            (name, parts.join(" · "), trend)
-        };
-        let all = [
-            change("오늘", portfolio.day_profit),
-            change("총 수익", portfolio.profit),
-        ];
-        let widths = all.iter();
-        let widths = widths.map(|(name, text, trend)| named_width(ui, name, text, Some(*trend)));
-        let width = widths.sum::<f32>() + SPACE;
-        (all, width)
+            let text = parts.join(" · ");
+            let width = named_width(ui, name, &text, Some(trend));
+            (text, width)
+        })
     };
-    let (mut all, width) = texts(ui, format::sum);
-    if width > rect.width() {
-        (all, _) = texts(ui, format::amount);
-    }
-    let layout = Layout::left_to_right(Align::Center);
-    inside(ui, "changes", rect, layout, |ui| {
-        ui.spacing_mut().item_spacing.x = SPACE;
-        let mut end = rect.left();
-        for (name, text, trend) in all {
-            if end + named_width(ui, name, &text, Some(trend)) > rect.right() {
-                break;
-            }
-            end = named_value(ui, name, &text, Some(trend)).rect.right() + SPACE;
+    let texts = BOTH.map(|currency| {
+        let texts = write(currency, format::sum);
+        if texts[0].1 + SPACE + texts[1].1 > rect.width() {
+            return write(currency, format::amount);
         }
+        texts
     });
+    // The second one moves along with the end of the first one.
+    let mut lefts = [rect.left(); 2];
+    for (i, (name, _, trend)) in all.into_iter().enumerate() {
+        let [won, dollars] = texts.each_ref().map(|texts| &texts[i]);
+        let ends = [lefts[0] + won.1, lefts[1] + dollars.1];
+        if *turn.faces(ends).front() > rect.right() {
+            break;
+        }
+        let start = pos2(turn.place(lefts), rect.top());
+        let value = turn.faces([won.0.clone(), dollars.0.clone()]);
+        named_value(ui, start, name, &value, Some(trend));
+        lefts = ends.map(|end| end + SPACE);
+    }
 }
 
 // --- The curve ---------------------------------------------------------------
@@ -324,15 +336,14 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) {
 /// What the stocks and the cash of now were worth before, and what that was made from.
 struct Past {
     key: Key,
-    /// Nothing if somebody doesn't know enough about the past.
-    values: Vec<(NaiveDate, f64)>,
+    /// In both currencies. Nothing if somebody doesn't know enough about the past.
+    values: [Vec<(NaiveDate, f64)>; 2],
     /// Whether the exchange rates of those days are known.
     has_rates: bool,
 }
 
 #[derive(Clone, PartialEq)]
 struct Key {
-    in_dollars: bool,
     value: Money,
     cash: Option<Money>,
     rate: Option<Decimal>,
@@ -353,15 +364,14 @@ fn past(store: &Store, state: &mut State, portfolio: &Portfolio) -> bool {
     let rates = store.indicators.iter().find(|i| i.id == "USDKRW");
     let rates = rates.map_or(&[][..], |i| &i.history);
     let key = Key {
-        in_dollars: state.in_dollars,
         value: portfolio.value,
         cash: portfolio.cash,
         rate: portfolio.usd_krw,
         known: candles.chain([rates.len()]).collect(),
     };
     if state.past.as_ref().is_none_or(|past| past.key != key) {
-        let values = values(store, portfolio, rates, state.currency());
-        let first = values.first().map(|(day, _)| *day);
+        let values = values(store, portfolio, rates);
+        let first = values.iter().flatten().next().map(|(day, _)| *day);
         state.past = Some(Past {
             has_rates: covers(rates, first),
             values,
@@ -371,7 +381,7 @@ fn past(store: &Store, state: &mut State, portfolio: &Portfolio) -> bool {
     let has = state
         .past
         .as_ref()
-        .is_some_and(|past| past.values.len() > 2);
+        .is_some_and(|past| past.values[usize::from(state.in_dollars)].len() > 2);
     if !has {
         state.past = None;
     }
@@ -387,13 +397,13 @@ fn covers(rates: &[(NaiveDate, f32)], day: Option<NaiveDate>) -> bool {
         .is_some_and(|(first, day)| (first - day).num_days() <= WEEK)
 }
 
-/// The value of today's stocks and cash by day. Empty if one of them has no candles.
+/// The value of today's stocks and cash by day, in both currencies. Empty if one of the stocks
+/// has no candles, or where it takes a rate that nobody knows.
 fn values(
     store: &Store,
     portfolio: &Portfolio,
     rates: &[(NaiveDate, f32)],
-    currency: Currency,
-) -> Vec<(NaiveDate, f64)> {
+) -> [Vec<(NaiveDate, f64)>; 2] {
     let mut stocks = Vec::new();
     for holding in &portfolio.holdings {
         let key = (holding.symbol.clone(), Interval::Day);
@@ -406,32 +416,21 @@ fn values(
             .map(|c| (c.at.date_naive(), format::float(c.close)))
             .collect();
         if closes.len() < 2 {
-            return Vec::new();
+            return Default::default();
         }
         stocks.push((holding, closes));
     }
     // From the day on from which all of them are known.
     let starts = stocks.iter().map(|(_, closes)| closes[0].0);
     let Some(start) = starts.max() else {
-        return Vec::new();
+        return Default::default();
     };
     let days: BTreeSet<NaiveDate> = stocks
         .iter()
         .flat_map(|(_, closes)| closes.iter().map(|(day, _)| *day))
         .filter(|day| *day >= start)
         .collect();
-    let needs_rate = {
-        let cash = portfolio.cash.unwrap_or_default();
-        let all = sum(portfolio.value, cash);
-        match currency {
-            Currency::Krw => !all.usd.is_zero(),
-            Currency::Usd => !all.krw.is_zero(),
-        }
-    };
     let now = portfolio.usd_krw.map(format::float);
-    if needs_rate && now.is_none() {
-        return Vec::new();
-    }
     let has_rates = covers(rates, Some(start));
     let rate = |day: NaiveDate| {
         let before = rates.partition_point(|(other, _)| *other <= day).max(1) - 1;
@@ -441,7 +440,7 @@ fn values(
     let cash = portfolio.cash.unwrap_or_default();
     let cash = [cash.krw, cash.usd].map(format::float);
     let mut next = vec![0; stocks.len()];
-    let mut all: Vec<(NaiveDate, f64)> = Vec::with_capacity(days.len());
+    let mut all = [Vec::new(), Vec::new()];
     for day in days {
         let [mut won, mut dollars] = cash;
         for ((holding, closes), next) in stocks.iter().zip(&mut next) {
@@ -456,28 +455,33 @@ fn values(
             }
         }
         let rate = rate(day);
-        all.push((
-            day,
-            match currency {
-                Currency::Krw => won + dollars * rate,
-                Currency::Usd => dollars + won / rate,
-            },
-        ));
+        let both = [won + dollars * rate, dollars + won / rate];
+        for (all, value) in all.iter_mut().zip(both) {
+            all.push((day, value));
+        }
     }
-    // It ends with the sum above it, whatever the last candle says.
     let whole = sum(portfolio.value, portfolio.cash.unwrap_or_default());
-    if let (Some(last), Some(value)) = (all.last_mut(), convert(portfolio, whole, currency)) {
-        last.1 = format::float(value);
+    for (all, currency) in all.iter_mut().zip(BOTH) {
+        match (all.last_mut(), convert(portfolio, whole, currency)) {
+            // It ends with the sum above it, whatever the last candle says.
+            (Some(last), Some(value)) => last.1 = format::float(value),
+            _ => all.clear(),
+        }
     }
     all
 }
 
 /// The way of the value to the big number above.
-fn way(ui: &mut Ui, state: &State, height: f32) {
+fn way(ui: &mut Ui, state: &State, turn: Turn, height: f32) {
     let Some(past) = &state.past else { return };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let currency = state.currency();
-    let id = ui.id().with(("way", state.in_dollars));
+    let both = past.values.each_ref().map(Vec::as_slice);
+    let shown = both[usize::from(state.in_dollars)];
+    let values = match both {
+        [won, dollars] if won.len() == dollars.len() => turn.faces(both),
+        _ => shown.into(),
+    };
     let note = if past.has_rates {
         "지금 가진 수량 기준"
     } else {
@@ -490,8 +494,8 @@ fn way(ui: &mut Ui, state: &State, height: f32) {
     };
     let value = Curve {
         name,
-        values: &past.values,
-        count: curve::since(&past.values, state.months),
+        values,
+        count: curve::since(shown, state.months),
         write: &|value| {
             format::sum(
                 currency,
@@ -501,7 +505,7 @@ fn way(ui: &mut Ui, state: &State, height: f32) {
         scale: None,
         note,
     };
-    curve(ui, id, rect, &value);
+    curve(ui, ui.id().with("way"), rect, &value);
 }
 
 // --- Beside it ---------------------------------------------------------------
@@ -732,7 +736,7 @@ impl Table {
 /// What the rows of the table are about.
 struct About<'a> {
     portfolio: &'a Portfolio,
-    in_dollars: bool,
+    turn: Turn,
     /// Everything there is, in won.
     whole: Option<Decimal>,
 }
@@ -744,14 +748,14 @@ impl About<'_> {
         currency: Currency,
         value: Decimal,
         show: fn(Currency, Decimal) -> String,
-    ) -> String {
-        if currency == Currency::Usd && !self.in_dollars {
-            let won = in_krw(self.portfolio, money_in(currency, value));
-            if let Some(won) = won {
-                return show(Currency::Krw, won.round());
-            }
-        }
-        show(currency, value)
+    ) -> Faces<String> {
+        let own = show(currency, value);
+        let won = match currency {
+            Currency::Usd => in_krw(self.portfolio, money_in(currency, value)),
+            Currency::Krw => None,
+        };
+        let in_won = won.map_or(own.clone(), |won| show(Currency::Krw, won.round()));
+        self.turn.faces([in_won, own])
     }
 
     /// The share of a holding in all there is.
@@ -762,7 +766,7 @@ impl About<'_> {
     }
 }
 
-fn holdings(ui: &mut Ui, cx: &mut Cx, state: &State, portfolio: &Portfolio) {
+fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn) {
     const ROW: f32 = 46.0;
     let list = |country: Country| {
         let all = portfolio.holdings.iter();
@@ -808,7 +812,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, state: &State, portfolio: &Portfolio) {
     let whole = sum(portfolio.value, portfolio.cash.unwrap_or_default());
     let about = About {
         portfolio,
-        in_dollars: state.in_dollars,
+        turn,
         whole: in_krw(portfolio, whole),
     };
     page::rows(ui, count, ROW, |ui, i| {
@@ -856,7 +860,7 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
     let profit = Trend::of(h.profit_rate.round_dp(4));
     for (cell, right, width) in table.cells {
         let at = pos2(right, y);
-        let (text, color, is_strong) = match cell {
+        let (text, color, is_strong): (Faces<String>, _, _) = match cell {
             Cell::Today => {
                 let text = format::percent_fine(h.day_rate.abs());
                 let size = [SIZE, 10.0];
@@ -864,12 +868,15 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
                 paint_fitted_change(ui, at, anchor, &text, day, size, width - 8.0);
                 continue;
             }
-            Cell::Quantity => (quantity.clone(), theme::muted(), false),
+            Cell::Quantity => (quantity.clone().into(), theme::muted(), false),
             Cell::Average => {
                 let text = format::money(h.currency, h.average_price);
-                (text, theme::muted(), false)
+                (text.into(), theme::muted(), false)
             }
-            Cell::Price => (format::money(h.currency, h.price), theme::text(), false),
+            Cell::Price => {
+                let text = format::money(h.currency, h.price);
+                (text.into(), theme::text(), false)
+            }
             Cell::Value => {
                 let text = about.sum(h.currency, h.value, format::sum);
                 (text, theme::text(), true)
@@ -877,21 +884,26 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
             Cell::Share => {
                 let share = about.share(h);
                 let text = share.map_or(format::UNKNOWN.into(), format::percent);
-                (text, theme::muted(), false)
+                (text.into(), theme::muted(), false)
             }
             Cell::Profit => {
                 let text = about.sum(h.currency, h.profit, format::signed_sum);
                 (text, profit.text(), false)
             }
-            Cell::Rate => (format::signed_percent(h.profit_rate), profit.text(), false),
+            Cell::Rate => {
+                let text = format::signed_percent(h.profit_rate);
+                (text.into(), profit.text(), false)
+            }
         };
         let font = if is_strong {
             theme::semibold
         } else {
             theme::regular
         };
-        let galley = text::fitted_number(ui, &text, font, SIZE, 10.0, width - 8.0);
-        text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, color);
+        text.paint(ui.painter(), color, |text| {
+            let galley = text::fitted_number(ui, text, font, SIZE, 10.0, width - 8.0);
+            text::placed(at, Align2::RIGHT_CENTER, galley)
+        });
     }
 }
 
@@ -1042,12 +1054,27 @@ mod tests {
         let portfolio = store.portfolio().unwrap().clone();
         let rates = store.indicators.iter().find(|i| i.id == "USDKRW");
         let rates = rates.unwrap().history.clone();
-        let all = values(&store, &portfolio, &rates, Currency::Krw);
-        assert!(all.len() > 120 && all.is_sorted_by_key(|(day, _)| *day));
-        let now = in_krw(&portfolio, total(&portfolio).unwrap()).unwrap();
-        assert_eq!(all.last().unwrap().1, format::float(now.round()));
+        let both = values(&store, &portfolio, &rates);
+        let now = total(&portfolio).unwrap();
+        for (all, currency) in both.iter().zip(BOTH) {
+            assert!(all.len() > 120 && all.is_sorted_by_key(|(day, _)| *day));
+            let now = convert(&portfolio, now, currency).unwrap();
+            assert_eq!(all.last().unwrap().1, format::float(now));
+        }
+        let days = both.map(|all| all.into_iter().map(|(day, _)| day).collect::<Vec<_>>());
+        assert_eq!(days[0], days[1]);
+        // There are won and dollars, so without a rate nobody knows a sum.
+        let mut lost = portfolio.clone();
+        lost.usd_krw = None;
+        assert!(values(&store, &lost, &rates).iter().all(Vec::is_empty));
+        // Dollars alone are known in dollars.
+        lost.holdings.retain(|h| h.currency == Currency::Usd);
+        lost.value.krw = Decimal::ZERO;
+        lost.cash = None;
+        let [won, dollars] = values(&store, &lost, &rates);
+        assert!(won.is_empty() && dollars.len() > 120);
         let symbol = portfolio.holdings[0].symbol.clone();
         store.candles.remove(&(symbol, Interval::Day));
-        assert!(values(&store, &portfolio, &rates, Currency::Krw).is_empty());
+        assert!(values(&store, &portfolio, &rates).iter().all(Vec::is_empty));
     }
 }

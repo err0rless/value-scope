@@ -107,6 +107,9 @@ If the shaders don't work, everything is opaque and looks the same otherwise.
 
 Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes over the current speed. Only what is painted moves: a button can be clicked where it ends up from the first frame on. Everything comes to rest within three quarters of a second, and then no frame is drawn until something changes. When animations are off in Windows, nothing moves.
 
+- Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
+- Among words to choose from, the strong letters go over from one word to the other.
+
 ## Real money
 
 See [trading-safety.md](trading-safety.md) for the rules. On screen:

@@ -72,6 +72,8 @@ fn nothing_keeps_the_user_waiting() {
     for (.., name) in [PAGES[1], PAGES[4], PAGES[2], PAGES[3], PAGES[0]] {
         check(name, &|hand| hand.click(name));
     }
+    check("dollars", &|hand| hand.click("달러로 보기"));
+    check("won", &|hand| hand.click("원화로 보기"));
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a question", &|hand| hand.key(Modifiers::COMMAND, Key::J));
@@ -131,6 +133,7 @@ fn without_animations_everything_is_there_at_once() {
     for (.., name) in [PAGES[1], PAGES[4], PAGES[2], PAGES[3], PAGES[0]] {
         check(name, &|hand| hand.click(name));
     }
+    check("dollars", &|hand| hand.click("달러로 보기"));
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a dialog", &|hand| hand.click("거래 방식: 모의투자"));

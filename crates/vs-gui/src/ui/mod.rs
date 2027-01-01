@@ -9,6 +9,7 @@ pub mod motion;
 pub mod page;
 pub mod sheet;
 pub mod text;
+pub mod wheels;
 pub mod widgets;
 
 use std::hash::Hash;

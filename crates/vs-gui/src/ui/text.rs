@@ -108,9 +108,17 @@ pub fn fitted_number(
     elided(ui, text, font(least), width)
 }
 
+/// Where the parts of a line stand, by their upper left corners.
+pub type Line = Vec<(Pos2, Arc<Galley>)>;
+
+/// A line of one part with its anchor at that place.
+pub fn placed(at: Pos2, anchor: Align2, galley: Arc<Galley>) -> Line {
+    vec![(anchor.anchor_size(at, galley.size()).min, galley)]
+}
+
 /// The one big number of a page, from the left edge on and centered in the height of the
 /// place. It gets smaller where it doesn't fit. Its unit is smaller than the digits.
-pub fn paint_display(ui: &Ui, place: Rect, text: &str, size: f32, color: Color32) -> Rect {
+pub fn display(ui: &Ui, place: Rect, text: &str, size: f32) -> Line {
     /// Large letters need less space between them.
     const TIGHT: f32 = -0.032;
     const UNIT: f32 = 0.55;
@@ -140,13 +148,7 @@ pub fn paint_display(ui: &Ui, place: Rect, text: &str, size: f32, color: Color32
         (parts, width) = lay_out(smaller);
         if width > place.width() {
             let whole = elided(ui, text, theme::semibold(LEAST), place.width());
-            return put(
-                ui.painter(),
-                place.left_center(),
-                Align2::LEFT_CENTER,
-                whole,
-                color,
-            );
+            return placed(place.left_center(), Align2::LEFT_CENTER, whole);
         }
     }
     let [number, unit] = parts;
@@ -158,13 +160,14 @@ pub fn paint_display(ui: &Ui, place: Rect, text: &str, size: f32, color: Color32
         0.0
     };
     let at = place.left_center() - vec2(inset, 0.0);
-    let line = baseline(&number) - baseline(&unit);
-    let rect = put(ui.painter(), at, Align2::LEFT_CENTER, number, color);
-    if unit.size().x == 0.0 {
-        return rect;
+    let below = baseline(&number) - baseline(&unit);
+    let rect = Align2::LEFT_CENTER.anchor_size(at, number.size());
+    let mut line = vec![(rect.min, number)];
+    if unit.size().x > 0.0 {
+        let at = rect.right_top() + vec2(0.04 * rect.height(), below);
+        line.push((at, unit));
     }
-    let at = rect.right_top() + vec2(0.04 * rect.height(), line);
-    rect.union(put(ui.painter(), at, Align2::LEFT_TOP, unit, color))
+    line
 }
 
 /// A value from `left` on, with its unit in smaller letters on the same line. Both get smaller

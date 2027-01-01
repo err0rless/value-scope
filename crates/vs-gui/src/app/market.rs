@@ -299,7 +299,7 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
                 label: &name,
                 about: "토스증권에 연결하지 못했습니다.",
                 is_sample: false,
-                number: format::UNKNOWN,
+                number: format::UNKNOWN.to_owned().into(),
                 taken: 0.0,
             };
             page::hero(ui, grid, &hero);
@@ -325,7 +325,7 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
             label: &name,
             about: &about,
             is_sample: indicator.origin == Origin::Sample,
-            number: &number,
+            number: number.into(),
             taken: if is_fund { 130.0 } else { 0.0 },
         },
     );
@@ -448,7 +448,7 @@ fn way(
     let name = format!("{} 그래프", indicator.name);
     let value = Curve {
         name: &name,
-        values: &values,
+        values: values.as_slice().into(),
         count: curve::since(&values, months),
         write: &|value| write(indicator, whole(value)),
         scale: Some(&|value| {

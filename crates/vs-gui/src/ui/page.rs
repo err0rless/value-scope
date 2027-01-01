@@ -15,6 +15,7 @@ use super::chrome;
 use super::clicks;
 use super::icons::{Icon, paint_icon};
 use super::text;
+use super::wheels::Faces;
 use super::widgets::{Button, Emphasis, Touch, focus_ring, sample_tag, skeleton, whole_on_hover};
 use super::{inside, scrolling};
 use crate::format;
@@ -310,7 +311,7 @@ pub struct Hero<'a> {
     pub about: &'a str,
     pub is_sample: bool,
     /// The one thing to see first, as large as it fits.
-    pub number: &'a str,
+    pub number: Faces<String>,
     /// What the line with the name keeps free at its end.
     pub taken: f32,
 }
@@ -339,12 +340,13 @@ pub fn hero(ui: &mut Ui, grid: &Grid, hero: &Hero) -> Around {
     let words = [hero.label, hero.about];
     let (around, number) = lines(ui, grid, words, hero.is_sample, hero.taken);
     let response = ui.interact(number, ui.id().with("number"), Sense::hover());
-    let (words, color) = match hero.number {
+    let (words, color) = match hero.number.front().as_str() {
         format::UNKNOWN => ("알 수 없음", theme::muted()),
         number => (number, theme::text()),
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));
-    text::paint_display(ui, number, hero.number, grid.number, color);
+    let lay_out = |text: &str| text::display(ui, number, text, grid.number);
+    hero.number.paint(ui.painter(), color, lay_out);
     around
 }
 

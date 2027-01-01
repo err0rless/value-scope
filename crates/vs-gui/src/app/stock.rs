@@ -187,13 +187,13 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         Some(quote) => Some(format::money(currency, quote.price)),
         None => is_cut_off(store).then(|| format::UNKNOWN.into()),
     };
-    let around = match &number {
+    let around = match number {
         Some(number) => {
             let hero = Hero {
                 label: title,
                 about: &about,
                 is_sample: quote.is_some_and(|q| q.origin == Origin::Sample),
-                number,
+                number: number.into(),
                 taken,
             };
             page::hero(ui, grid, &hero)

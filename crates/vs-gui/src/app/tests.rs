@@ -4,6 +4,7 @@ mod appearance;
 mod assistant;
 mod contrast;
 mod glass;
+mod home;
 mod orders;
 mod pages;
 mod pictures;
