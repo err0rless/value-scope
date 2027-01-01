@@ -9,6 +9,7 @@ mod rules;
 mod samples;
 mod trade;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -312,6 +313,8 @@ pub struct Core {
     /// By their key, since when nobody tries any more to get an answer about them.
     doubts: HashMap<String, Time>,
     stale: Stale,
+    /// Messages that wait for their turn.
+    words: RefCell<Vec<Event>>,
     shown: Shown,
     quoted: Instant,
     clocked: Instant,
@@ -361,6 +364,7 @@ impl Core {
             sending: 0,
             doubts: HashMap::new(),
             stale: Stale::default(),
+            words: RefCell::default(),
             shown: Shown::default(),
             quoted: now,
             clocked: now,
@@ -420,6 +424,7 @@ impl Core {
         loop {
             self.guard(Self::tick);
             self.guard(Self::show);
+            self.guard(Self::speak);
             let mut next = match inbox.recv_timeout(self.patience()) {
                 Ok(input) => Some(input),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -717,7 +722,8 @@ impl Core {
         }
         // With the last prices.
         self.stale.ledger = true;
-        self.guard(Self::keep_ledger);
+        self.guard(Self::show);
+        self.guard(Self::speak);
         self.socket = None;
         if let Some(client) = self.client.take() {
             client.close();
@@ -728,12 +734,19 @@ impl Core {
         (self.emit)(event);
     }
 
+    /// Something for the user to read. It waits until the screen has what it speaks of.
     fn say(&self, tone: Tone, title: &str, detail: &str) {
-        self.tell(Event::Message {
+        self.words.borrow_mut().push(Event::Message {
             tone,
             title: title.into(),
             detail: detail.into(),
         });
+    }
+
+    fn speak(&mut self) {
+        for word in self.words.take() {
+            self.tell(word);
+        }
     }
 
     fn done(&self, title: &str, detail: &str) {

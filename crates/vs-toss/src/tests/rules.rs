@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
 use vs_core::{
-    Command, Limits, OrderPrice, OrderState, RuleDraft, RuleState, Side, Time, TradeMode, Trigger,
+    Command, Event, Limits, OrderPrice, OrderState, RuleDraft, RuleState, Side, Time, TradeMode,
+    Trigger,
 };
 
 use super::screen::{Screen, buy, rule, sell, symbol, won};
@@ -745,6 +746,23 @@ fn a_rule_that_cant_be_written_down_isnt_registered() {
 }
 
 #[test]
+fn a_message_comes_after_what_it_speaks_of() {
+    let screen = Screen::live();
+    create(&screen, dip("순서", dec!(190)));
+    screen.order(buy("NVDA", dec!(140), 1));
+    screen.hear("주문 접수");
+    let id = screen.server.world().orders[0].id.clone();
+    let seen = screen.seen();
+    let place = |is_it: &dyn Fn(&Event) -> bool| seen.log.iter().position(is_it).unwrap();
+    let told = |text: &str| place(&|e| matches!(e, Event::Message { title, .. } if title == text));
+    let is_there =
+        |e: &Event| matches!(e, Event::Rules(all) if all.iter().any(|r| r.is_registered));
+    assert!(place(&is_there) < told("규칙 등록"));
+    let is_there = |e: &Event| matches!(e, Event::Orders(all) if all.iter().any(|o| o.id == id));
+    assert!(place(&is_there) < told("주문 접수"));
+}
+
+#[test]
 fn a_lost_answer_doesnt_make_two_rules() {
     for (draft, path) in [
         (dip("하나", dec!(190)), CONDITIONALS),
@@ -830,9 +848,8 @@ fn lost_and_odd(name: &str, change: impl Fn(&mut Value)) -> Screen {
 fn a_lost_strategy_is_found_by_its_name_if_its_rules_cant_be_read() {
     let screen = lost_and_odd("유실", |_| {});
     screen.hear("규칙 확인: '유실': 이름과 기한, 등록 시각이 같은 전략이 토스증권에 있어");
-    screen.wait("the rule", |s| {
-        s.rule("유실").is_some_and(|r| r.is_registered)
-    });
+    let rule = screen.seen().rule("유실").cloned().unwrap();
+    assert!(rule.is_registered && rule.state == RuleState::Watching);
     for _ in 0..3 {
         screen.rest();
     }
