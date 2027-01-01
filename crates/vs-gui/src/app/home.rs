@@ -269,8 +269,10 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -
             change("총 수익", portfolio.profit),
         ];
         if !is_zero(portfolio.cash) {
-            let text = worth(portfolio, portfolio.cash, currency, plain);
-            all.push(("주문 가능", text, None));
+            // Never added up: Toss doesn't change won into dollars for an order.
+            let dollars = plain(Currency::Usd, portfolio.cash.usd);
+            let won = plain(Currency::Krw, portfolio.cash.krw);
+            all.push(("주문 가능", format!("{dollars} · {won}"), None));
         }
         let widths = all
             .iter()
