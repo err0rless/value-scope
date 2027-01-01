@@ -273,23 +273,13 @@ fn accounts(ui: &mut Ui, cx: &mut Cx) {
     for account in &store.accounts {
         let is_chosen = store.account == Some(account.id);
         let name = format!("{} {}", account.kind, account.label);
-        let row = page::choice_row(ui, account.id, ROW, &name, is_chosen, |ui, rect, _| {
-            paint_name(ui, rect, &name, is_chosen);
+        let row = page::choice_row(ui, account.id, ROW, &name, is_chosen, |ui, rect, on| {
+            text::paint_choice(ui, rect.left_center(), rect.width(), &name, 14.5, on);
         });
         if row.clicked() && !is_chosen {
             cx.send(Command::SelectAccount(account.id));
         }
     }
-}
-
-/// The name in the row of a choice. Returns where it ends.
-fn paint_name(ui: &Ui, rect: Rect, name: &str, is_chosen: bool) -> f32 {
-    let font = match is_chosen {
-        true => theme::semibold(14.5),
-        false => theme::regular(14.5),
-    };
-    let at = rect.left_center();
-    text::paint_number(ui, at, Align2::LEFT_CENTER, name, font, theme::text()).right()
 }
 
 fn dart(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
@@ -415,8 +405,10 @@ fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
         Link::Connected => ("사용 가능", theme::text(), link),
         Link::Failed(_) => ("확인 필요", theme::text(), link),
     });
-    let row = page::choice_row(ui, ("tool", tool), ROW, name, is_chosen, |ui, rect, _| {
-        let at = pos2(paint_name(ui, rect, name, is_chosen) + 8.0, rect.center().y);
+    let row = page::choice_row(ui, ("tool", tool), ROW, name, is_chosen, |ui, rect, on| {
+        let (left, width) = (rect.left_center(), rect.width());
+        let (name, _) = text::paint_choice(ui, left, width, name, 14.5, on);
+        let at = pos2(name.right() + 8.0, rect.center().y);
         let mut end = rect.right();
         if let Some((word, color, link)) = state {
             let (at, font) = (rect.right_center(), theme::regular(14.0));

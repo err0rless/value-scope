@@ -12,7 +12,7 @@ use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::page;
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{Field, Trend, paint_change, tinted_icon_button};
+use crate::ui::widgets::{Field, Trend, paint_change, star_button};
 
 const ROW: f32 = 50.0;
 /// The engine is asked when the user pauses for that long.
@@ -276,16 +276,15 @@ fn row(
         }
     });
     let is_watched = store.is_watched(symbol);
-    let (icon, label, color) = if is_watched {
-        (Icon::StarFilled, format!("{name} 관심 해제"), theme::text())
-    } else {
-        (Icon::Star, format!("{name} 관심 등록"), theme::data())
+    let label = match is_watched {
+        true => format!("{name} 관심 해제"),
+        false => format!("{name} 관심 등록"),
     };
     let id = Id::new(("star", symbol));
     // The row reaches farther than its text.
     let at = response.rect.right_center() - vec2(6.0, 0.0);
     let is_star = page::at_end(ui, id, at, 34.0, |ui| {
-        tinted_icon_button(ui, icon, &label, true, color).clicked()
+        star_button(ui, &label, is_watched, theme::data()).clicked()
     });
     if is_star {
         cx.send(Command::Watch(symbol.clone(), !is_watched));

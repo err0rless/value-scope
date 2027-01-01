@@ -917,17 +917,14 @@ fn template_row(ui: &mut Ui, template: Template, is_chosen: bool) -> bool {
     const HEIGHT: f32 = 50.0;
     let name = format!("{}: {}", template.title(), template.about());
     let id = ("template", template);
-    let response = page::choice_row(ui, id, HEIGHT, &name, is_chosen, |ui, rect, _| {
+    let response = page::choice_row(ui, id, HEIGHT, &name, is_chosen, |ui, rect, on| {
         let place = Align2::LEFT_CENTER.anchor_size(rect.left_center(), vec2(44.0, 26.0));
-        let (color, font) = match is_chosen {
-            true => (theme::text(), theme::semibold(14.5)),
-            false => (theme::data(), theme::regular(14.5)),
-        };
+        let color = theme::data().lerp_to_gamma(theme::text(), on);
         sketch(ui, place, template, color);
         let left = place.right() + 16.0;
         let room = rect.right() - left;
         let at = pos2(left, rect.center().y - 9.5);
-        text::paint_elided(ui, at, room, template.title(), font, theme::text());
+        text::paint_choice(ui, at, room, template.title(), 14.5, on);
         let at = pos2(left, rect.center().y + 10.0);
         let font = theme::regular(13.0);
         text::paint_elided(ui, at, room, template.about(), font, theme::muted());

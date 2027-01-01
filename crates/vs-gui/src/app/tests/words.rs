@@ -8,7 +8,7 @@ const SOON: Duration = Duration::from_millis(30);
 
 /// Two words of every place that has some.
 const PLACES: [(&str, &str, &str); 11] = [
-    ("page 홈", "원화로 보기", "달러로 보기"),
+    ("page 계좌", "원화로 보기", "달러로 보기"),
     ("open NVDA", "6개월, 일봉", "1개월, 일봉"),
     ("open NVDA", "6개월, 일봉", "3년, 종가"),
     ("open NVDA; scroll -6", "분기", "연간"),
@@ -226,4 +226,43 @@ fn many_quick_choices_end_at_the_last_one() {
         let count = texts.iter().filter(|text| **text == news.title).count();
         assert!(count <= 1, "{} is there {count} times", news.title);
     }
+}
+
+/// The marks of the chosen rows, from top to bottom.
+fn marks(hand: &Hand) -> Vec<Rect> {
+    let shapes = hand.harness.output().shapes.iter();
+    let marks = shapes.filter_map(|clipped| match &clipped.shape {
+        // A scroll bar is as narrow, but much longer.
+        Shape::Rect(mark)
+            if (mark.rect.width() - 3.0).abs() < 0.01 && mark.rect.height() < 30.0 =>
+        {
+            Some(mark.rect)
+        }
+        _ => None,
+    });
+    marks.collect()
+}
+
+#[test]
+fn the_mark_of_the_chosen_row_glides_over_to_the_next_one() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 설정; focus Codex; rest");
+    let [from] = marks(&hand)[..] else {
+        panic!("{:?}", marks(&hand));
+    };
+    hand.click("Codex");
+    let mut places = Vec::new();
+    for _ in 0..90 {
+        hand.steps(1);
+        let [mark] = marks(&hand)[..] else {
+            panic!("{:?}", marks(&hand));
+        };
+        places.push(mark.center().y);
+    }
+    let to = *places.last().unwrap();
+    assert!((to - from.center().y - 40.0).abs() < 0.5, "{from:?} {to}");
+    let between = places
+        .iter()
+        .filter(|y| **y > from.center().y + 2.0 && **y < to - 2.0);
+    assert!(between.count() >= 3, "{places:?}");
 }

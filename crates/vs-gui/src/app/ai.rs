@@ -575,7 +575,9 @@ fn mark(
         WidgetInfo::labeled(WidgetType::Link, true, name)
     });
     let touch = Touch::of(ui, &response);
-    number(ui, rect, place, touch);
+    motion::scaled(ui, rect.center(), 1.0 - 0.10 * touch.press, |ui| {
+        number(ui, rect, place, touch);
+    });
     focus_ring(ui, &response, rect, 6.0);
     open_on_click(cx, response, source.url.as_deref(), &source.title);
 }

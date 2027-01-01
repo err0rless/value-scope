@@ -308,6 +308,31 @@ pub fn paint_elided(
     (rect, is_cut)
 }
 
+/// The name of something that can be chosen. `on` is how far it is: the stronger letters grow
+/// out of the plain ones. Returns its place, and whether something of it is missing.
+pub fn paint_choice(
+    ui: &Ui,
+    left: Pos2,
+    width: f32,
+    text: &str,
+    size: f32,
+    on: f32,
+) -> (Rect, bool) {
+    let on = on.clamp(0.0, 1.0);
+    let paint = |font: FontId, opacity: f32| {
+        let color = theme::text().gamma_multiply(opacity);
+        (opacity > 0.0).then(|| paint_elided(ui, left, width, text, font, color))
+    };
+    let plain = paint(theme::regular(size), 1.0 - on * on);
+    let strong = paint(theme::semibold(size), on);
+    match (plain, strong) {
+        (Some((plain, is_cut)), Some((strong, _))) => (plain.lerp_towards(&strong, on), is_cut),
+        (one, other) => one
+            .or(other)
+            .unwrap_or((Rect::from_min_size(left, Vec2::ZERO), false)),
+    }
+}
+
 /// A short line above a text, as part of the layout.
 pub fn title(ui: &mut Ui, text: &str) {
     let galley = elided(ui, text, theme::semibold(15.0), ui.available_width());

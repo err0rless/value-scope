@@ -334,3 +334,40 @@ fn a_chart_goes_back_as_far_as_there_are_days() {
         Some(eframe::egui::accesskit::Toggled::True)
     );
 }
+
+/// The way to the summary of a filing stays while the pointer is anywhere on the row, and above
+/// all on that way itself.
+#[test]
+fn the_way_to_a_summary_stays_under_the_pointer() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; gone; rest");
+    let filings = hand.app().store.filings[&nvidia()].clone();
+    let mut looked_at = 0;
+    for filing in &filings {
+        let name = format!("{} 한국어 요약", filing.title);
+        let Some(&button) = hand.places(&name).first() else {
+            continue;
+        };
+        if button.bottom() > hand.harness.ctx.content_rect().bottom() - 90.0 {
+            continue;
+        }
+        looked_at += 1;
+        // Beside it on the same row, at its edge, on it, and above it in the row.
+        let center = button.center();
+        let ways = [
+            vec2(-220.0, 0.0),
+            vec2(-20.0, 0.0),
+            Vec2::ZERO,
+            vec2(0.0, -20.0),
+        ];
+        for way in ways {
+            hand.point(center + way);
+            hand.rest();
+            assert_eq!(hand.count("요약"), 1, "{name} {way:?}");
+        }
+    }
+    assert!(looked_at > 0);
+    hand.point(Pos2::new(2.0, 2.0));
+    hand.rest();
+    assert_eq!(hand.count("요약"), 0);
+}

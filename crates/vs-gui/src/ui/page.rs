@@ -14,6 +14,7 @@ use eframe::egui::{
 use super::chrome;
 use super::clicks;
 use super::icons::{Icon, paint_icon};
+use super::motion::{self, Spring};
 use super::text;
 use super::wheels::Faces;
 use super::widgets::{Button, Emphasis, Touch, focus_ring, sample_tag, skeleton, whole_on_hover};
@@ -505,21 +506,24 @@ pub fn row(
     row_with(ui, id, height, info, add)
 }
 
-/// One of several rows of which one is chosen. That one has a mark of ink.
+/// One of several rows of which one is chosen. That one has a mark of ink, which goes over to
+/// the next one. What is in it learns how far it has become the chosen one.
 pub fn choice_row(
     ui: &mut Ui,
     id: impl Hash,
     height: f32,
     name: &str,
     is_chosen: bool,
-    add: impl FnOnce(&mut Ui, Rect, Touch),
+    add: impl FnOnce(&mut Ui, Rect, f32),
 ) -> Response {
     let info = || WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name);
-    row_with(ui, id, height, info, |ui, rect, touch| {
+    let id = ui.id().with(id);
+    row_with(ui, id, height, info, |ui, rect, _| {
         if is_chosen {
-            paint_chosen(ui, rect);
+            paint_chosen(ui, id, rect);
         }
-        add(ui, rect, touch);
+        let on = motion::on(ui.ctx(), id.with("on"), is_chosen, Spring::SMOOTH);
+        add(ui, rect, on);
     })
 }
 
@@ -534,7 +538,7 @@ fn row_with(
     let lit = rect.expand2(vec2(ROW_INSET, -0.5));
     let response = ui.interact(lit, ui.id().with(id), Sense::click());
     response.widget_info(info);
-    let touch = Touch::of(ui, &response);
+    let touch = Touch::around(ui, &response);
     let round = CornerRadius::from(theme::RADIUS);
     ui.painter().rect_filled(lit, round, touch.light());
     add(ui, rect, touch);
@@ -551,10 +555,29 @@ pub fn is_near(ui: &Ui, height: f32) -> bool {
     seen.intersects(Rangef::new(top, top + height))
 }
 
-/// Marks the one row that is chosen.
-fn paint_chosen(ui: &Ui, row: Rect) {
+/// Marks the one row that is chosen. Among the rows of a list the mark glides. Where none was
+/// chosen before, it grows.
+fn paint_chosen(ui: &Ui, id: Id, row: Rect) {
+    /// When the mark was there last, and how often it has come back since.
+    #[derive(Clone, Copy)]
+    struct Last {
+        pass: u64,
+        times: u32,
+    }
+    let (ctx, list) = (ui.ctx(), ui.id().with("chosen row"));
+    let pass = ctx.cumulative_pass_nr();
+    let last: Option<Last> = ctx.data(|data| data.get_temp(list));
+    let times = last.map_or(0, |last| last.times + u32::from(last.pass + 1 < pass));
+    ctx.data_mut(|data| data.insert_temp(list, Last { pass, times }));
+    let list = list.with(times);
     let at = pos2(row.left() - 10.5, row.center().y);
     let mark = Rect::from_center_size(at, vec2(3.0, 16.0));
+    let mark = motion::slide(ctx, list, id.value() as usize, mark);
+    let grown = match times {
+        0 => 1.0,
+        _ => motion::appear(ctx, list.with("grown"), Spring::SNAPPY),
+    };
+    let mark = Rect::from_center_size(mark.center(), vec2(3.0, mark.height() * grown));
     ui.painter().rect_filled(mark, 1.5, theme::text());
 }
 

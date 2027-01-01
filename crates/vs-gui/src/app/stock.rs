@@ -30,7 +30,7 @@ use crate::ui::page::{self, Grid, Hero, SECTION};
 use crate::ui::text;
 use crate::ui::widgets::{
     Button, Choice, Touch, Trend, focus_ring, icon_button, more, paint_change, paint_fitted_change,
-    strong_change, tinted_icon_button, words, words_width,
+    star_button, strong_change, words, words_width,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -237,12 +237,15 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     let layout = Layout::left_to_right(Align::Center);
     inside(ui, "star", around.above, layout, |ui| {
         let is_watched = store.is_watched(symbol);
-        let (icon, label, color) = if is_watched {
-            (Icon::StarFilled, "관심 종목에서 빼기", theme::text())
-        } else {
-            (Icon::Star, "관심 종목에 넣기", theme::muted())
+        let label = match is_watched {
+            true => "관심 종목에서 빼기",
+            false => "관심 종목에 넣기",
         };
-        if tinted_icon_button(ui, icon, label, true, color).clicked() {
+        // Another stock has a star of its own.
+        let star = ui.push_id(symbol, |ui| {
+            star_button(ui, label, is_watched, theme::muted())
+        });
+        if star.inner.clicked() {
             cx.send(Command::Watch(symbol.clone(), !is_watched));
         }
     });

@@ -27,11 +27,22 @@ pub struct Touch {
 
 impl Touch {
     pub fn of(ui: &Ui, response: &Response) -> Self {
+        Self::when(ui, response, response.hovered())
+    }
+
+    /// The same for one that has other controls on it. The pointer is still with it when it is
+    /// on one of those.
+    pub fn around(ui: &Ui, response: &Response) -> Self {
+        let is_over = response.hovered() || ui.rect_contains_pointer(response.rect);
+        Self::when(ui, response, is_over)
+    }
+
+    fn when(ui: &Ui, response: &Response, is_over: bool) -> Self {
         let on = |name: &str, is_on: bool| {
             motion::on(ui.ctx(), response.id.with(name), is_on, Spring::QUICK)
         };
         Self {
-            hover: on("hover", response.hovered() && response.enabled()),
+            hover: on("hover", is_over && response.enabled()),
             press: on("press", response.is_pointer_button_down_on()),
         }
     }
@@ -366,16 +377,20 @@ impl<'a> Button<'a> {
             return response;
         }
         let touch = Touch::of(ui, &response);
+        let ready = response.id.with("ready");
+        let ready = motion::on(ui.ctx(), ready, self.enabled, Spring::QUICK);
         let color = match self.emphasis {
-            _ if !self.enabled => theme::muted(),
             Emphasis::Primary | Emphasis::OnSolid => theme::on_solid(),
             Emphasis::Buy | Emphasis::Sell => theme::on_color(),
             Emphasis::Quiet => theme::muted().lerp_to_gamma(theme::text(), touch.hover),
             Emphasis::Normal => theme::text(),
         };
+        let color = theme::muted().lerp_to_gamma(color, ready);
         let content = galley.size().x + front;
         motion::scaled(ui, rect.center(), 1.0 - 0.03 * touch.press, |ui| {
-            self.backdrop(ui, rect, touch);
+            let fill = theme::well().lerp_to_gamma(self.fill(touch), ready);
+            let round = CornerRadius::from(rect.height() / 2.0);
+            ui.painter().rect_filled(rect, round, fill);
             let left = pos2(rect.center().x - content / 2.0, rect.center().y);
             if let Some(icon) = self.icon {
                 paint_icon(ui.painter(), left + vec2(7.0, 0.0), 15.0, icon, color);
@@ -390,34 +405,22 @@ impl<'a> Button<'a> {
         response
     }
 
-    fn backdrop(&self, ui: &Ui, rect: Rect, touch: Touch) {
-        let round = CornerRadius::from(rect.height() / 2.0);
-        let solid = match self.emphasis {
-            Emphasis::Primary => Some(theme::solid()),
-            Emphasis::Buy => Some(theme::up_fill()),
-            Emphasis::Sell => Some(theme::down_fill()),
-            Emphasis::Normal | Emphasis::Quiet | Emphasis::OnSolid => None,
-        };
-        let painter = ui.painter();
-        if !self.enabled {
-            // Its text may say what is missing, so it has to be readable.
-            painter.rect_filled(rect, round, theme::well());
-            return;
-        }
-        let Some(color) = solid else {
-            let fill = match self.emphasis {
-                Emphasis::Quiet => touch.veil(),
-                Emphasis::OnSolid => {
-                    theme::solid_fill().lerp_to_gamma(theme::solid_fill_hover(), touch.hover)
-                }
-                _ => touch.fill(),
-            };
-            painter.rect_filled(rect, round, fill);
-            return;
+    /// What it lies on once it can be clicked. Before that it is a well: its text may say what
+    /// is missing, so it has to be readable.
+    fn fill(&self, touch: Touch) -> Color32 {
+        let color = match self.emphasis {
+            Emphasis::Primary => theme::solid(),
+            Emphasis::Buy => theme::up_fill(),
+            Emphasis::Sell => theme::down_fill(),
+            Emphasis::Quiet => return touch.veil(),
+            Emphasis::OnSolid => {
+                let hovered = theme::solid_fill_hover();
+                return theme::solid_fill().lerp_to_gamma(hovered, touch.hover);
+            }
+            Emphasis::Normal => return touch.fill(),
         };
         let lit = color.lerp_to_gamma(Color32::WHITE, 0.10 * touch.hover);
-        let fill = lit.lerp_to_gamma(Color32::BLACK, 0.16 * touch.press);
-        painter.rect_filled(rect, round, fill);
+        lit.lerp_to_gamma(Color32::BLACK, 0.16 * touch.press)
     }
 }
 
@@ -435,6 +438,22 @@ pub fn tinted_icon_button(
 ) -> Response {
     round_button(ui, label, enabled, color, |painter, center, color| {
         paint_icon(painter, center, ICON, icon, color);
+    })
+}
+
+/// Puts a stock on the watch list, or takes it away. Its star fills from the middle.
+pub fn star_button(ui: &mut Ui, label: &str, is_on: bool, plain: Color32) -> Response {
+    let id = ui.next_auto_id().with("star");
+    let on = motion::on(ui.ctx(), id, is_on, Spring::LIVELY);
+    let color = plain.lerp_to_gamma(theme::text(), on.clamp(0.0, 1.0));
+    round_button(ui, label, true, color, |painter, center, color| {
+        // At both ends it is only one of the two.
+        if on < 1.0 || !is_on {
+            paint_icon(painter, center, ICON, Icon::Star, color);
+        }
+        if on > 0.02 {
+            paint_icon(painter, center, ICON * on, Icon::StarFilled, color);
+        }
     })
 }
 
@@ -660,28 +679,20 @@ pub fn words<T: Copy + PartialEq>(
             Align::Max => (word.right_center(), Align2::RIGHT_CENTER),
             _ => (word.left_center(), Align2::LEFT_CENTER),
         };
-        // The stronger letters grow out of the plain ones.
-        if on < 1.0 {
-            let galley = text::line(ui, choice.text, theme::regular(WORD));
-            let color = plain.lerp_to_gamma(choice.color, on);
-            text::put(
-                ui.painter(),
-                at,
-                anchor,
-                galley,
-                color.gamma_multiply(1.0 - on * on),
-            );
-        }
-        if on > 0.0 {
-            let galley = text::line(ui, choice.text, theme::semibold(WORD));
-            text::put(
-                ui.painter(),
-                at,
-                anchor,
-                galley,
-                choice.color.gamma_multiply(on),
-            );
-        }
+        motion::scaled(ui, area.center(), 1.0 - 0.06 * touch.press, |ui| {
+            // The stronger letters grow out of the plain ones.
+            if on < 1.0 {
+                let galley = text::line(ui, choice.text, theme::regular(WORD));
+                let color = plain.lerp_to_gamma(choice.color, on);
+                let color = color.gamma_multiply(1.0 - on * on);
+                text::put(ui.painter(), at, anchor, galley, color);
+            }
+            if on > 0.0 {
+                let galley = text::line(ui, choice.text, theme::semibold(WORD));
+                let color = choice.color.gamma_multiply(on);
+                text::put(ui.painter(), at, anchor, galley, color);
+            }
+        });
         let ground = area.shrink2(vec2(0.0, 3.0));
         focus_ring(ui, &response, ground, ground.height() / 2.0);
         grounds.push(ground);
@@ -732,16 +743,13 @@ pub fn more(ui: &mut Ui, text: &str, name: &str) -> Response {
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     let touch = Touch::of(ui, &response);
     let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
-    let end = text::put(
-        ui.painter(),
-        rect.left_center(),
-        Align2::LEFT_CENTER,
-        galley,
-        color,
-    );
-    // It points a little farther under the pointer.
-    let at = pos2(end.right() + 9.0 + 2.0 * touch.hover, rect.center().y);
-    paint_icon(ui.painter(), at, 12.0, Icon::Forward, color);
+    motion::scaled(ui, rect.center(), 1.0 - 0.05 * touch.press, |ui| {
+        let (at, left) = (rect.left_center(), Align2::LEFT_CENTER);
+        let end = text::put(ui.painter(), at, left, galley, color);
+        // It points a little farther under the pointer.
+        let at = pos2(end.right() + 9.0 + 2.0 * touch.hover, rect.center().y);
+        paint_icon(ui.painter(), at, 12.0, Icon::Forward, color);
+    });
     focus_ring(ui, &response, rect.expand2(vec2(4.0, -3.0)), 9.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -787,15 +795,10 @@ pub fn segmented<T: Copy + PartialEq>(
         let color = theme::muted()
             .lerp_to_gamma(theme::text(), touch.hover)
             .lerp_to_gamma(choice.color, on);
-        let font = font.clone();
-        text::paint(
-            ui,
-            area.center(),
-            Align2::CENTER_CENTER,
-            choice.text,
-            font,
-            color,
-        );
+        motion::scaled(ui, area.center(), 1.0 - 0.06 * touch.press, |ui| {
+            let (at, middle) = (area.center(), Align2::CENTER_CENTER);
+            text::paint(ui, at, middle, choice.text, font.clone(), color);
+        });
         focus_ring(ui, &part, area, area.height() / 2.0);
         part.on_hover_cursor(CursorIcon::PointingHand);
     }

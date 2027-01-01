@@ -181,31 +181,33 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
         WidgetInfo::labeled(WidgetType::Button, true, text.trim_end())
     });
     let touch = Touch::of(ui, &response);
-    let painter = ui.painter();
-    let center = pos2(rect.left() + 10.0 + ICON / 2.0, rect.center().y);
-    // What hasn't worked stands on solid ink, so nobody takes it for a good message.
-    let (ground, color, icon) = match notice.tone {
-        Tone::Done => (theme::well(), theme::text(), Icon::Check),
-        Tone::Info => (theme::well(), theme::text(), Icon::Info),
-        Tone::Problem => (theme::solid(), theme::on_solid(), Icon::Warning),
-    };
-    painter.circle_filled(center, ICON / 2.0, ground);
-    paint_icon(painter, center, 17.0, icon, color);
-    let at = pos2(rect.left() + left, rect.center().y - words.y / 2.0);
-    let next = at + vec2(0.0, title.size().y + 2.0);
-    painter.galley(at, title, theme::text());
-    if let Some(detail) = detail {
-        painter.galley(next, detail, theme::muted());
-    }
-    let at = pos2(rect.right() - 20.0, rect.center().y);
-    let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
-    painter.circle_filled(at, 11.0, touch.veil());
-    // One that leads somewhere goes away by itself.
-    let icon = match notice.link {
-        Some(_) => Icon::Forward,
-        None => Icon::Close,
-    };
-    paint_icon(painter, at, 10.0, icon, color);
+    motion::scaled(ui, rect.center(), 1.0 - 0.02 * touch.press, |ui| {
+        let painter = ui.painter();
+        let center = pos2(rect.left() + 10.0 + ICON / 2.0, rect.center().y);
+        // What hasn't worked stands on solid ink, so nobody takes it for a good message.
+        let (ground, color, icon) = match notice.tone {
+            Tone::Done => (theme::well(), theme::text(), Icon::Check),
+            Tone::Info => (theme::well(), theme::text(), Icon::Info),
+            Tone::Problem => (theme::solid(), theme::on_solid(), Icon::Warning),
+        };
+        painter.circle_filled(center, ICON / 2.0, ground);
+        paint_icon(painter, center, 17.0, icon, color);
+        let at = pos2(rect.left() + left, rect.center().y - words.y / 2.0);
+        let next = at + vec2(0.0, title.size().y + 2.0);
+        painter.galley(at, title, theme::text());
+        if let Some(detail) = detail {
+            painter.galley(next, detail, theme::muted());
+        }
+        let at = pos2(rect.right() - 20.0, rect.center().y);
+        let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
+        painter.circle_filled(at, 11.0, touch.veil());
+        // One that leads somewhere goes away by itself.
+        let icon = match notice.link {
+            Some(_) => Icon::Forward,
+            None => Icon::Close,
+        };
+        paint_icon(painter, at, 10.0, icon, color);
+    });
     focus_ring(ui, &response, rect.shrink(3.0), 21.0);
     (response.clicked(), response.hovered())
 }

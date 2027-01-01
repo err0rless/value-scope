@@ -668,20 +668,14 @@ fn row(
     const LINE: f32 = 52.0;
     let value = indicator.map_or(format::UNKNOWN.into(), |i| write(i, i.value));
     let label = format!("{} {value}", full_name(id));
-    let response = page::choice_row(ui, id, height, &label, is_chosen, |ui, rect, _| {
+    let response = page::choice_row(ui, id, height, &label, is_chosen, |ui, rect, on| {
         let y = rect.center().y;
         let end = rect.right() - CHANGE - VALUE;
         // In narrow columns the line would push the names together.
         let has_line = rect.width() > 330.0;
         let line = Rect::from_center_size(pos2(end - LINE / 2.0, y), vec2(LINE, 15.0));
         let room = if has_line { line.left() } else { end } - 10.0 - rect.left();
-        let font = if is_chosen {
-            theme::semibold(SIZE)
-        } else {
-            theme::regular(SIZE)
-        };
-        let (place, _) =
-            text::paint_elided(ui, rect.left_center(), room, name, font, theme::text());
+        let (place, _) = text::paint_choice(ui, rect.left_center(), room, name, SIZE, on);
         let at = pos2(place.right() + 7.0, y);
         let room = rect.left() + room - at.x;
         if !suffix.is_empty() && room > 20.0 {
