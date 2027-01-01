@@ -299,10 +299,10 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -
 /// How the assets are spread, as one tube with a legend below it.
 fn parts(ui: &mut Ui, portfolio: &Portfolio, rect: Rect) {
     const COLORS: [Color32; 4] = [
-        Color32::from_rgb(0xe2, 0xe9, 0xed),
-        Color32::from_rgb(0xab, 0xb7, 0xbf),
-        Color32::from_rgb(0x80, 0x8d, 0x97),
-        Color32::from_rgb(0x62, 0x6f, 0x79),
+        Color32::from_rgb(0xe6, 0xe8, 0xed),
+        Color32::from_rgb(0xb9, 0xbb, 0xbf),
+        Color32::from_rgb(0x92, 0x94, 0x97),
+        Color32::from_rgb(0x75, 0x76, 0x79),
     ];
     let none = Decimal::ZERO;
     let won = |krw, usd| in_krw(portfolio, Money { krw, usd });

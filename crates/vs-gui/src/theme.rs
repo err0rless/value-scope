@@ -1,6 +1,6 @@
 //! Colors, fonts and the style of egui.
 //!
-//! The surfaces are slate, between dark and light. On grays from 90 to 148 no color of text
+//! The surfaces are graphite, lighter than most dark themes and without a tint. On grays from 90 to 148 no color of text
 //! reaches a contrast of 7:1, so the brightest surface stays right below that gap, and what
 //! has to be read lies in trays that are a little deeper.
 //!
@@ -17,24 +17,24 @@ use eframe::egui::{
 };
 
 /// Behind everything, from the upper to the lower edge. Light falls in from above.
-pub const CANVAS_TOP: Color32 = Color32::from_rgb(0x4f, 0x59, 0x62);
-pub const CANVAS: Color32 = Color32::from_rgb(0x4c, 0x56, 0x5f);
-pub const CANVAS_LOW: Color32 = Color32::from_rgb(0x48, 0x52, 0x5b);
+pub const CANVAS_TOP: Color32 = Color32::from_rgb(0x41, 0x42, 0x45);
+pub const CANVAS: Color32 = Color32::from_rgb(0x3f, 0x40, 0x42);
+pub const CANVAS_LOW: Color32 = Color32::from_rgb(0x3d, 0x3d, 0x40);
 /// The title bar of Windows continues the canvas.
 #[cfg(windows)]
 pub const TITLE_BAR: Color32 = CANVAS_TOP;
 
 /// Trays are pressed into the canvas and hold what is read.
-pub const TRAY: Color32 = Color32::from_rgb(0x41, 0x4b, 0x54);
+pub const TRAY: Color32 = Color32::from_rgb(0x38, 0x39, 0x3b);
 /// Their upper edge lies in the shade, the lower one catches light.
-pub const TRAY_SHADE: Color32 = Color32::from_rgb(0x3b, 0x45, 0x4d);
-pub const TRAY_LIP: Color32 = Color32::from_rgb(0x60, 0x6b, 0x74);
+pub const TRAY_SHADE: Color32 = Color32::from_rgb(0x33, 0x34, 0x36);
+pub const TRAY_LIP: Color32 = Color32::from_rgb(0x4d, 0x4e, 0x51);
 /// What is written into is deeper still.
 pub const WELL: Color32 = black(0x30);
 
 /// Glass takes the color of what is behind it, too.
-pub const GLASS: Color32 = Color32::from_rgb(0x46, 0x51, 0x5b);
-pub const GLASS_SHEET: Color32 = Color32::from_rgb(0x3b, 0x45, 0x4e);
+pub const GLASS: Color32 = Color32::from_rgb(0x3d, 0x3d, 0x40);
+pub const GLASS_SHEET: Color32 = Color32::from_rgb(0x34, 0x35, 0x37);
 /// The edge of glass where the shaders do not work.
 pub const RIM: Color32 = white(0x30);
 
@@ -49,19 +49,19 @@ pub const LINE: Color32 = white(0x12);
 pub const TRACK: Color32 = black(0x38);
 pub const KNOB: Color32 = Color32::from_rgb(0xf3, 0xf7, 0xf8);
 /// Behind a number on the scale of a chart.
-pub const CHIP: Color32 = Color32::from_rgb(0x2c, 0x36, 0x3e);
+pub const CHIP: Color32 = Color32::from_rgb(0x29, 0x2a, 0x2b);
 
 /// Reads with 7:1 on everything.
 pub const TEXT: Color32 = Color32::from_rgb(0xfc, 0xfe, 0xfe);
 /// Reads with 4.5:1 on everything.
-pub const MUTED: Color32 = Color32::from_rgb(0xcc, 0xd5, 0xdb);
+pub const MUTED: Color32 = Color32::from_rgb(0xd4, 0xd6, 0xdb);
 /// Reads with 4.5:1 in trays only.
-pub const QUIET: Color32 = Color32::from_rgb(0xb4, 0xbf, 0xc7);
+pub const QUIET: Color32 = Color32::from_rgb(0xc1, 0xc3, 0xc7);
 /// Too dark for text that somebody has to read.
-pub const FAINT: Color32 = Color32::from_rgb(0x83, 0x8f, 0x98);
+pub const FAINT: Color32 = Color32::from_rgb(0x93, 0x95, 0x98);
 
 /// Bars, small lines and marks. They are as neutral as the text.
-pub const DATA: Color32 = Color32::from_rgb(0xbd, 0xc7, 0xce);
+pub const DATA: Color32 = Color32::from_rgb(0xc8, 0xc9, 0xce);
 
 /// Sea glass: the open page, and the main action of a place. Nothing else.
 pub const ACCENT: Color32 = Color32::from_rgb(0xa8, 0xe8, 0xd8);

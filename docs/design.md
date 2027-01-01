@@ -2,7 +2,7 @@
 
 ## The idea
 
-**Sea glass on slate.** The canvas is slate in a tone between dark and light. What is read lies in trays that are pressed into it, what is used floats above it as glass. Depth is drawn with light: a tray has shade at its upper edge and a lit lip below, glass bends what is behind it and has a rim. The lens is the mark of the app: in the logo, as the drop that flows between tabs, as the ruler on the chart, and as the sign of the assistant.
+**Sea glass on graphite.** The canvas is a gray without a tint, lighter than most dark themes. What is read lies in trays that are pressed into it, what is used floats above it as glass. Depth is drawn with light: a tray has shade at its upper edge and a lit lip below, glass bends what is behind it and has a rim. The lens is the mark of the app: in the logo, as the drop that flows between tabs, as the ruler on the chart, and as the sign of the assistant.
 
 **Raised is lighter, recessed is darker.** Only what can be clicked is lighter than what it lies on. Information is deeper than its surroundings, and so are a chosen row and a button that can't be used yet, whose text says what is missing. Rows of text sink under the pointer, as small text would lose contrast on something lighter.
 

@@ -28,7 +28,7 @@ const ROW_INSET: f32 = 8.0;
 /// Above the first line of a page.
 const TOP: f32 = 16.0;
 
-/// Slate with light from above, the same on every page.
+/// Graphite with light from above, the same on every page.
 pub fn canvas(painter: &Painter, window: Rect) {
     let mut mesh = Mesh::default();
     let rows = [

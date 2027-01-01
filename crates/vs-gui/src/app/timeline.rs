@@ -234,7 +234,7 @@ fn disc(is_critical: bool) -> (Color32, Color32) {
     if is_critical {
         (theme::KNOB, theme::ON_ACCENT)
     } else {
-        (Color32::from_rgb(0x52, 0x5d, 0x66), theme::MUTED)
+        (Color32::from_rgb(0x63, 0x64, 0x66), theme::MUTED)
     }
 }
 
