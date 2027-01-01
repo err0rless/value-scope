@@ -11,7 +11,7 @@ use crate::format;
 /// One of the multiples over time.
 pub struct Course {
     pub past: Past,
-    /// By day, for drawing only. NaN without a value.
+    /// By day, for drawing only, and in the unit of the kind. NaN without a value.
     pub values: Vec<(NaiveDate, f64)>,
     /// What the picture shows of them.
     pub ends: [f64; 2],
@@ -56,7 +56,8 @@ pub struct Courses {
 fn part(kind: Kind) -> fn(&Multiples) -> Option<Decimal> {
     match kind {
         Kind::Pbr => |day| day.pbr,
-        Kind::Psr => |day| day.psr,
+        Kind::EvEbitda => |day| day.ev_ebitda,
+        Kind::Dividend => |day| day.dividend_yield,
         _ => |day| day.per,
     }
 }
@@ -70,10 +71,10 @@ impl Courses {
             self.days = f.multiples(candles);
             self.key = Some(key);
         }
-        let now = [f.per, f.pbr, f.psr];
+        let now = [f.per, f.pbr, f.ev_ebitda, f.dividend_yield];
         if is_other || self.now != now {
             self.now = now;
-            self.all = std::array::from_fn(|i| course(&self.days, part(MULTIPLES[i]), now[i]));
+            self.all = std::array::from_fn(|i| course(&self.days, MULTIPLES[i], now[i]));
         }
     }
 
@@ -84,18 +85,20 @@ impl Courses {
     }
 }
 
-fn course(
-    days: &[Multiples],
-    part: fn(&Multiples) -> Option<Decimal>,
-    now: Option<Decimal>,
-) -> Option<Course> {
+fn course(days: &[Multiples], kind: Kind, now: Option<Decimal>) -> Option<Course> {
+    let (part, unit) = (part(kind), kind.unit());
     // Without a value of now one of the past doesn't change what is the lowest and the highest.
     let past = Past::of(days, part, now.or_else(|| days.iter().find_map(part))?)?;
-    let value = |day: &Multiples| (day.date, part(day).map_or(f64::NAN, format::float));
+    let value = |day: &Multiples| {
+        (
+            day.date,
+            part(day).map_or(f64::NAN, |v| unit * format::float(v)),
+        )
+    };
     let mut values: Vec<_> = days.iter().map(value).collect();
     // It ends with what the page says everywhere else, whatever the last candle is.
     if let (Some(last), Some(now)) = (values.last_mut(), now) {
-        last.1 = format::float(now);
+        last.1 = unit * format::float(now);
     }
     Some(Course {
         ends: past::ends(&values),

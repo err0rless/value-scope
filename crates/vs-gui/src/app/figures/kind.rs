@@ -40,10 +40,10 @@ pub enum Kind {
 use Kind::*;
 
 /// Those that are known for every day of the past.
-pub const MULTIPLES: [Kind; 3] = [Per, Pbr, Psr];
+pub const MULTIPLES: [Kind; 4] = [Per, Pbr, EvEbitda, Dividend];
 
 /// The others that say how high the market values the company.
-pub const PRICE: &[Kind] = &[EvEbitda, Peg, CashYield];
+pub const PRICE: &[Kind] = &[Psr, Peg, CashYield];
 /// What it earns with what it sells and with what it has.
 pub const EARNINGS: &[Kind] = &[
     GrossMargin,
@@ -55,7 +55,7 @@ pub const EARNINGS: &[Kind] = &[
     Roic,
 ];
 pub const HEALTH: &[Kind] = &[DebtRatio, CurrentRatio, NetDebt, InterestCover];
-pub const OWNERS: &[Kind] = &[Dividend, Payout, Buyback, ShareholderYield, ShareChange];
+pub const OWNERS: &[Kind] = &[Payout, Buyback, ShareholderYield, ShareChange];
 pub const SIZE: &[Kind] = &[MarketCap, EnterpriseValue, Ebitda, CashFlow, Eps, Bps];
 
 pub enum Value {
@@ -196,6 +196,11 @@ impl Kind {
             MarketCap | EnterpriseValue | Ebitda | CashFlow => format::amount(currency, value),
             Eps | Bps => format::money(currency, value),
         }
+    }
+
+    /// What one of it is in a picture, where a share is told in percent.
+    pub fn unit(self) -> f64 {
+        if self.is_percent() { 100.0 } else { 1.0 }
     }
 
     pub fn is_percent(self) -> bool {

@@ -134,6 +134,9 @@ impl Statements {
             then(&mut basis.revenue);
             then(&mut basis.net_income);
             then(&mut basis.equity);
+            then(&mut basis.net_debt);
+            then(&mut basis.ebitda);
+            then(&mut basis.dividends);
             true
         });
         let name = currency_name(code);
@@ -352,6 +355,9 @@ mod tests {
             net_income: Some(dec!(100)),
             equity: None,
             shares: Some(dec!(50)),
+            net_debt: Some(dec!(40)),
+            ebitda: Some(dec!(20)),
+            dividends: Some(dec!(5)),
         };
         statements.history = [basis("2018-12-31"), basis("2025-12-31")].into();
         statements.shares = Some(dec!(1000));
@@ -366,6 +372,12 @@ mod tests {
         // The rate of 2018 isn't known.
         assert_eq!(s.history.len(), 1);
         assert_eq!(s.history[0].net_income, Some(dec!(40)));
+        let then = (
+            s.history[0].net_debt,
+            s.history[0].ebitda,
+            s.history[0].dividends,
+        );
+        assert_eq!(then, (Some(dec!(16)), Some(dec!(8)), Some(dec!(2))));
         assert!(s.notes.last().unwrap().contains("1유로 = $0.5"));
 
         let s = s.per_receipt(Some(dec!(5)));

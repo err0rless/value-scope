@@ -553,7 +553,7 @@ fn depreciation(rows: &[Row], amount: impl Fn(&Row) -> Option<Decimal>) -> Optio
 }
 
 /// Loans, bonds and leases.
-fn debt(rows: &[Row]) -> Option<Decimal> {
+fn debt_of(rows: &[Row], amount: fn(&Row) -> Option<Decimal>) -> Option<Decimal> {
     let owed = rows.iter().filter(|row| {
         let name = bare(&row.account_nm);
         row.sj_div == "BS"
@@ -562,7 +562,7 @@ fn debt(rows: &[Row]) -> Option<Decimal> {
                 .iter()
                 .any(|no| name.contains(no))
     });
-    let amounts: Vec<Decimal> = owed.filter_map(|row| number(&row.thstrm_amount)).collect();
+    let amounts: Vec<Decimal> = owed.filter_map(amount).collect();
     (!amounts.is_empty()).then(|| amounts.into_iter().sum())
 }
 
@@ -761,7 +761,7 @@ impl Reports {
                     .into(),
             );
         }
-        let debt = debt(rows);
+        let debt = debt_of(rows, this);
         if debt.is_none() {
             notes.push("차입금 항목을 찾지 못해 EV를 계산하지 않았습니다.".into());
         }
@@ -775,7 +775,16 @@ impl Reports {
             );
         }
         let as_of = span(month.0, 1, month.1).map(|(_, last)| last);
-        let basis = |end: NaiveDate, f: &Figures| Basis {
+        let cash_of = |rows: &[Row], amount: fn(&Row) -> Option<Decimal>| {
+            let level = |account: &Account| find(rows, account).and_then(amount);
+            level(&CASH_HELD).map(|v| v + level(&DEPOSITS).unwrap_or_default())
+        };
+        let net_debt =
+            |rows: &[Row], amount| subtract(debt_of(rows, amount), cash_of(rows, amount));
+        let basis = |end: NaiveDate, f: &Figures, net_debt: Option<Decimal>| Basis {
+            net_debt,
+            ebitda: f.ebitda,
+            dividends: f.dividends,
             end,
             revenue: f.revenue,
             net_income: f.net_income,
@@ -783,14 +792,23 @@ impl Reports {
             shares: None,
         };
         let of_year = |f: &Figures| {
-            let year = f.period.get(..4)?.parse().ok()?;
-            Some(basis(NaiveDate::from_ymd_opt(year, 12, 31)?, f))
+            let year: i32 = f.period.get(..4)?.parse().ok()?;
+            let (rows, amount) = match self.year - year {
+                0 => (&self.annual, this),
+                1 => (&self.annual, last),
+                2 => (&self.annual, first),
+                3 => (&self.older, this),
+                4 => (&self.older, last),
+                _ => (&self.older, first),
+            };
+            let end = NaiveDate::from_ymd_opt(year, 12, 31)?;
+            Some(basis(end, f, net_debt(rows, amount)))
         };
         let mut history: Vec<Basis> = years.iter().filter_map(of_year).collect();
         if let (Some(end), false) = (as_of, self.current.is_empty()) {
-            history.push(basis(end, &latest));
+            history.push(basis(end, &latest, net_debt(rows, this)));
         }
-        let cash = level(&CASH_HELD).map(|v| v + level(&DEPOSITS).unwrap_or_default());
+        let cash = cash_of(rows, this);
         Statements {
             currency: Currency::Krw,
             latest,

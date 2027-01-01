@@ -27,6 +27,8 @@ use crate::{Emit, Input, Settings, economy, sec};
 const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
 const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Goes up when more is made of the reports, as what was kept lacks it.
+const REPORTS: u32 = 2;
 const FOREVER: Duration = Duration::MAX;
 const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
@@ -518,8 +520,7 @@ impl Desk<'_> {
         if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
             return Err(NO_KEY.into());
         }
-        // What an older version made of the reports may lack something.
-        let name = format!("reports-{}-{symbol}", quarterly::VERSION);
+        let name = format!("reports-{REPORTS}-{symbol}");
         if let Some(statements) = self.cache.get(&name, STATEMENTS_LAST) {
             return Ok(statements);
         }
@@ -824,7 +825,7 @@ mod tests {
         let emit: Emit = Arc::new(|_| {});
         let settings = Settings {
             dir: dir.clone(),
-            dart_key: None,
+            dart_key: std::env::var("VS_DART_KEY").ok().map(Secret),
             keep_key: Box::new(|_| Ok(())),
         };
         let mut desk = Desk::new(settings, &emit);
@@ -843,6 +844,12 @@ mod tests {
                 println!(
                     "  {} {:?} {:?} {:?}",
                     q.period, q.revenue, q.operating_income, q.net_income
+                );
+            }
+            for b in &s.history {
+                println!(
+                    "  then {} ebitda {:?} net debt {:?} dividends {:?}",
+                    b.end, b.ebitda, b.net_debt, b.dividends
                 );
             }
             let f = assess(&s, &symbol, price.parse().unwrap(), None);

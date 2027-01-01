@@ -230,12 +230,17 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
     let Some((days, _)) = days else { return };
     let all = f.multiples(days);
     type Part = fn(&Multiples) -> Option<Decimal>;
-    let parts: [(&str, Option<Decimal>, Part); 3] = [
+    let parts: [(&str, Option<Decimal>, Part); 4] = [
         ("PER", f.per, |m| m.per),
         ("PBR", f.pbr, |m| m.pbr),
-        ("PSR", f.psr, |m| m.psr),
+        ("EV/EBITDA", f.ev_ebitda, |m| m.ev_ebitda),
+        ("배당수익률", f.dividend_yield, |m| m.dividend_yield),
     ];
     for (name, now, part) in parts {
+        let write = |value: Decimal| match name {
+            "배당수익률" => format!("{}%", (value * Decimal::ONE_HUNDRED).round_dp(2)),
+            _ => value.to_string(),
+        };
         let Some(past) = now.and_then(|now| Past::of(&all, part, now)) else {
             continue;
         };
@@ -244,9 +249,9 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
             "과거 {name} ({}~{}): 최저 {}, 중앙값 {}, 최고 {}, 지금보다 낮았던 날의 비율 {}%",
             past.from,
             past.to,
-            past.low,
-            past.middle,
-            past.high,
+            write(past.low),
+            write(past.middle),
+            write(past.high),
             (past.rank * Decimal::ONE_HUNDRED).round(),
         );
     }

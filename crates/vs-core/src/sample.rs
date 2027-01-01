@@ -468,6 +468,9 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
                 net_income: Some(number(income * scale, 0)),
                 equity: Some(number(equity * (1.0 - ago * 0.015), 0)),
                 shares: Some(number(shares * 1e6 * (1.0 + ago * 0.004), 0)),
+                net_debt: Some(number((debt - cash) * (1.0 - ago * 0.01), 0)),
+                ebitda: Some(number((operating + depreciation) * scale, 0)),
+                dividends: Some(number(income * 0.28 * (1.0 - ago * 0.02), 0)),
             }
         })
         .collect();
@@ -504,7 +507,7 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
         net_margin: ratio(margin),
         debt_ratio: ratio(liabilities / equity),
         current_ratio: ratio(0.9 / 0.55),
-        dividend_yield: ratio(random.next() * 0.035),
+        dividend_yield: ratio(income * 0.28 / cap),
         revenue_growth: ratio(random.swing() * 0.2),
         source: "예시 데이터".into(),
         as_of: NaiveDate::from_ymd_opt(2026, 9, 30),

@@ -767,6 +767,59 @@ impl Book {
         Some(Decimal::ZERO)
     }
 
+    /// With what can be turned into cash within a year.
+    fn cash(&self, when: NaiveDate, notes: &mut Vec<String>) -> Option<Decimal> {
+        let level = |name| self.level(name, when);
+        let invested = INVESTMENTS.iter().find_map(|name| level(name));
+        level("CashCashEquivalentsAndShortTermInvestments").or_else(|| {
+            let cash = level("CashAndCashEquivalentsAtCarryingValue")?;
+            if invested.is_none() && level("AvailableForSaleSecuritiesDebtSecurities").is_some() {
+                let note = "단기투자 금액을 따로 확인하지 못해 현금에는 현금성자산만 넣었습니다. 순차입금과 EV가 실제보다 클 수 있습니다.";
+                notes.push(note.into());
+            }
+            cash.checked_add(invested.unwrap_or_default())
+        })
+    }
+
+    /// What a price was measured against by the last report up to each of these days. Not every
+    /// one tells all of it, and then what the one before said still counts.
+    fn history(
+        &self,
+        ends: &[NaiveDate],
+        shares: impl Fn(NaiveDate) -> Option<Decimal>,
+    ) -> Vec<Basis> {
+        /// So long something may be missing.
+        const LATEST: i64 = 380;
+        #[derive(Default)]
+        struct Last(Option<(NaiveDate, Decimal)>);
+        impl Last {
+            fn or(&mut self, end: NaiveDate, value: Option<Decimal>) -> Option<Decimal> {
+                self.0 = value.map(|value| (end, value)).or(self.0);
+                let (at, value) = self.0?;
+                ((end - at).num_days() <= LATEST).then_some(value)
+            }
+        }
+        let [mut debt, mut cash, mut worn, mut paid] = [(); 4].map(|()| Last::default());
+        // The notes are about now.
+        let notes = &mut Vec::new();
+        let basis = |&end: &NaiveDate| {
+            let all = self.figures(String::new(), end, |names| self.four_quarters(names, end));
+            let debt = debt.or(end, self.debt(end, notes));
+            let cash = cash.or(end, self.cash(end, notes));
+            Basis {
+                end,
+                revenue: all.revenue,
+                net_income: all.net_income,
+                equity: all.equity,
+                shares: shares(end),
+                net_debt: subtract(debt, cash),
+                ebitda: add(all.operating_income, worn.or(end, all.depreciation)),
+                dividends: paid.or(end, self.paid(DIVIDENDS, end)),
+            }
+        };
+        ends.iter().map(basis).collect()
+    }
+
     /// All classes together.
     fn shares(&self, end: NaiveDate) -> Option<Decimal> {
         let recent = |name: &str| {
@@ -1145,16 +1198,7 @@ pub fn statements(
         let mut counts = counts.iter();
         counts.find(|(at, _)| near(*at, end, 8)).map(|(_, n)| *n)
     };
-    let mut history: Vec<Basis> = past
-        .iter()
-        .map(|end| Basis {
-            end: *end,
-            revenue: book.four_quarters(REVENUE, *end),
-            net_income: book.four_quarters(INCOME, *end),
-            equity: book.equity(*end),
-            shares: count(*end),
-        })
-        .collect();
+    let mut history = book.history(&past, count);
     // Without the number of shares an earlier price says nothing about the whole company.
     if let Some((first, _)) = counts.last() {
         history.retain(|basis| basis.end >= *first - Duration::days(8));
@@ -1182,16 +1226,7 @@ pub fn statements(
     let whole = level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest");
     let liabilities = level("Liabilities")
         .or_else(|| subtract(assets, whole.or_else(|| level("StockholdersEquity"))));
-    let invested = INVESTMENTS.iter().find_map(|name| level(name));
-    let whole_cash = level("CashCashEquivalentsAndShortTermInvestments");
-    let cash = whole_cash.or_else(|| {
-        let cash = level("CashAndCashEquivalentsAtCarryingValue")?;
-        if invested.is_none() && level("AvailableForSaleSecuritiesDebtSecurities").is_some() {
-            let note = "단기투자 금액을 따로 확인하지 못해 현금에는 현금성자산만 넣었습니다. 순차입금과 EV가 실제보다 클 수 있습니다.";
-            notes.push(note.into());
-        }
-        cash.checked_add(invested.unwrap_or_default())
-    });
+    let cash = book.cash(counted, &mut notes);
     let debt = if is_told {
         // The lines of a page have too many names to tell what is missing.
         let debt = book.debt(collected, &mut notes);
@@ -1674,6 +1709,54 @@ mod tests {
         assert_eq!(s.latest.operating_cash_flow, Some(dec!(900_000_000)));
         assert!(s.notes.iter().any(|n| n.contains("감가상각비, 현금흐름")));
         assert_eq!(s.latest.dividends, Some(Decimal::ZERO));
+    }
+
+    #[test]
+    fn what_a_quarter_leaves_out_counts_as_before_for_a_year() {
+        let level = |end: &str, val: i64| json!({ "end": end, "val": val });
+        let usd = |facts| json!({ "units": { "USD": facts } });
+        let quarter = |from: &str, to: &str, val| flow(from, to, val);
+        let all = [
+            ("2024-10-01", "2024-12-31"),
+            ("2025-01-01", "2025-03-31"),
+            ("2025-04-01", "2025-06-30"),
+            ("2025-07-01", "2025-09-30"),
+            ("2025-10-01", "2025-12-31"),
+        ];
+        let each = |val| {
+            usd(all
+                .iter()
+                .map(|(a, b)| quarter(a, b, val))
+                .collect::<Vec<_>>())
+        };
+        let s = statements(
+            facts(json!({
+                "NetIncomeLoss": each(10),
+                "OperatingIncomeLoss": each(20),
+                "DepreciationDepletionAndAmortization": usd(vec![
+                    quarter("2024-10-01", "2025-09-30", 40)
+                ]),
+                "PaymentsOfDividends": each(3),
+                "LongTermDebtNoncurrent": usd(vec![level("2025-09-30", 500)]),
+                "LongTermDebtCurrent": usd(vec![level("2025-09-30", 50)]),
+                "CashAndCashEquivalentsAtCarryingValue":
+                    usd(vec![level("2025-09-30", 100), level("2025-12-31", 150)]),
+            })),
+            &Symbol::new("X"),
+        )
+        .unwrap();
+        let [.., before, last] = s.history.as_slice() else {
+            panic!("{:?}", s.history);
+        };
+        assert_eq!(
+            (before.net_debt, before.ebitda),
+            (Some(dec!(450)), Some(dec!(120)))
+        );
+        assert_eq!(
+            (last.net_debt, last.ebitda),
+            (Some(dec!(400)), Some(dec!(120)))
+        );
+        assert_eq!(last.dividends, Some(dec!(12)));
     }
 
     #[test]

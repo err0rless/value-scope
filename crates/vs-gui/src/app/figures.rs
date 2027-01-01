@@ -110,8 +110,9 @@ fn notes(ui: &mut Ui, f: &Fundamentals) {
 
 // --- How highly the market values it ------------------------------------------
 
-/// The three multiples with their places in the past, and how one of them got there. They are as
-/// high as the lines at the top of the page, and the curve is as high as the chart below those.
+/// Each multiple and the yield with its place in the past, and how one of them got there. They
+/// are as high as the lines at the top of the page where those leave them enough, and the curve
+/// ends with the chart below those.
 fn price(
     ui: &mut Ui,
     store: &Store,
@@ -122,6 +123,8 @@ fn price(
 ) {
     /// The curve isn't one more of the lines above it.
     const APART: f32 = 12.0;
+    /// As high as a line has to be.
+    const LEAST: f32 = 24.0;
     let days = store.candles.get(&(symbol.clone(), Interval::Day));
     if let Some(f) = known {
         let candles = days.map_or(&[][..], |(candles, _)| candles);
@@ -151,8 +154,12 @@ fn price(
         return;
     }
     let first = ui.cursor().min;
-    let end = top + beside.top;
-    let height = ((end - first.y - APART) / MULTIPLES.len() as f32).floor();
+    // What they take more than there is beside them is missing in the curve.
+    let most = top + beside.top;
+    let rows = MULTIPLES.len() as f32;
+    let height = ((most - first.y - APART) / rows).floor().max(LEAST);
+    let end = most.max(first.y + rows * height + APART);
+    let chart = beside.chart - (end - most);
     let mut wanted = None;
     for (i, kind) in MULTIPLES.into_iter().enumerate() {
         let is_chosen = course.is_some_and(|(chosen, _)| chosen == kind);
@@ -171,7 +178,7 @@ fn price(
     ui.add_space(end - ui.cursor().top() + BELOW_TOP);
     // In a narrow column a high one would only look steep.
     let most = 0.9 * ui.available_width();
-    let size = vec2(ui.available_width(), beside.chart.min(most));
+    let size = vec2(ui.available_width(), chart.min(most));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     match known.zip(course) {
         Some((f, (kind, course))) => way(ui, f, kind, course, rect),
@@ -201,8 +208,8 @@ fn multiple(
     is_chosen: bool,
 ) -> bool {
     /// Where the value ends, and where the line with its ends begins.
-    const END: f32 = 112.0;
-    const START: f32 = 128.0;
+    const END: f32 = 130.0;
+    const START: f32 = 138.0;
     /// What the numbers at both ends take.
     const SIDE: f32 = 32.0;
     const GAP: f32 = 10.0;
@@ -234,7 +241,7 @@ fn multiple(
     let Some(Course { past, .. }) = course else {
         return false;
     };
-    let ends = [past.low, past.middle, past.high].map(format::float);
+    let ends = [past.low, past.middle, past.high].map(|v| kind.unit() * format::float(v));
     let from = pos2(rect.left() + START + SIDE, at.y);
     let to = rect.right_center();
     for (at, value) in [(from, ends[0]), (to, ends[2])] {
@@ -243,7 +250,7 @@ fn multiple(
     }
     let line = Rect::from_x_y_ranges(from.x + GAP..=to.x - SIDE - GAP, at.y - 1.5..=at.y + 1.5);
     let now = match kind.value(f) {
-        Value::Known(now) => Some(format::float(now)),
+        Value::Known(now) => Some(kind.unit() * format::float(now)),
         _ => None,
     };
     past::place(ui.painter(), line, ends, now);
@@ -265,12 +272,12 @@ fn way(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: &Course, rect: Rect) {
         name: kind.name(),
         values: &course.values,
         ends: course.ends,
-        middle: format::float(past.middle),
+        middle: kind.unit() * format::float(past.middle),
         note: &note,
         gap: &|day| why_gap(f, kind, day),
         write: &|value| {
-            let value = Decimal::from_f64_retain(value).unwrap_or_default();
-            kind.text(f.currency, value.round_dp(2))
+            let value = Decimal::from_f64_retain(value / kind.unit()).unwrap_or_default();
+            kind.text(f.currency, value.round_dp(4))
         },
     };
     past::past(ui, ui.id().with(("way", &f.symbol)), rect, &line);
@@ -285,6 +292,8 @@ fn why_gap(f: &Fundamentals, kind: Kind, day: NaiveDate) -> &'static str {
     let (part, word): (fn(&Basis) -> Option<Decimal>, _) = match kind {
         Kind::Per => (|basis| basis.net_income, "적자"),
         Kind::Pbr => (|basis| basis.equity, "자본잠식"),
+        Kind::EvEbitda => (|basis| basis.ebitda, "적자"),
+        Kind::Dividend => (|basis| basis.dividends, "배당 없음"),
         _ => (|_| None, ""),
     };
     let before = f.history.iter().rev().filter(|basis| basis.end < day);

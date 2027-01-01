@@ -215,6 +215,14 @@ pub struct Basis {
     pub equity: Option<Decimal>,
     /// As after the splits since then.
     pub shares: Option<Decimal>,
+    /// What is borrowed, without the cash. Less than zero if there is more of that.
+    #[serde(default)]
+    pub net_debt: Option<Decimal>,
+    #[serde(default)]
+    pub ebitda: Option<Decimal>,
+    /// Paid to the owners.
+    #[serde(default)]
+    pub dividends: Option<Decimal>,
 }
 
 /// How high the market valued the company on a day.
@@ -224,7 +232,9 @@ pub struct Multiples {
     /// `None` for a loss as well.
     pub per: Option<Decimal>,
     pub pbr: Option<Decimal>,
-    pub psr: Option<Decimal>,
+    pub ev_ebitda: Option<Decimal>,
+    /// A ratio. `None` if nothing was paid.
+    pub dividend_yield: Option<Decimal>,
 }
 
 /// Where a value is among those of the past.
@@ -417,7 +427,7 @@ impl Fundamentals {
         Some((rate.round_dp(6), steps))
     }
 
-    /// What PER, PBR and PSR were on earlier days, by what was known then. `days` are daily
+    /// What the multiples and the yield were on earlier days, by what was known then. `days` are daily
     /// candles, oldest first, with prices as after the splits since then.
     pub fn multiples(&self, days: &[Candle]) -> Vec<Multiples> {
         let Some(now) = share(self.market_cap, above_zero(Some(self.price))) else {
@@ -449,7 +459,12 @@ impl Fundamentals {
                 date,
                 per: of(basis.net_income),
                 pbr: of(basis.equity),
-                psr: of(basis.revenue),
+                ev_ebitda: cap
+                    .zip(basis.net_debt)
+                    .and_then(|(cap, debt)| cap.checked_add(debt))
+                    .and_then(|value| share(above_zero(Some(value)), above_zero(basis.ebitda)))
+                    .map(|v| v.round_dp(2)),
+                dividend_yield: share(above_zero(basis.dividends), cap).map(|v| v.round_dp(4)),
             })
         };
         days.iter().filter_map(value).collect()
@@ -508,6 +523,9 @@ mod tests {
             net_income: Some(net_income),
             equity: Some(dec!(500)),
             shares: Some(shares),
+            net_debt: Some(dec!(-100)),
+            ebitda: Some(dec!(200)),
+            dividends: Some(dec!(10)),
         };
         // There was one report before, and then twice as much was earned with fewer shares.
         f.history = vec![
@@ -521,7 +539,13 @@ mod tests {
         let per: Vec<_> = all.iter().map(|m| m.per.unwrap()).collect();
         assert_eq!(per, [dec!(12), dec!(5), dec!(5)]);
         assert_eq!(all[2].pbr, Some(dec!(1)));
-        assert_eq!(all[2].psr, None);
+        // 500 for the shares, of which 100 lie in the bank.
+        assert_eq!(all[2].ev_ebitda, Some(dec!(2)));
+        assert_eq!(all[2].dividend_yield, Some(dec!(0.02)));
+        f.history[1].dividends = Some(Decimal::ZERO);
+        f.history[1].net_debt = None;
+        let last = &f.multiples(&days)[2];
+        assert_eq!((last.ev_ebitda, last.dividend_yield), (None, None));
         f.history[1].net_income = Some(dec!(-1));
         assert_eq!(f.multiples(&days)[2].per, None);
     }

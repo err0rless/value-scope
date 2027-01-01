@@ -22,8 +22,9 @@ const ORDERING: [&str; 6] = [
 const FIGURES: [&str; 31] = [
     "PER",
     "PBR",
-    "PSR",
     "EV/EBITDA",
+    "배당수익률",
+    "PSR",
     "PEG",
     "FCF 수익률",
     "매출총이익률",
@@ -40,7 +41,6 @@ const FIGURES: [&str; 31] = [
     "유동비율",
     "순차입금/EBITDA",
     "이자보상배율",
-    "배당수익률",
     "배당성향",
     "자사주 매입 수익률",
     "주주환원 수익률",
@@ -175,7 +175,7 @@ fn every_figure_says_what_it_means() {
 fn the_curve_follows_the_chosen_multiple() {
     let mut hand = Hand::new(World::Sample);
     hand.play("open NVDA");
-    for name in ["PBR", "PSR", "PER"] {
+    for name in ["PBR", "EV/EBITDA", "배당수익률", "PER"] {
         let curve = format!("{name} 추이");
         assert!(!hand.has(&curve));
         let figure = hand.figure(name);
@@ -191,7 +191,12 @@ fn the_curve_follows_the_chosen_multiple() {
             .iter()
             .position(|text| text.len() == "2026.01.02".len() && text.starts_with("202"));
         let day = day.unwrap_or_else(|| panic!("no day: {texts:?}"));
-        assert!(texts[day + 1].ends_with('배'), "{texts:?}");
+        let unit = if name == "배당수익률" {
+            '%'
+        } else {
+            '배'
+        };
+        assert!(texts[day + 1].ends_with(unit), "{texts:?}");
         hand.play("gone; rest");
     }
     // What somebody wants to know is the same for every company.
@@ -222,7 +227,7 @@ fn a_past_that_is_too_short_leaves_no_hole() {
     // There is nothing to choose, and one line follows the other.
     assert!(!hand.is_choice("PER"));
     let heading = hand.place("주가 수준");
-    let rows = FIGURES[..6].iter().map(|name| {
+    let rows = FIGURES[..7].iter().map(|name| {
         let figure = hand.figure(name);
         hand.place(&figure)
     });
