@@ -2,7 +2,7 @@
 //! so that it is from the same moment.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -78,7 +78,7 @@ impl Core {
             today: self.now().date_naive(),
             calls: self.questions(symbol, purpose),
         };
-        let (inbox, epoch) = (self.inbox.clone(), self.epoch);
+        let (inbox, epoch, asked) = (self.inbox.clone(), self.epoch, Instant::now());
         self.lookers.run(move || {
             let look = catch_unwind(AssertUnwindSafe(|| question.ask(&client)));
             let look = look.unwrap_or_default();
@@ -86,7 +86,7 @@ impl Core {
                 if core.epoch != epoch {
                     return then(core, None);
                 }
-                core.learn(&question.symbol, &look);
+                core.learn(&question.symbol, &look, asked);
                 then(core, Some(look));
             });
             let _ = inbox.send(Input::Always(then));
@@ -146,7 +146,7 @@ impl Core {
     }
 
     /// The screen gets to see the same numbers.
-    fn learn(&mut self, symbol: &Symbol, look: &Look) {
+    fn learn(&mut self, symbol: &Symbol, look: &Look, asked: Instant) {
         if let Some(rate) = look.rate {
             self.learn_rate(rate);
         }
@@ -157,7 +157,7 @@ impl Core {
             self.learn_listings(vec![listing.clone()]);
         }
         if let Some(book) = &look.book {
-            self.see_book(book.clone());
+            self.see_book(book.clone(), Some(asked));
         }
         if let Some(price) = &look.price {
             self.see(symbol, price.price, price.at);

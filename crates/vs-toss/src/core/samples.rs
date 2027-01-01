@@ -96,7 +96,7 @@ impl Core {
     fn show_sample_book(&mut self, symbol: &Symbol) {
         if let Some(quote) = self.market.quotes.get(symbol) {
             let book = sample::book(symbol, quote.price);
-            self.see_book(book);
+            self.see_book(book, None);
         }
     }
 

@@ -29,11 +29,11 @@ fn wait_link(screen: &Screen, text: &str) {
     );
 }
 
-/// Nothing at the server answers any more.
-fn go_dark(screen: &Screen, times: usize) {
+/// Nothing at the server answers any more, until it is calm again.
+fn go_dark(screen: &Screen) {
     let mut world = screen.server.world();
-    world.trouble("GET", "/", Act::HangUp, times);
-    world.trouble("POST", "/", Act::HangUp, times);
+    world.trouble("GET", "/", Act::HangUp, usize::MAX);
+    world.trouble("POST", "/", Act::HangUp, usize::MAX);
 }
 
 #[test]
@@ -124,10 +124,12 @@ fn an_address_that_isnt_allowed_is_explained_and_the_keys_wait() {
 #[test]
 fn without_a_network_new_keys_are_tried_again() {
     let screen = Screen::samples();
-    go_dark(&screen, 4);
+    go_dark(&screen);
     save(&screen, ID, SECRET);
     wait_link(&screen, "");
     screen.hear("연결되면 키를 저장합니다");
+    assert_eq!(vault::get(&screen.vault), None);
+    screen.server.world().calm();
     screen.wait("the connection", |s| link(s) == &Link::Connected);
     assert!(vault::get(&screen.vault).is_some());
 }
@@ -204,7 +206,7 @@ fn what_goes_on_without_keys_is_mentioned() {
 #[test]
 fn a_lost_connection_comes_back_by_itself() {
     let screen = Screen::live();
-    go_dark(&screen, 60);
+    go_dark(&screen);
     screen.server.cut();
     screen.wait("no connection", |s| matches!(link(s), Link::Failed(_)));
     // Nothing can be ordered meanwhile, but the mode is still what the user has chosen.
@@ -212,6 +214,7 @@ fn a_lost_connection_comes_back_by_itself() {
     assert_eq!((ticket.mode, ticket.blocks.len()), (TradeMode::Live, 1));
     // What was known is still there.
     assert!(screen.seen().store.account_portfolio.is_some());
+    screen.server.world().calm();
     screen.wait("the connection", |s| link(s) == &Link::Connected);
     assert_eq!(screen.seen().store.mode, TradeMode::Live);
     let ticket = screen.check(buy("AAPL", dec!(190), 1));

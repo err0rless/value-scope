@@ -170,18 +170,11 @@ fn rules_on_paper_work_without_keys() {
         let order = s.newest(TradeMode::Paper).unwrap();
         order.symbol == symbol("NVDA") && order.rule.is_some()
     });
-    let seen = screen.seen();
-    let rule = seen
-        .store
-        .rules
-        .iter()
-        .find(|r| r.draft.name.starts_with("rule"));
-    let rule = rule.unwrap();
-    assert_eq!(rule.state, RuleState::Done);
-    assert!(
-        rule.history[0].text.contains("모의 매수 3주 체결"),
-        "{rule:?}"
-    );
+    screen.wait("the end of the rule", |s| {
+        let mut rules = s.store.rules.iter();
+        let rule = rules.find(|r| r.draft.name.starts_with("rule")).unwrap();
+        rule.state == RuleState::Done && rule.history[0].text.contains("모의 매수 3주 체결")
+    });
 }
 
 #[test]

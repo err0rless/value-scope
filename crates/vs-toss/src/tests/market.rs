@@ -1,11 +1,14 @@
 //! Prices and what else the screen shows of the market, American stocks first.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rust_decimal::{Decimal, dec};
 use serde_json::json;
 use vs_core::{Command, Country, Event, FilingKind, Interval, Origin, ReasonKind, Session, Store};
 
 use super::screen::{Screen, symbol, won};
-use super::server::{EVENING, Seen, time};
+use super::server::{Act, EVENING, Seen, time};
 
 fn base(store: &Store, text: &str) -> Option<Decimal> {
     store.quotes.get(&symbol(text))?.base
@@ -334,16 +337,47 @@ fn a_chart_has_no_hole_after_a_long_sleep() {
     );
 }
 
+/// Until the socket follows this.
+#[track_caller]
+fn wait_heard(screen: &Screen, topic: &str) {
+    let server = &screen.server;
+    server.wait(topic, |_| server.is_heard(topic));
+}
+
+fn best_ask(store: &Store) -> Option<Decimal> {
+    Some(store.books.get(&symbol("AAPL"))?.asks[0].price)
+}
+
+#[test]
+fn a_book_from_before_doesnt_undo_the_one_of_the_socket() {
+    let screen = Screen::connected();
+    let gate = Arc::new(AtomicBool::new(false));
+    let late = Act::Late(gate.clone());
+    screen
+        .server
+        .world()
+        .trouble("GET", "/api/v1/orderbook", late, 1);
+    screen.send(Command::Open(symbol("AAPL")));
+    screen.server.wait("the question", |w| {
+        !w.calls("GET", "/api/v1/orderbook").is_empty()
+    });
+    wait_heard(&screen, "orderbook:us:AAPL");
+    let level = |price: &str| json!([{"price": price, "volume": "7"}]);
+    screen.server.publish(
+        "orderbook:us:AAPL",
+        json!({"timestamp": null, "asks": level("201.6"), "bids": level("201.4")}),
+    );
+    screen.wait("the book", |s| best_ask(&s.store) == Some(dec!(201.6)));
+    gate.store(true, Ordering::Relaxed);
+    screen.rest();
+    assert_eq!(best_ask(&screen.seen().store), Some(dec!(201.6)));
+}
+
 #[test]
 fn the_stock_on_screen_follows_every_trade() {
     let screen = Screen::connected();
     screen.send(Command::Open(symbol("AAPL")));
-    screen.server.wait("nothing", |_| true);
-    let start = std::time::Instant::now();
-    while !screen.server.is_heard("trade:us:AAPL") {
-        assert!(start.elapsed().as_secs() < 5);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    wait_heard(&screen, "trade:us:AAPL");
     let now = || screen.server.world().now().to_rfc3339();
     let price = |s: &super::screen::Seen| s.store.quotes[&symbol("AAPL")].price;
     // The list of prices is behind the socket for a while and doesn't undo it.
@@ -361,12 +395,7 @@ fn the_stock_on_screen_follows_every_trade() {
         "orderbook:us:AAPL",
         json!({"timestamp": now(), "asks": level("201.6"), "bids": level("201.4")}),
     );
-    screen.wait("the book", |s| {
-        s.store
-            .books
-            .get(&symbol("AAPL"))
-            .is_some_and(|b| b.asks[0].price == dec!(201.6))
-    });
+    screen.wait("the book", |s| best_ask(&s.store) == Some(dec!(201.6)));
     // As long as it tells everything, the book isn't asked for.
     let count = || asked(&screen, "/api/v1/orderbook").len();
     let before = count();
@@ -383,16 +412,10 @@ fn the_stock_on_screen_follows_every_trade() {
         .prices
         .insert("AAPL".into(), dec!(203));
     screen.wait("the price", |s| price(s) == dec!(203));
-    screen.wait("the book", |s| {
-        s.store.books[&symbol("AAPL")].asks[0].price == dec!(203.01)
-    });
+    screen.wait("the book", |s| best_ask(&s.store) == Some(dec!(203.01)));
     assert!(count() > before);
     screen.server.set_deaf(false);
-    let start = std::time::Instant::now();
-    while !screen.server.is_heard("trade:us:AAPL") {
-        assert!(start.elapsed().as_secs() < 5);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    wait_heard(&screen, "trade:us:AAPL");
     // Every list named all topics, as a new one replaces the one before.
     let last = screen.server.declared().pop().unwrap();
     assert_eq!(last.as_array().unwrap().len(), 5, "{last}");

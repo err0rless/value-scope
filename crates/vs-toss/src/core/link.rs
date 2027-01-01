@@ -355,7 +355,7 @@ impl Core {
                 self.hurry(&[Task::Book]);
             }
             News::Price(symbol, price, at) => self.see(&symbol, price, at),
-            News::Book(book) => self.see_book(book),
+            News::Book(book) => self.see_book(book, None),
             News::Order => self.hurry(&[Task::Orders, Task::Holdings, Task::Cash]),
             News::Rule => self.hurry(&[Task::Conditionals, Task::Orders]),
         }

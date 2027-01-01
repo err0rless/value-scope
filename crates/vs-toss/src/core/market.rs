@@ -532,9 +532,13 @@ impl Core {
         }
     }
 
-    pub(super) fn see_book(&mut self, book: OrderBook) {
+    /// `asked` is when the broker was asked for it. What was learned since then is newer.
+    pub(super) fn see_book(&mut self, book: OrderBook, asked: Option<Instant>) {
         let symbol = book.symbol.clone();
         let old = self.market.books.get(&symbol);
+        if old.is_some_and(|old| asked.is_some_and(|asked| old.at.0 > asked)) {
+            return;
+        }
         if old.is_none_or(|old| old.value != book) {
             self.market.fresh_book = Some(symbol.clone());
         }
@@ -936,6 +940,7 @@ impl Core {
         if heard == Some(&symbol) && self.market.books.contains_key(&symbol) {
             return self.settle(Task::Book);
         }
+        let asked = Instant::now();
         self.ask(
             Task::Book,
             move |client| {
@@ -943,9 +948,9 @@ impl Core {
                 let result = or_none(client.read(&call.with("symbol", symbol.as_str())))?;
                 Ok(result.map(|v| wire::book(&v, &symbol)))
             },
-            |core, book| {
+            move |core, book| {
                 if let Some(book) = book {
-                    core.see_book(book);
+                    core.see_book(book, Some(asked));
                 }
             },
         );

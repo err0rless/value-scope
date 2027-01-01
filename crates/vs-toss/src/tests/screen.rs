@@ -169,7 +169,7 @@ impl Screen {
                 if is_done(&seen) {
                     return;
                 }
-                if start.elapsed() > Duration::from_secs(5) {
+                if start.elapsed() > Duration::from_secs(10) {
                     let mut last = seen.messages();
                     last.extend(seen.store.orders.iter().map(|o| format!("{o:?}")));
                     last.extend(seen.store.rules.iter().map(|r| format!("{r:?}")));

@@ -63,6 +63,8 @@ pub enum Act {
     /// Too many requests, with this `Retry-After`.
     Busy(&'static str),
     Wait(Duration),
+    /// Does what was asked at once, but answers only when this is true.
+    Late(Arc<AtomicBool>),
     /// Someone else gets a token, so the one of this request isn't valid any more.
     Revoke,
 }
@@ -188,6 +190,11 @@ impl World {
             act,
             times,
         });
+    }
+
+    /// Everything works again.
+    pub fn calm(&mut self) {
+        self.troubles.clear();
     }
 
     pub fn calls(&self, method: &str, path: &str) -> Vec<Seen> {
@@ -946,7 +953,7 @@ fn respond(
             extra = format!("Retry-After: {after}\r\nX-RateLimit-Remaining: 0\r\n");
             (429, refusal("rate-limit-exceeded").to_string())
         }
-        Some(Act::Wait(_) | Act::DoAndHangUp | Act::DoAndPage(_) | Act::Revoke) | None => {
+        _ => {
             if let Some(Act::Wait(time)) = act {
                 drop(world);
                 std::thread::sleep(time);
@@ -967,6 +974,14 @@ fn respond(
             match act {
                 Some(Act::DoAndHangUp) => return false,
                 Some(Act::DoAndPage(status)) => (status, "<html>Gateway timeout</html>".into()),
+                Some(Act::Late(gate)) => {
+                    drop(world);
+                    while !gate.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    world = whole(&shared.world);
+                    (status, body.to_string())
+                }
                 _ => (status, body.to_string()),
             }
         }
