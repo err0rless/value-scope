@@ -1,0 +1,888 @@
+//! Rules that trade by themselves: what is wrong with one, how the broker is told about it,
+//! how its lists are read, and when a rule on paper is due.
+//!
+//! Prices are watched by conditional orders of the broker and daily averages by its
+//! strategies. A strategy runs again every day, so each one also checks that the number of
+//! shares is still what it was when the rule was made: after its order it isn't.
+
+use chrono::{Days, Months, NaiveDate};
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::{Decimal, dec};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use vs_core::{Country, OrderPrice, RuleDraft, RuleState, Side, Symbol, Time, Trigger};
+
+use crate::check::bad_price;
+use crate::client::{Call, encoded};
+use crate::limiter::Group;
+use crate::signals::{Averages, rsi};
+use crate::ticks::Scale;
+use crate::wire::{Fields, grouped, money, number, side, side_name};
+
+/// What the broker may charge more for a market order than the price that starts it.
+const MARGIN: Decimal = dec!(1.01);
+/// An RSI needs five times as many days.
+const LONGEST_RSI: u16 = 200;
+
+/// How the broker knows a rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Remote {
+    Conditional(String),
+    Strategy(String),
+}
+
+impl Remote {
+    pub fn of(trigger: Trigger, id: String) -> Self {
+        if trigger.is_daily() {
+            Self::Strategy(id)
+        } else {
+            Self::Conditional(id)
+        }
+    }
+
+    pub fn deletion(&self, account: i64) -> Call {
+        let call = match self {
+            Self::Conditional(id) => Call::delete(
+                Group::Conditional,
+                format!("/api/v1/conditional-orders/{}", encoded(id)),
+            ),
+            Self::Strategy(id) => Call::delete(
+                Group::Strategy,
+                format!("/api/v1/strategies/{}", encoded(id)),
+            ),
+        };
+        call.of(account)
+    }
+}
+
+/// Why a rule can't be made like this. `today` is the trading day of its market.
+pub fn bad_rule(
+    draft: &RuleDraft,
+    scale: Scale,
+    today: NaiveDate,
+    price: Option<Decimal>,
+    is_live: bool,
+) -> Option<String> {
+    let currency = draft.symbol.country().currency();
+    let name = draft.name.trim();
+    if name.is_empty() {
+        return Some("규칙 이름을 입력해 주세요.".into());
+    }
+    if name.chars().count() > 100 {
+        return Some("규칙 이름은 100자까지 쓸 수 있습니다.".into());
+    }
+    let is_whole = draft.quantity.fract().is_zero();
+    if draft.quantity <= Decimal::ZERO || !is_whole || draft.quantity > dec!(1_000_000_000) {
+        return Some("수량을 1주 단위로 입력해 주세요.".into());
+    }
+    let last = today.checked_add_months(Months::new(12));
+    if draft.until < today || last.is_some_and(|last| draft.until > last) {
+        return Some("기한은 오늘부터 1년 안으로 정해 주세요.".into());
+    }
+    let wrong = |price| bad_price(price, scale, currency, (None, None));
+    let order_price = match draft.price {
+        OrderPrice::Limit(price) => Some(price),
+        OrderPrice::Market => None,
+    };
+    if let Some(why) = order_price.and_then(wrong) {
+        return Some(format!("주문 가격: {why}"));
+    }
+    match draft.trigger {
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
+            wrong(at).map(|why| format!("조건 가격: {why}"))
+        }
+        Trigger::Bracket {
+            stop_loss,
+            take_profit,
+        } => {
+            if draft.side == Side::Buy {
+                return Some("손절·익절 규칙은 매도만 할 수 있습니다.".into());
+            }
+            if let Some(why) = wrong(stop_loss).or_else(|| wrong(take_profit)) {
+                return Some(format!("조건 가격: {why}"));
+            }
+            if stop_loss >= take_profit {
+                return Some("손절 가격은 익절 가격보다 낮아야 합니다.".into());
+            }
+            match order_price {
+                // At any other price the order for the loss would wait above the market.
+                Some(price) if price > stop_loss => {
+                    Some("지정가는 손절 가격과 같거나 낮아야 합니다.".into())
+                }
+                None if is_live => Some(
+                    "토스증권은 손절·익절 조건주문을 지정가로만 받습니다. 손절 가격 이하의 \
+                     지정가를 입력해 주세요."
+                        .into(),
+                ),
+                _ => None,
+            }
+        }
+        Trigger::GoldenCross { short, long } | Trigger::DeadCross { short, long } => {
+            let is_right = short >= 2 && short < long && long <= 1000;
+            (!is_right).then(|| {
+                "이동평균 기간은 2일에서 1000일 사이로, 짧은 쪽을 먼저 입력해 주세요.".into()
+            })
+        }
+        Trigger::RsiAtMost { period, value } | Trigger::RsiAtLeast { period, value } => {
+            if !(2..=LONGEST_RSI).contains(&period) {
+                return Some(format!(
+                    "RSI 기간은 2일에서 {LONGEST_RSI}일 사이여야 합니다."
+                ));
+            }
+            let is_right = value > Decimal::ZERO && value < dec!(100);
+            (!is_right).then(|| "RSI 기준은 0과 100 사이여야 합니다.".into())
+        }
+    }
+    .or_else(|| {
+        // The broker refuses it as well, and has no way to say which direction was meant.
+        let why = met(draft.trigger, price?, currency)?;
+        Some(format!(
+            "이미 조건을 충족합니다 ({why}). 조건을 다시 정해 주세요."
+        ))
+    })
+}
+
+/// What the order of a rule may be worth, in the currency of the stock. `price` is the one
+/// of now.
+pub fn worth(draft: &RuleDraft, price: Option<Decimal>) -> Option<Decimal> {
+    let trigger = match draft.trigger {
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => Some(at),
+        Trigger::Bracket { take_profit, .. } => Some(take_profit),
+        _ => price,
+    };
+    let share = match (draft.price, draft.side) {
+        (OrderPrice::Limit(limit), Side::Buy) => limit,
+        // Sold at this price or better.
+        (OrderPrice::Limit(limit), Side::Sell) => trigger.map_or(limit, |t| t.max(limit)),
+        (OrderPrice::Market, _) => trigger? * MARGIN,
+    };
+    Some(draft.quantity.saturating_mul(share))
+}
+
+/// Why a rule about the price is due, if it is.
+pub fn met(trigger: Trigger, price: Decimal, currency: vs_core::Currency) -> Option<String> {
+    let show = |p| money(p, currency);
+    let (at, is_below) = match trigger {
+        Trigger::PriceAtMost(at) if price <= at => (at, true),
+        Trigger::PriceAtLeast(at) if price >= at => (at, false),
+        Trigger::Bracket { stop_loss, .. } if price <= stop_loss => (stop_loss, true),
+        Trigger::Bracket { take_profit, .. } if price >= take_profit => (take_profit, false),
+        _ => return None,
+    };
+    let side = if is_below { "이하" } else { "이상" };
+    Some(format!("현재가 {}, 기준 {} {side}", show(price), show(at)))
+}
+
+/// How many daily closes a rule looks at, with the one of today.
+pub fn needed(trigger: Trigger) -> usize {
+    match trigger {
+        Trigger::GoldenCross { long, .. } | Trigger::DeadCross { long, .. } => {
+            usize::from(long) + 1
+        }
+        Trigger::RsiAtMost { period, .. } | Trigger::RsiAtLeast { period, .. } => {
+            usize::from(period) * 5
+        }
+        _ => 0,
+    }
+}
+
+/// What a daily rule says to the closes up to now, oldest first: whether it is due and what
+/// it has seen. `None` if there are too few.
+pub fn met_daily(trigger: Trigger, closes: &[Decimal]) -> Option<(bool, String)> {
+    Some(match trigger {
+        Trigger::GoldenCross { short, long } => {
+            let is_met = Averages::of(closes, short.into(), long.into())?.cross_up();
+            (is_met, crossed(short, long, "상향", is_met))
+        }
+        Trigger::DeadCross { short, long } => {
+            let is_met = Averages::of(closes, short.into(), long.into())?.cross_down();
+            (is_met, crossed(short, long, "하향", is_met))
+        }
+        Trigger::RsiAtMost { period, value } => {
+            let now = rsi(closes, period.into())?;
+            let text = format!("RSI({period}) {}, 기준 {value} 이하", now.round_dp(1));
+            (now <= value, text)
+        }
+        Trigger::RsiAtLeast { period, value } => {
+            let now = rsi(closes, period.into())?;
+            let text = format!("RSI({period}) {}, 기준 {value} 이상", now.round_dp(1));
+            (now >= value, text)
+        }
+        _ => return None,
+    })
+}
+
+fn crossed(short: u16, long: u16, direction: &str, is_met: bool) -> String {
+    let end = if is_met { "돌파" } else { "돌파 없음" };
+    format!("{short}일선의 {long}일선 {direction} {end}")
+}
+
+/// How a rule is described in a sentence, for messages and the history.
+pub fn action(draft: &RuleDraft) -> String {
+    let side = match draft.side {
+        Side::Buy => "매수",
+        Side::Sell => "매도",
+    };
+    format!("{side} {}주", grouped(draft.quantity))
+}
+
+/// The request that makes a rule at the broker, and the field of the answer with its id.
+/// `held` is how many shares there are now.
+pub fn registration(
+    draft: &RuleDraft,
+    key: &str,
+    held: Decimal,
+    is_large: bool,
+    account: i64,
+) -> (Call, &'static str) {
+    if draft.trigger.is_daily() {
+        let body = strategy(draft, key, held, is_large);
+        let call = Call::post(Group::Strategy, "/api/v1/strategies", &body);
+        (call.of(account), "strategyId")
+    } else {
+        let body = conditional(draft, key, is_large);
+        let call = Call::post(Group::Conditional, "/api/v1/conditional-orders", &body);
+        (call.of(account), "conditionalOrderId")
+    }
+}
+
+fn conditional(draft: &RuleDraft, key: &str, is_large: bool) -> Value {
+    let leg = |at: Decimal| {
+        let mut leg = json!({
+            "orderSide": side_name(draft.side),
+            "triggerPrice": at.normalize().to_string(),
+        });
+        if let OrderPrice::Limit(price) = draft.price {
+            leg["orderPrice"] = json!(price.normalize().to_string());
+        }
+        leg
+    };
+    let mut body = json!({
+        "clientOrderId": key,
+        "symbol": draft.symbol.as_str(),
+        "quantity": draft.quantity.normalize().to_string(),
+        "orderType": order_type(draft.price),
+        "expireDate": draft.until,
+        "confirmHighValueOrder": is_large,
+    });
+    match draft.trigger {
+        Trigger::Bracket {
+            stop_loss,
+            take_profit,
+        } => {
+            body["type"] = json!("OCO");
+            body["first"] = leg(take_profit);
+            body["second"] = leg(stop_loss);
+        }
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
+            body["type"] = json!("SINGLE");
+            body["first"] = leg(at);
+        }
+        _ => {}
+    }
+    body
+}
+
+fn order_type(price: OrderPrice) -> &'static str {
+    match price {
+        OrderPrice::Limit(_) => "LIMIT",
+        OrderPrice::Market => "MARKET",
+    }
+}
+
+/// Numbers in the tree of a strategy are numbers, unlike everywhere else.
+fn plain(value: Decimal) -> Value {
+    if value.fract().is_zero()
+        && let Some(whole) = value.to_i64()
+    {
+        return json!(whole);
+    }
+    json!(value.to_f64())
+}
+
+fn strategy(draft: &RuleDraft, key: &str, held: Decimal, is_large: bool) -> Value {
+    let symbol = draft.symbol.as_str();
+    let constant = |value| json!({"type": "CONST", "value": plain(value)});
+    let average = |period| json!({"type": "SMA", "symbol": symbol, "period": period});
+    let strength = |period| json!({"type": "RSI", "symbol": symbol, "period": period});
+    let compare = |op: &str, left: Value, right: Value| json!({"type": "COMPARE", "op": op, "left": left, "right": right});
+    let cross = |direction: &str, short, long| {
+        json!({"type": "CROSS", "direction": direction,
+            "left": average(short), "right": average(long)})
+    };
+    let condition = match draft.trigger {
+        Trigger::GoldenCross { short, long } => cross("UP", short, long),
+        Trigger::DeadCross { short, long } => cross("DOWN", short, long),
+        Trigger::RsiAtMost { period, value } => compare("LTE", strength(period), constant(value)),
+        Trigger::RsiAtLeast { period, value } => compare("GTE", strength(period), constant(value)),
+        // Those are conditional orders.
+        _ => Value::Null,
+    };
+    let guard = match draft.side {
+        Side::Buy => "LTE",
+        Side::Sell => "GTE",
+    };
+    let position = json!({"type": "POSITION_QUANTITY", "symbol": symbol});
+    let guard = compare(guard, position, constant(held));
+    let mut order = json!({"type": "ORDER", "side": side_name(draft.side), "symbol": symbol,
+        "orderType": order_type(draft.price), "quantity": constant(draft.quantity)});
+    if let OrderPrice::Limit(price) = draft.price {
+        order["price"] = constant(price);
+    }
+    let market = match draft.symbol.country() {
+        Country::Kr => "KR",
+        Country::Us => "US",
+    };
+    json!({
+        "clientStrategyId": key,
+        "name": draft.name.trim(),
+        "baseMarket": market,
+        "endDate": draft.until,
+        "confirmHighValueOrder": is_large,
+        "tradingRules": {"rules": [{
+            "type": "IF",
+            "condition": {"type": "AND", "children": [condition, guard]},
+            "then": [order],
+        }]},
+    })
+}
+
+/// A rule as the broker lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub remote: Remote,
+    /// `None` if it is of a kind that this app doesn't have.
+    pub draft: Option<RuleDraft>,
+    pub state: RuleState,
+    pub created: Time,
+    /// What it has ordered.
+    pub orders: Vec<String>,
+}
+
+/// From the list of conditional orders. It doesn't tell in which direction the price has to
+/// move, but as long as the rule waits, that follows from the price of now.
+pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -> Option<Listed> {
+    let first = v.field("first");
+    let second = v.field("second");
+    let state = match v.text("status").unwrap_or_default() {
+        "PAUSED" => RuleState::Paused,
+        "ORDERED" | "COMPLETED" => RuleState::Done,
+        "EXPIRED" => RuleState::Expired,
+        _ => RuleState::Watching,
+    };
+    let orders = [first, second].into_iter().flatten();
+    let orders = orders.filter_map(|leg| leg.text("triggeredOrderId"));
+    let draft = || {
+        let (first, symbol) = (first?, Symbol::new(v.text("symbol")?));
+        let at = first.number("triggerPrice")?;
+        let side = side(first.text("orderSide")?)?;
+        let (trigger, limit) = match (v.text("type")?, second) {
+            ("OCO", Some(second)) => {
+                let other = second.number("triggerPrice")?;
+                let trigger = Trigger::Bracket {
+                    stop_loss: at.min(other),
+                    take_profit: at.max(other),
+                };
+                let limits = [first, second].map(|leg| leg.number("orderPrice"));
+                (trigger, limits.into_iter().flatten().min())
+            }
+            (kind, _) => {
+                if !matches!(kind, "SINGLE" | "OTO") {
+                    return None;
+                }
+                let is_above = match price(&symbol) {
+                    Some(now) if state == RuleState::Watching => at > now,
+                    _ => side == Side::Sell,
+                };
+                let trigger = if is_above {
+                    Trigger::PriceAtLeast(at)
+                } else {
+                    Trigger::PriceAtMost(at)
+                };
+                (trigger, first.number("orderPrice"))
+            }
+        };
+        let name = match v.text("type") {
+            Some("OTO") => "토스증권 조건주문 (체결 후 매도 이어짐)",
+            _ => "토스증권 조건주문",
+        };
+        Some(RuleDraft {
+            name: name.into(),
+            symbol,
+            trigger,
+            side,
+            quantity: v.number("quantity")?,
+            price: limit.map_or(OrderPrice::Market, OrderPrice::Limit),
+            until: v.date("expireDate").unwrap_or(NaiveDate::MAX),
+        })
+    };
+    Some(Listed {
+        remote: Remote::Conditional(v.text("conditionalOrderId")?.into()),
+        draft: draft(),
+        state,
+        created: v.time("createdAt")?,
+        orders: orders.map(Into::into).collect(),
+    })
+}
+
+/// From the list of strategies, or with its rules from its own page.
+pub fn read_strategy(v: &Value) -> Option<Listed> {
+    Some(Listed {
+        remote: Remote::Strategy(v.text("strategyId")?.into()),
+        draft: read_tree(v),
+        state: match v.text("status").unwrap_or_default() {
+            "PAUSED" => RuleState::Paused,
+            "FINISHED" | "DELETED" => RuleState::Expired,
+            _ => RuleState::Watching,
+        },
+        created: v.time("createdAt")?,
+        orders: Vec::new(),
+    })
+}
+
+/// Only trees that this app could have made. Anything else would be shown wrongly.
+fn read_tree(v: &Value) -> Option<RuleDraft> {
+    fn is(node: &Value, kind: &str) -> bool {
+        node.text("type") == Some(kind)
+    }
+    fn only(list: &[Value]) -> Option<&Value> {
+        match list {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+    let node = only(v.field("tradingRules")?.list("rules")).filter(|n| is(n, "IF"))?;
+    let order = only(node.list("then")).filter(|n| is(n, "ORDER"))?;
+    if !node.list("otherwise").is_empty() {
+        return None;
+    }
+    let condition = node.field("condition")?;
+    let condition = match condition.list("children") {
+        [first, guard] if is(condition, "AND") => {
+            let left = guard.field("left")?;
+            (is(guard, "COMPARE") && is(left, "POSITION_QUANTITY")).then_some(first)?
+        }
+        _ => condition,
+    };
+    let symbol = order.text("symbol")?;
+    let period = |node: &Value, kind: &str| {
+        let is_latest = node.number("offsetFromLatest").is_none_or(|n| n.is_zero());
+        let is_it = is(node, kind) && node.text("symbol") == Some(symbol) && is_latest;
+        is_it.then(|| node.number("period")?.to_u16()).flatten()
+    };
+    let constant = |node: &Value| {
+        is(node, "CONST")
+            .then(|| number(node.field("value")?))
+            .flatten()
+    };
+    let (left, right) = (condition.field("left")?, condition.field("right")?);
+    let trigger = match (condition.text("type")?, condition.text("direction")) {
+        ("CROSS", Some(direction)) => {
+            let (short, long) = (period(left, "SMA")?, period(right, "SMA")?);
+            match direction {
+                "UP" => Trigger::GoldenCross { short, long },
+                "DOWN" => Trigger::DeadCross { short, long },
+                _ => return None,
+            }
+        }
+        ("COMPARE", _) => {
+            let (period, value) = (period(left, "RSI")?, constant(right)?);
+            match condition.text("op")? {
+                "LTE" | "LT" => Trigger::RsiAtMost { period, value },
+                "GTE" | "GT" => Trigger::RsiAtLeast { period, value },
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(RuleDraft {
+        name: v.text("name").unwrap_or("토스증권 전략").into(),
+        symbol: Symbol::new(symbol),
+        trigger,
+        side: side(order.text("side")?)?,
+        quantity: constant(order.field("quantity")?)?,
+        price: match order.text("orderType")? {
+            "MARKET" => OrderPrice::Market,
+            "LIMIT" => OrderPrice::Limit(constant(order.field("price")?)?),
+            _ => return None,
+        },
+        until: v.date("endDate").unwrap_or(NaiveDate::MAX),
+    })
+}
+
+/// What a strategy did on a day.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub date: NaiveDate,
+    /// It has ordered something, or tried to.
+    pub is_triggered: bool,
+    pub orders: Vec<String>,
+    /// Why nothing came of it.
+    pub trouble: Option<String>,
+}
+
+/// Newest first, without days on which nothing happened.
+pub fn read_runs(result: &Value) -> Vec<Run> {
+    let read = |v: &Value| {
+        let reason = |v: &Value| Some(v.field("reason")?.text("message")?.to_owned());
+        let (is_triggered, is_failed) = match v.text("status")? {
+            "TRIGGERED" => (true, false),
+            "FAILED" => (false, true),
+            _ => return None,
+        };
+        let orders = v.list("orders");
+        let failed = orders.iter().filter(|o| o.text("status") == Some("FAILED"));
+        let failed = failed.filter_map(reason).next();
+        Some(Run {
+            date: v.date("runDate")?,
+            is_triggered,
+            orders: orders
+                .iter()
+                .filter_map(|o| o.text("orderId"))
+                .map(Into::into)
+                .collect(),
+            trouble: reason(v)
+                .or(failed)
+                .or_else(|| is_failed.then(|| "이유를 알 수 없습니다".into())),
+        })
+    };
+    result.list("runs").iter().filter_map(read).collect()
+}
+
+/// The last day on which a rule is looked at. The day itself counts.
+pub fn is_over(draft: &RuleDraft, today: NaiveDate) -> bool {
+    draft
+        .until
+        .checked_add_days(Days::new(1))
+        .is_some_and(|d| today >= d)
+}
+
+#[cfg(test)]
+mod tests {
+    use vs_core::Currency;
+
+    use super::*;
+
+    fn draft(symbol: &str, trigger: Trigger, side: Side, price: OrderPrice) -> RuleDraft {
+        RuleDraft {
+            name: "규칙".into(),
+            symbol: Symbol::new(symbol),
+            trigger,
+            side,
+            quantity: dec!(3),
+            price,
+            until: "2026-09-10".parse().unwrap(),
+        }
+    }
+
+    fn scale(symbol: &str) -> Scale {
+        Scale {
+            country: Symbol::new(symbol).country(),
+            is_etf: false,
+        }
+    }
+
+    const GOLDEN: Trigger = Trigger::GoldenCross {
+        short: 20,
+        long: 60,
+    };
+
+    fn rsi_below(value: Decimal) -> Trigger {
+        Trigger::RsiAtMost { period: 14, value }
+    }
+
+    fn why(draft: &RuleDraft, price: Decimal, is_live: bool) -> String {
+        let today = "2026-07-02".parse().unwrap();
+        let scale = scale(draft.symbol.as_str());
+        bad_rule(draft, scale, today, Some(price), is_live).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_rule_that_makes_no_sense_says_why() {
+        use OrderPrice::{Limit, Market};
+        use Side::{Buy, Sell};
+        let at_most = |at| draft("AAPL", Trigger::PriceAtMost(at), Buy, Market);
+        let bracket = |stop_loss, take_profit, price| {
+            let trigger = Trigger::Bracket {
+                stop_loss,
+                take_profit,
+            };
+            draft("AAPL", trigger, Sell, price)
+        };
+        let day = |trigger| draft("AAPL", trigger, Buy, Market);
+        for (rule, expected) in [
+            (at_most(dec!(190)), ""),
+            (at_most(dec!(200)), "이미 조건을"),
+            (at_most(dec!(190.001)), "호가 단위"),
+            (at_most(dec!(-1)), "가격을 입력"),
+            (bracket(dec!(190), dec!(210), Limit(dec!(189))), ""),
+            (
+                bracket(dec!(190), dec!(210), Limit(dec!(195))),
+                "손절 가격과 같거나",
+            ),
+            (bracket(dec!(190), dec!(210), Market), "지정가로만"),
+            (
+                bracket(dec!(210), dec!(190), Limit(dec!(1))),
+                "낮아야 합니다",
+            ),
+            (bracket(dec!(201), dec!(210), Limit(dec!(1))), "이미 조건을"),
+            (day(GOLDEN), ""),
+            (
+                day(Trigger::GoldenCross {
+                    short: 60,
+                    long: 20,
+                }),
+                "짧은 쪽을 먼저",
+            ),
+            (day(Trigger::DeadCross { short: 1, long: 20 }), "2일에서"),
+            (day(rsi_below(dec!(30))), ""),
+            (day(rsi_below(dec!(0))), "0과 100"),
+            (
+                day(Trigger::RsiAtLeast {
+                    period: 500,
+                    value: dec!(70),
+                }),
+                "RSI 기간",
+            ),
+        ] {
+            let why = why(&rule, dec!(200), true);
+            assert!(
+                why.contains(expected) && why.is_empty() == expected.is_empty(),
+                "{rule:?}: {why}"
+            );
+        }
+        // On paper both ends may sell at the market price.
+        let rule = bracket(dec!(190), dec!(210), Market);
+        assert_eq!(why(&rule, dec!(200), false), "");
+        let mut rule = at_most(dec!(190));
+        rule.until = "2026-07-01".parse().unwrap();
+        assert!(why(&rule, dec!(200), true).contains("기한"));
+        rule.until = "2027-07-03".parse().unwrap();
+        assert!(why(&rule, dec!(200), true).contains("기한"));
+        rule.until = "2027-07-02".parse().unwrap();
+        assert_eq!(why(&rule, dec!(200), true), "");
+        rule.quantity = dec!(0.5);
+        assert!(why(&rule, dec!(200), true).contains("1주 단위"));
+        rule.name = "  ".into();
+        assert!(why(&rule, dec!(200), true).contains("이름"));
+    }
+
+    #[test]
+    fn a_price_becomes_a_conditional_order() {
+        let rule = draft(
+            "AAPL",
+            Trigger::PriceAtMost(dec!(190.50)),
+            Side::Buy,
+            OrderPrice::Limit(dec!(191)),
+        );
+        let expected = json!({"clientOrderId": "k", "symbol": "AAPL", "type": "SINGLE",
+            "quantity": "3", "orderType": "LIMIT", "expireDate": "2026-09-10",
+            "first": {"orderSide": "BUY", "triggerPrice": "190.5", "orderPrice": "191"},
+            "confirmHighValueOrder": false});
+        assert_eq!(conditional(&rule, "k", false), expected);
+        let trigger = Trigger::Bracket {
+            stop_loss: dec!(65_000),
+            take_profit: dec!(80_000),
+        };
+        let price = OrderPrice::Limit(dec!(64_000));
+        let rule = draft("005930", trigger, Side::Sell, price);
+        let body = conditional(&rule, "k", true);
+        assert_eq!(body["type"], "OCO");
+        let leg = |at| json!({"orderSide": "SELL", "triggerPrice": at, "orderPrice": "64000"});
+        assert_eq!(body["first"], leg("80000"));
+        assert_eq!(body["second"], leg("65000"));
+        assert_eq!(body["confirmHighValueOrder"], true);
+        let rule = draft(
+            "AAPL",
+            Trigger::PriceAtLeast(dec!(210)),
+            Side::Sell,
+            OrderPrice::Market,
+        );
+        let body = conditional(&rule, "k", false);
+        assert_eq!(
+            body["first"],
+            json!({"orderSide": "SELL", "triggerPrice": "210"})
+        );
+    }
+
+    #[test]
+    fn a_daily_rule_becomes_a_strategy_that_orders_once() {
+        let rule = draft("AAPL", GOLDEN, Side::Buy, OrderPrice::Limit(dec!(200.5)));
+        let expected = json!({"clientStrategyId": "k", "name": "규칙", "baseMarket": "US",
+            "endDate": "2026-09-10", "confirmHighValueOrder": false,
+            "tradingRules": {"rules": [{"type": "IF",
+                "condition": {"type": "AND", "children": [
+                    {"type": "CROSS", "direction": "UP",
+                        "left": {"type": "SMA", "symbol": "AAPL", "period": 20},
+                        "right": {"type": "SMA", "symbol": "AAPL", "period": 60}},
+                    {"type": "COMPARE", "op": "LTE",
+                        "left": {"type": "POSITION_QUANTITY", "symbol": "AAPL"},
+                        "right": {"type": "CONST", "value": 10.5}}]},
+                "then": [{"type": "ORDER", "side": "BUY", "symbol": "AAPL",
+                    "orderType": "LIMIT", "price": {"type": "CONST", "value": 200.5},
+                    "quantity": {"type": "CONST", "value": 3}}]}]}});
+        assert_eq!(strategy(&rule, "k", dec!(10.5), false), expected);
+        let trigger = Trigger::RsiAtLeast {
+            period: 14,
+            value: dec!(70),
+        };
+        let rule = draft("005930", trigger, Side::Sell, OrderPrice::Market);
+        let body = strategy(&rule, "k", dec!(20), false);
+        assert_eq!(body["baseMarket"], "KR");
+        let node = &body["tradingRules"]["rules"][0];
+        let children = &node["condition"]["children"];
+        assert_eq!(children[0]["op"], "GTE");
+        assert_eq!(children[0]["right"]["value"], 70);
+        // After the sale there are fewer shares, so it doesn't sell again the next day.
+        assert_eq!(
+            (&children[1]["op"], &children[1]["right"]["value"]),
+            (&json!("GTE"), &json!(20))
+        );
+        assert!(node["then"][0].get("price").is_none());
+    }
+
+    #[test]
+    fn what_the_app_has_made_is_read_back_the_same() {
+        for trigger in [
+            GOLDEN,
+            Trigger::DeadCross { short: 5, long: 20 },
+            rsi_below(dec!(30.5)),
+            Trigger::RsiAtLeast {
+                period: 9,
+                value: dec!(70),
+            },
+        ] {
+            let rule = draft("AAPL", trigger, Side::Sell, OrderPrice::Limit(dec!(200.5)));
+            let mut body = strategy(&rule, "k", dec!(1), false);
+            body["strategyId"] = json!("s");
+            body["status"] = json!("ACTIVE");
+            body["createdAt"] = json!("2026-07-02T09:00:00+09:00");
+            let listed = read_strategy(&body).unwrap();
+            assert_eq!(listed.draft, Some(rule));
+            assert_eq!(listed.state, RuleState::Watching);
+        }
+    }
+
+    #[test]
+    fn a_strategy_of_another_shape_isnt_shown_wrongly() {
+        let rule = draft("AAPL", GOLDEN, Side::Buy, OrderPrice::Market);
+        let whole = json!({"strategyId": "s", "createdAt": "2026-07-02T09:00:00+09:00",
+            "tradingRules": strategy(&rule, "k", dec!(0), false)["tradingRules"]});
+        assert!(read_strategy(&whole).unwrap().draft.is_some());
+        let changes: [(&str, Value); 5] = [
+            ("/tradingRules/rules/0/then/0/symbol", json!("MSFT")),
+            ("/tradingRules/rules/0/then/0/orderType", json!("LOC")),
+            ("/tradingRules/rules/0/condition/type", json!("OR")),
+            (
+                "/tradingRules/rules/0/condition/children/0/left/type",
+                json!("EMA"),
+            ),
+            (
+                "/tradingRules/rules/0/then/0/quantity",
+                json!({"type": "POSITION_QUANTITY", "symbol": "AAPL"}),
+            ),
+        ];
+        for (path, value) in changes {
+            let mut other = whole.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            let listed = read_strategy(&other).unwrap();
+            assert_eq!(listed.draft, None, "{path}");
+        }
+    }
+
+    #[test]
+    fn conditional_orders_of_other_programs_are_read_as_far_as_possible() {
+        let mut v = json!({"conditionalOrderId": "c", "type": "SINGLE", "status": "WATCHING",
+            "symbol": "AAPL", "market": "US", "quantity": "2", "orderType": "MARKET",
+            "expireDate": "2026-09-10", "createdAt": "2026-06-12T09:00:00+09:00",
+            "first": {"type": "STOP", "status": "WATCHING", "orderSide": "SELL",
+                "triggerPrice": "190", "orderPrice": null, "triggeredOrderId": null},
+            "second": null});
+        let read = |v: &Value| read_conditional(v, |_| Some(dec!(200))).unwrap();
+        // A sale below the price of now: a loss is cut.
+        let listed = read(&v);
+        let draft = listed.draft.unwrap();
+        assert_eq!(draft.trigger, Trigger::PriceAtMost(dec!(190)));
+        assert_eq!(draft.price, OrderPrice::Market);
+        v["first"]["triggerPrice"] = json!("210");
+        let trigger = read(&v).draft.unwrap().trigger;
+        assert_eq!(trigger, Trigger::PriceAtLeast(dec!(210)));
+        v["status"] = json!("COMPLETED");
+        v["first"]["triggeredOrderId"] = json!("order-9");
+        let listed = read(&v);
+        assert_eq!(
+            (listed.state, listed.orders),
+            (RuleState::Done, vec!["order-9".into()])
+        );
+        // A rate of profit isn't a price.
+        v["first"]["triggerPrice"] = Value::Null;
+        assert_eq!(read(&v).draft, None);
+    }
+
+    #[test]
+    fn daily_rules_tell_what_they_have_seen() {
+        let closes: Vec<Decimal> = [14, 12, 11, 13, 16].map(Decimal::from).into();
+        let cross = Trigger::GoldenCross { short: 2, long: 3 };
+        let (is_met, text) = met_daily(cross, &closes).unwrap();
+        assert!(is_met && text == "2일선의 3일선 상향 돌파", "{text}");
+        assert_eq!(met_daily(cross, &closes[..3]), None);
+        assert_eq!(needed(cross), 4);
+        let low = Trigger::RsiAtMost {
+            period: 2,
+            value: dec!(30),
+        };
+        let falling: Vec<Decimal> = (1..=10).rev().map(Decimal::from).collect();
+        let (is_met, text) = met_daily(low, &falling).unwrap();
+        assert!(is_met && text.contains("RSI(2) 0"), "{text}");
+        assert_eq!(needed(low), 10);
+    }
+
+    #[test]
+    fn a_rule_about_a_price_is_due_from_that_price_on() {
+        let bracket = Trigger::Bracket {
+            stop_loss: dec!(190),
+            take_profit: dec!(210),
+        };
+        let is_met = |price| met(bracket, price, Currency::Usd).is_some();
+        assert!(is_met(dec!(190)) && is_met(dec!(210)) && is_met(dec!(150)));
+        assert!(!is_met(dec!(190.01)) && !is_met(dec!(209.99)));
+        let text = met(Trigger::PriceAtLeast(dec!(5)), dec!(6), Currency::Usd).unwrap();
+        assert_eq!(text, "현재가 $6.00, 기준 $5.00 이상");
+    }
+
+    #[test]
+    fn the_worth_of_a_rule_is_never_too_low() {
+        let price = Some(dec!(200));
+        let of = |trigger, side, order| worth(&draft("AAPL", trigger, side, order), price);
+        let bracket = Trigger::Bracket {
+            stop_loss: dec!(190),
+            take_profit: dec!(210),
+        };
+        let limit = OrderPrice::Limit;
+        assert_eq!(of(bracket, Side::Sell, limit(dec!(189))), Some(dec!(630)));
+        assert_eq!(of(GOLDEN, Side::Buy, OrderPrice::Market), Some(dec!(606)));
+        assert_eq!(of(GOLDEN, Side::Buy, limit(dec!(205))), Some(dec!(615)));
+        let low = Trigger::PriceAtMost(dec!(150));
+        assert_eq!(of(low, Side::Buy, OrderPrice::Market), Some(dec!(454.5)));
+        let rule = draft("AAPL", GOLDEN, Side::Buy, OrderPrice::Market);
+        assert_eq!(worth(&rule, None), None);
+    }
+
+    #[test]
+    fn runs_tell_what_was_ordered_and_what_failed() {
+        let runs = read_runs(&json!({"runs": [
+            {"runDate": "2026-11-27", "status": "RUNNING", "reason": null, "orders": []},
+            {"runDate": "2026-11-26", "status": "TRIGGERED", "reason": null, "orders": [
+                {"orderId": "o", "symbol": "AAPL", "orderSide": "BUY", "status": "ORDERED"}]},
+            {"runDate": "2026-11-25", "status": "TRIGGERED", "orders": [
+                {"orderId": null, "symbol": "AAPL", "orderSide": "BUY", "status": "FAILED",
+                    "reason": {"code": "INSUFFICIENT_BUYING_POWER", "message": "부족합니다."}}]},
+            {"runDate": "2026-11-24", "status": "NOT_TRIGGERED", "orders": []},
+            {"runDate": "2026-11-23", "status": "FAILED", "orders": [],
+                "reason": {"code": "INSUFFICIENT_DATA", "message": "일봉이 부족합니다."}}]}));
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].orders, ["o"]);
+        assert!(runs[1].is_triggered && runs[1].trouble.as_deref() == Some("부족합니다."));
+        assert!(!runs[2].is_triggered && runs[2].trouble.is_some());
+    }
+}

@@ -1,7 +1,9 @@
 //! Tests of the whole crate against a server on this computer.
 
 mod client;
+mod deliver;
 mod server;
+mod socket;
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

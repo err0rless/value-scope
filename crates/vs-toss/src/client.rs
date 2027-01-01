@@ -12,14 +12,18 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use ureq::Agent;
-use ureq::http::{HeaderMap, Response};
+use ureq::http::{HeaderMap, Response, Uri};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{
+    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 use vs_core::{Secret, Time};
 
 use crate::failure::{Failure, Refusal};
 use crate::limiter::{Group, Limiter};
 use crate::wire::{Fields, seoul};
 
-const AGENT: &str = concat!("ValueScope/", env!("CARGO_PKG_VERSION"));
+pub const AGENT: &str = concat!("ValueScope/", env!("CARGO_PKG_VERSION"));
 /// The list of all stocks of a market is about a megabyte.
 const LARGEST: u64 = 20 << 20;
 /// A new token is asked for this long before the old one ends.
@@ -219,6 +223,39 @@ pub fn random() -> u64 {
     RandomState::new().hash_one(Instant::now())
 }
 
+/// Says so if an error came before there was a connection. Only then an order surely
+/// hasn't arrived. The same kinds of errors also end connections that were fine.
+#[derive(Debug)]
+struct Dial(DefaultConnector);
+
+impl Connector for Dial {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let connection = self.0.connect(details, chained);
+        connection.map_err(|_| ureq::Error::ConnectionFailed)
+    }
+}
+
+#[derive(Debug)]
+struct Names(DefaultResolver);
+
+impl Resolver for Names {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addresses = self.0.resolve(uri, config, timeout);
+        addresses.map_err(|_| ureq::Error::HostNotFound)
+    }
+}
+
 #[derive(Clone)]
 struct Token {
     text: Secret,
@@ -299,7 +336,11 @@ impl Client {
                     .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                     .build(),
             );
-            Agent::from(config.build())
+            Agent::with_parts(
+                config.build(),
+                Dial(DefaultConnector::default()),
+                Names(DefaultResolver::default()),
+            )
         };
         Some(Self {
             readers: agent(8),
@@ -405,7 +446,12 @@ impl Client {
     /// Sends once. `still` is asked last, right before the request leaves.
     pub fn send(&self, call: &Call, still: &dyn Fn() -> bool) -> Result<Value, Failure> {
         // The guard stays until the answer: a new token would revoke the one on its way.
-        let guard = self.ready()?;
+        let guard = self.ready().map_err(|failure| match failure {
+            // That was the request for a token. The order hasn't left.
+            Failure::Lost | Failure::Strange(_) => Failure::Offline,
+            Failure::Refused(r) if r.status >= 500 && r.code != "maintenance" => Failure::Offline,
+            other => other,
+        })?;
         let Slot::Ready(token) = &*guard else {
             return Err(Failure::Stopped);
         };
@@ -413,9 +459,13 @@ impl Client {
         if !still() {
             return Err(Failure::Stopped);
         }
-        let answer = self.exchange(&self.senders, call, &token.text);
+        let mut answer = self.exchange(&self.senders, call, &token.text);
         let serial = token.serial;
         drop(guard);
+        // It was on its way already when the client was closed.
+        if answer == Err(Failure::Stopped) {
+            answer = Err(Failure::Lost);
+        }
         if let Err(Failure::Refused(r)) = &answer
             && r.status == 401
         {
@@ -629,30 +679,11 @@ impl Client {
         }))
     }
 
-    /// Whether the request may have arrived. Only what surely happens before sending counts
-    /// as [`Failure::Offline`].
+    /// Whether the request may have arrived. See [`Dial`].
     fn failure(&self, error: &ureq::Error) -> Failure {
-        use std::io::ErrorKind;
-        use ureq::{Error, Timeout};
-        if self.is_closed() {
-            return Failure::Stopped;
-        }
         match error {
-            Error::HostNotFound
-            | Error::ConnectionFailed
-            | Error::Timeout(Timeout::Resolve | Timeout::Connect) => Failure::Offline,
-            Error::Io(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::ConnectionRefused
-                        | ErrorKind::HostUnreachable
-                        | ErrorKind::NetworkUnreachable
-                        | ErrorKind::NetworkDown
-                        | ErrorKind::AddrNotAvailable
-                ) =>
-            {
-                Failure::Offline
-            }
+            _ if self.is_closed() => Failure::Stopped,
+            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => Failure::Offline,
             _ => Failure::Lost,
         }
     }

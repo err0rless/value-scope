@@ -625,6 +625,7 @@ impl World {
 
 /// A socket of a client and what it has subscribed to.
 struct Listener {
+    id: u64,
     topics: HashSet<String>,
     out: std::sync::mpsc::Sender<Value>,
 }
@@ -912,14 +913,12 @@ fn listen(shared: &Shared, stream: TcpStream) {
     };
     let _ = wire.set_read_timeout(Some(Duration::from_millis(5)));
     let (out, inbox) = std::sync::mpsc::channel();
-    let id = {
-        let mut listeners = whole(&shared.listeners);
-        listeners.push(Listener {
-            topics: HashSet::new(),
-            out,
-        });
-        listeners.len() - 1
-    };
+    let id = crate::client::random();
+    whole(&shared.listeners).push(Listener {
+        id,
+        topics: HashSet::new(),
+        out,
+    });
     let say = |socket: &mut WebSocket<TcpStream>, value: Value| {
         socket.send(Message::text(value.to_string())).is_ok()
     };
@@ -944,14 +943,14 @@ fn listen(shared: &Shared, stream: TcpStream) {
                     }
                 }
                 let all: Vec<&String> = topics.iter().collect();
-                say(
-                    &mut socket,
-                    json!({"type": "subscriptions", "id": list[0]["id"], "subscribed": all,
-                        "rejected": []}),
-                );
-                if let Some(listener) = whole(&shared.listeners).get_mut(id) {
+                let answer = json!({"type": "subscriptions", "id": list[0]["id"],
+                    "subscribed": all, "rejected": []});
+                let mut listeners = whole(&shared.listeners);
+                if let Some(listener) = listeners.iter_mut().find(|l| l.id == id) {
                     listener.topics = topics;
                 }
+                drop(listeners);
+                say(&mut socket, answer);
             }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
