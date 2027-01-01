@@ -1,7 +1,7 @@
 //! The figures and filings of Korean companies, from OpenDART of the Financial
 //! Supervisory Service.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -12,6 +12,7 @@ use vs_core::{Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
 
 use crate::http::{Failure, Http};
 use crate::statements::{Statements, UNKNOWN_EBITDA, derive, subtract};
+use crate::xbrl::{Notes, Span};
 
 const BASE: &str = "https://opendart.fss.or.kr/api";
 
@@ -101,6 +102,8 @@ struct Answer<T> {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Row {
+    /// Of the report.
+    rcept_no: String,
     /// `BS`, `IS`, `CIS`, `CF` or `SCE`.
     sj_div: String,
     account_id: String,
@@ -181,11 +184,37 @@ impl Dart<'_> {
         let from = (today - Duration::days(365)).format("%Y%m%d");
         let to = today.format("%Y%m%d");
         let query = format!("&corp_code={company}&bgn_de={from}&end_de={to}&page_count=100");
-        match self.list::<Item>("list.json", &query) {
-            Ok(items) => Ok(filings(items, symbol)),
-            Err(Trouble::Empty) => Ok(Vec::new()),
-            Err(trouble) => Err(trouble),
+        let mut all: Vec<Item> = Vec::new();
+        // Insiders of large companies fill the whole list, so reports, important events and
+        // announcements of the exchange are also asked for by themselves.
+        for kind in ["", "&pblntf_ty=A", "&pblntf_ty=B", "&pblntf_ty=I"] {
+            match self.list::<Item>("list.json", &format!("{query}{kind}")) {
+                Ok(items) => {
+                    let known: HashSet<String> = all.iter().map(|i| i.rcept_no.clone()).collect();
+                    all.extend(items.into_iter().filter(|i| !known.contains(&i.rcept_no)));
+                }
+                Err(Trouble::Empty) => {}
+                Err(trouble) => return Err(trouble),
+            }
         }
+        // Numbers start with the date.
+        all.sort_by(|a, b| b.rcept_no.cmp(&a.rcept_no));
+        Ok(filings(all, symbol))
+    }
+
+    /// The notes only add detail, so nothing fails without them.
+    fn notes(&self, rows: &[Row], report: Report, whole: bool) -> Notes {
+        let Some(row) = rows.first() else {
+            return Notes::default();
+        };
+        let query = format!("&rcept_no={}&reprt_code={}", row.rcept_no, report.code());
+        let archive = self
+            .http
+            .get(&self.url("fnlttXbrl.xml", &query), self.agent);
+        archive
+            .ok()
+            .and_then(|a| Notes::read(&a, whole))
+            .unwrap_or_default()
     }
 
     fn rows(
@@ -204,7 +233,7 @@ impl Dart<'_> {
         }
     }
 
-    /// Takes about six requests, so keep the result.
+    /// Takes about nine requests, so keep the result.
     pub fn statements(&self, company: &str, today: NaiveDate) -> Result<Statements, Trouble> {
         // The last annual report comes out in March.
         let mut found = None;
@@ -240,6 +269,10 @@ impl Dart<'_> {
         }
         if let Some((report, _)) = reports.current.last() {
             reports.before = self.rows(company, year, *report, whole)?;
+        }
+        reports.annual_notes = self.notes(&reports.annual, Report::Annual, whole);
+        if let Some((report, rows)) = reports.current.last() {
+            reports.current_notes = self.notes(rows, *report, whole);
         }
         let query = format!("&corp_code={company}&bsns_year={year}&reprt_code=11011");
         let dividends: Vec<Dividend> = self.list("alotMatter.json", &query).unwrap_or_default();
@@ -439,7 +472,7 @@ fn depreciation(rows: &[Row], amount: impl Fn(&Row) -> Option<Decimal>) -> Optio
     for row in cash() {
         let name = bare(&row.account_nm);
         // `대손상각비` are bad debts, and a bond discount isn't an asset.
-        let counts = name.contains("상각")
+        let counts = name.contains("상각비")
             && !["대손", "사채", "할인", "손상", "채권", "이자"]
                 .iter()
                 .any(|no| name.contains(no));
@@ -480,6 +513,8 @@ struct Reports {
     current: Vec<(Report, Vec<Row>)>,
     /// A year before the last one of them.
     before: Vec<Row>,
+    annual_notes: Notes,
+    current_notes: Notes,
 }
 
 fn figures(
@@ -524,6 +559,20 @@ fn combine(
     figures
 }
 
+/// From the first day of a month to the last one of another.
+fn span(year: i32, from: u32, to: u32) -> Option<Span> {
+    let first = NaiveDate::from_ymd_opt(year, from, 1)?;
+    let last = NaiveDate::from_ymd_opt(year, to, 1)? + chrono::Months::new(1);
+    Some((first, last - Duration::days(1)))
+}
+
+fn correct(figures: &mut Figures, depreciation: Option<Decimal>) {
+    if depreciation.is_some() {
+        figures.depreciation = depreciation;
+        derive(figures);
+    }
+}
+
 impl Reports {
     fn statements(self, dividend_per_share: Option<Decimal>) -> Statements {
         let year = |rows, year: i32, amount: fn(&Row) -> Option<Decimal>| {
@@ -542,7 +591,17 @@ impl Reports {
         ]
         .into();
         years.retain(|y| y.revenue.is_some() || y.net_income.is_some());
-        let annual = year(&self.annual, self.year, this);
+        // The notes know better than the cash flow statement.
+        for figures in &mut years {
+            let year = figures.period.get(..4).and_then(|y| y.parse().ok());
+            let noted = year.and_then(|y| self.annual_notes.depreciation(span(y, 1, 12)?));
+            correct(figures, noted);
+        }
+        let mut annual = year(&self.annual, self.year, this);
+        correct(
+            &mut annual,
+            span(self.year, 1, 12).and_then(|s| self.annual_notes.depreciation(s)),
+        );
 
         let sums: Vec<(Report, Figures)> = self
             .current
@@ -558,6 +617,15 @@ impl Reports {
             }
             _ => annual.clone(),
         };
+        if let Some((report, _)) = sums.last() {
+            let month = report.month();
+            let whole = || {
+                let (now, before) = (span(self.year + 1, 1, month)?, span(self.year, 1, month)?);
+                let year = span(self.year, 1, 12)?;
+                Notes::last_year(&self.annual_notes, year, &self.current_notes, now, before)
+            };
+            correct(&mut latest, whole());
+        }
         if latest.net_income.is_none() && annual.net_income.is_some() {
             latest = annual.clone();
             notes.push("최근 분기를 합산할 수 없어 마지막 사업연도 기준으로 계산했습니다.".into());
@@ -576,6 +644,13 @@ impl Reports {
             });
             so_far = Some(sum);
         }
+        if let (Some(last), Some((report, _))) = (quarters.last_mut(), sums.last()) {
+            let quarter = span(self.year + 1, report.month() - 2, report.month());
+            correct(
+                last,
+                quarter.and_then(|q| self.current_notes.depreciation(q)),
+            );
+        }
 
         let (month, rows) = match self.current.last() {
             Some((report, rows)) => ((self.year + 1, report.month()), rows),
@@ -585,6 +660,14 @@ impl Reports {
             |account: &Account| find(rows, account).and_then(|row| number(&row.thstrm_amount));
         if latest.operating_income.is_some() && latest.depreciation.is_none() {
             notes.push(UNKNOWN_EBITDA.into());
+        } else if span(self.year, 1, 12).is_some_and(|y| self.annual_notes.may_lack_leases(y)) {
+            notes.push("EBITDA에 사용권자산(리스) 상각비가 빠져 있을 수 있습니다.".into());
+        }
+        if latest.revenue.is_none() {
+            notes.push(
+                "매출액을 공시하지 않는 기업입니다. 은행·보험 등 금융업은 EBITDA와 EV가 큰 의미가 없습니다."
+                    .into(),
+            );
         }
         let debt = debt(rows);
         if debt.is_none() {
@@ -599,7 +682,6 @@ impl Reports {
                 "원화가 아닌 통화로 공시한 기업이라 비율이 정확하지 않을 수 있습니다.".into(),
             );
         }
-        let next = NaiveDate::from_ymd_opt(month.0, month.1, 1).map(|d| d + Duration::days(32));
         Statements {
             currency: Currency::Krw,
             latest,
@@ -621,9 +703,7 @@ impl Reports {
                 "OpenDART 별도재무제표"
             }
             .into(),
-            as_of: next
-                .and_then(|d| d.with_day(1))
-                .map(|d| d - Duration::days(1)),
+            as_of: span(month.0, 1, month.1).map(|(_, last)| last),
             notes,
         }
     }
@@ -682,6 +762,7 @@ const KINDS: &[(&str, FilingKind)] = &[
     ("신주인수권", FilingKind::Capital),
     ("교환사채", FilingKind::Capital),
     ("자기주식", FilingKind::Capital),
+    ("주식소각", FilingKind::Capital),
     ("주식분할", FilingKind::Capital),
     ("주식병합", FilingKind::Capital),
     ("증권신고서", FilingKind::Capital),
@@ -704,6 +785,8 @@ const KINDS: &[(&str, FilingKind)] = &[
     ("타법인주식", FilingKind::Material),
     ("주요사항보고서", FilingKind::Material),
     ("생산중단", FilingKind::Material),
+    ("유형자산취득", FilingKind::Material),
+    ("유형자산처분", FilingKind::Material),
 ];
 
 const CRITICAL: &[&str] = &[
@@ -753,6 +836,7 @@ mod tests {
     fn row(statement: &str, id: &str, name: &str, amounts: [&str; 4]) -> Row {
         let [now, sum, last, first] = amounts.map(String::from);
         Row {
+            rcept_no: String::new(),
             sj_div: statement.into(),
             account_id: id.into(),
             account_nm: name.into(),
@@ -809,6 +893,12 @@ mod tests {
                 ),
                 row("IS", net, "지배기업 소유주지분", ["700", "", "600", "(50)"]),
                 row("CF", "-", "감가상각비", ["400", "", "350", "300"]),
+                row(
+                    "CF",
+                    "-",
+                    "단기상각후원가금융자산의 순감소",
+                    ["77", "", "", ""],
+                ),
             ],
             older: Vec::new(),
             current: vec![
@@ -819,6 +909,7 @@ mod tests {
                 (Report::Half, quarter(["350", "600"], ["250", "450"], "230")),
             ],
             before: quarter(["220", "450"], ["150", "330"], "190"),
+            ..Reports::default()
         }
     }
 
@@ -909,5 +1000,63 @@ mod tests {
         assert_eq!(number("(5)"), Some(dec!(-5)));
         assert_eq!(number("-"), None);
         assert_eq!(number(""), None);
+    }
+
+    /// Needs a key in `VS_DART_KEY` and prints what it finds for `VS_STOCKS`:
+    /// `cargo test -p vs-data real_korean -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a key and the internet"]
+    fn real_korean_companies_look_right() {
+        let key = Secret(std::env::var("VS_DART_KEY").unwrap().trim().into());
+        let (http, agent) = (Http::new(), crate::http::agent(""));
+        let dart = Dart {
+            http: &http,
+            key: &key,
+            agent: &agent,
+        };
+        dart.check().unwrap();
+        let companies = dart.companies().unwrap();
+        println!("{} companies", companies.len());
+        let today = crate::newsroom::now().date_naive();
+        for stock in std::env::var("VS_STOCKS").unwrap().split(',') {
+            let code = &companies[stock];
+            let billions =
+                |v: Option<Decimal>| v.map(|v| (v / Decimal::from(1_000_000_000)).round());
+            let show = |f: &Figures| {
+                println!(
+                    "  {} rev {:?} op {:?} net {:?} da {:?} ebitda {:?} fcf {:?}",
+                    f.period,
+                    billions(f.revenue),
+                    billions(f.operating_income),
+                    billions(f.net_income),
+                    billions(f.depreciation),
+                    billions(f.ebitda),
+                    billions(f.free_cash_flow),
+                );
+            };
+            match dart.statements(code, today) {
+                Ok(s) => {
+                    println!("== {stock} {} {:?}", s.source, s.as_of);
+                    println!(
+                        "  equity {:?} assets {:?} liabilities {:?} debt {:?} cash {:?} dividend {:?}",
+                        billions(s.equity),
+                        billions(s.assets),
+                        billions(s.liabilities),
+                        billions(s.debt),
+                        billions(s.cash),
+                        s.dividend_per_share,
+                    );
+                    show(&s.latest);
+                    s.years.iter().chain(&s.quarters).for_each(show);
+                    println!("  {:?}", s.notes);
+                }
+                Err(trouble) => println!("== {stock} {trouble:?}"),
+            }
+            let filings = dart.filings(code, &Symbol::new(stock), today).unwrap();
+            println!("  {} filings", filings.len());
+            for f in filings.iter().take(6) {
+                println!("    {} {:?} {} {}", f.date, f.kind, f.title, f.is_critical);
+            }
+        }
     }
 }

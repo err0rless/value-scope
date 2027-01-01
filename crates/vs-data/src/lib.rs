@@ -10,6 +10,7 @@ mod news;
 mod newsroom;
 pub mod sec;
 pub mod statements;
+mod xbrl;
 
 use std::path::PathBuf;
 use std::sync::Arc;

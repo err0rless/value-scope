@@ -20,7 +20,10 @@ done
 ## Figures
 
 - Ratios with earnings use the last four quarters: this year so far, plus the last business year, minus the same part of it. EBITDA is operating income plus depreciation as reported. If a company doesn't report depreciation, it stays empty and a note says so. Nothing is estimated.
-- OpenDART takes about six requests per company, and the SEC one of up to 5 MB. Results are kept for 12 hours in `cache/`.
+- Most large Korean companies only show depreciation in the notes. `xbrl.rs` reads it from the XBRL file of the last annual and the last quarterly report. Older years often lack it.
+- Business years of Korean companies are taken to end in December.
+- OpenDART only offers TLS with an RSA key exchange, which rustls refuses, so `vs-data` uses the TLS of the system (`libssl-dev` on Linux).
+- OpenDART takes about nine requests per company, and the SEC one of up to 5 MB. Results are kept for 12 hours in `cache/`.
 - With a sample price, the ratios are samples, too: a made-up price on real earnings would look real and be wrong.
 - The SEC knows companies by number. `ciks.rs` has those of 80 large ones. The rest comes from a list on `www.sec.gov`, which needs the contact address.
 
