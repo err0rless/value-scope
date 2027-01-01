@@ -156,7 +156,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |
 | Arrows, `+`, `-` | Move and zoom the chart, move a slider |
 
-`Tab` reaches every control and scrolls to it, and passes over what only scrolls. Each control has a name for screen readers, which the tests use as well. No button that orders has the focus by default.
+`Tab` reaches every control and scrolls to it, and passes over what only scrolls. A menu hands the focus back to its button. Each control has a name for screen readers, which the tests use as well. No button that orders has the focus by default.
 
 ## Looking at it without a window
 

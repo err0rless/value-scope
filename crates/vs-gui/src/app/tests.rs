@@ -179,6 +179,13 @@ impl Hand {
             .collect()
     }
 
+    /// The name of what has the focus.
+    fn focused(&self) -> String {
+        let mut nodes = self.harness.query_all_by(|node| node.is_focused());
+        let node = nodes.next().map(|node| node.accesskit_node());
+        node.and_then(|node| name_of(&node)).unwrap_or_default()
+    }
+
     /// Where the keyboard goes without hearing what is there.
     fn unnamed(&self) -> Vec<Rect> {
         let scale = self.harness.ctx.pixels_per_point();

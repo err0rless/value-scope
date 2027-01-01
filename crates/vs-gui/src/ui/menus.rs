@@ -20,7 +20,8 @@ const WIDEST: f32 = 420.0;
 
 /// A menu that a click on the button opens and closes. `name` is what it offers.
 pub fn menu(button: &Response, name: &str, place: RectAlign, add: impl FnOnce(&mut Ui)) {
-    let popup = Popup::menu(button).align(place);
+    // The keyboard would stop at the glass itself, where nobody would see the focus.
+    let popup = Popup::menu(button).align(place).sense(Sense::hover());
     let ctx = popup.ctx().clone();
     let id = popup.get_id();
     let from = button.rect;
@@ -37,6 +38,11 @@ pub fn menu(button: &Response, name: &str, place: RectAlign, add: impl FnOnce(&m
     if let Some(shown) = shown {
         let info = || WidgetInfo::labeled(WidgetType::Other, true, name);
         shown.response.widget_info(info);
+        // The keyboard goes on from the button, and not from the start of the page.
+        let is_clicked = ctx.input(|i| i.pointer.any_click());
+        if shown.response.should_close() && !is_clicked {
+            button.request_focus();
+        }
     }
 }
 
@@ -74,7 +80,7 @@ pub fn choice(ui: &mut Ui, name: &str, note: &str, is_chosen: bool) -> Response 
     text::put(painter, at, Align2::RIGHT_CENTER, note, theme::muted());
     focus_ring(ui, &response, rect.shrink(2.0), theme::RADIUS - 1.0);
     if response.clicked() {
-        // The menu closes.
+        ui.close();
         clicks::note_change(ui.ctx());
     }
     whole_on_hover(response, is_cut, name)

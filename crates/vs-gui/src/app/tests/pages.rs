@@ -282,6 +282,21 @@ fn keys_open_every_page() {
     assert_eq!(hand.app().page, Page::Settings);
 }
 
+/// It leads to the choices, closes when one is taken, and hands the focus back to its button.
+#[test]
+fn a_menu_can_be_used_with_the_keyboard() {
+    const CHOICE: &str = "5일 이동평균선";
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; enter 이동평균선 고르기; rest; key Tab");
+    assert_eq!(hand.focused(), CHOICE);
+    hand.play("key Enter; rest");
+    assert!(!hand.has(CHOICE));
+    assert!(hand.focused().starts_with("이동평균선 고르기, 지금 5일"));
+    hand.play("key Enter; rest; key Tab; key Escape; rest");
+    assert!(!hand.has(CHOICE));
+    assert!(hand.focused().starts_with("이동평균선 고르기, 지금 5일"));
+}
+
 /// With Tab from the first to the last, and back with Shift.
 #[test]
 fn the_keyboard_gets_everywhere() {
