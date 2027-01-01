@@ -113,3 +113,38 @@ fn logo() {
         writer.write_image_data(&crate::logo::paint(size)).unwrap();
     }
 }
+
+/// Every icon, large and below it as large as on a button.
+#[test]
+#[ignore = "writes pictures, for people"]
+fn icons() {
+    use crate::ui::icons::{Icon::*, paint_icon};
+    use eframe::egui::{CentralPanel, Frame, vec2};
+    const ALL: [crate::ui::icons::Icon; 38] = [
+        Home, Stock, Trade, News, Gear, Search, Star, StarFilled, Close, Check, Warning, Info,
+        Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked, Trash, Bolt, Key,
+        Clock, Expand, Shrink, Report, Earnings, Contract, Capital, Dividend, Owner, Notice, Other,
+        Focus, Send,
+    ];
+    let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
+    let screen = Screen::new([1000, 560]).expect("no EGL");
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size([1000.0, 560.0])
+        .renderer(screen.clone())
+        .build(|ctx| {
+            let frame = Frame::NONE.fill(crate::theme::TRAY);
+            CentralPanel::default().frame(frame).show(ctx, |ui| {
+                for (i, icon) in ALL.into_iter().enumerate() {
+                    let at = vec2(
+                        50.0 + (i % 10) as f32 * 100.0,
+                        50.0 + (i / 10) as f32 * 140.0,
+                    );
+                    let (painter, color) = (ui.painter(), crate::theme::TEXT);
+                    paint_icon(painter, at.to_pos2(), 64.0, icon, color);
+                    paint_icon(painter, at.to_pos2() + vec2(0.0, 56.0), 17.0, icon, color);
+                }
+            });
+        });
+    harness.run_steps(2);
+    screen.save(&harness.ctx, harness.output(), &folder.join("icons.png"));
+}

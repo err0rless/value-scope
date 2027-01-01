@@ -73,8 +73,9 @@ impl Pen<'_> {
 
     fn line(&self, points: &[(f32, f32)]) {
         let points: Vec<Pos2> = points.iter().map(|&(x, y)| self.at(x, y)).collect();
-        // Round ends, which egui does not paint by itself.
-        let radius = self.stroke.width / 2.0;
+        // Round ends, which egui does not paint by itself. Its soft edge makes a circle look
+        // larger than a line of the same width.
+        let radius = self.stroke.width / 2.0 - 0.3;
         for end in [points.first(), points.last()].into_iter().flatten() {
             self.painter.circle_filled(*end, radius, self.stroke.color);
         }
@@ -249,8 +250,9 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(9.4, 2.8), (13.2, 2.8), (13.2, 6.6)]);
         }
         Icon::Refresh => {
-            pen.arc((8.0, 8.0), 5.3, -50.0, 220.0);
-            pen.line(&[(11.9, 0.9), (11.6, 4.2), (8.3, 4.2)]);
+            pen.arc((7.6, 8.0), 5.4, 22.0, 315.0);
+            pen.line(&[(11.4, 4.2), (13.9, 6.6)]);
+            pen.line(&[(13.9, 2.8), (13.9, 6.6), (10.1, 6.6)]);
         }
         Icon::Play => pen.filled(&[(4.6, 2.6), (13.4, 8.0), (4.6, 13.4)]),
         Icon::Pause => {
