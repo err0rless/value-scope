@@ -1,11 +1,12 @@
 //! News, filings and figures of companies.
 //!
-//! [`Research`] does all of it in two threads of its own and tells the outcome with events.
+//! [`Research`] does all of it in threads of its own and tells the outcome with events.
 
 mod ciks;
 mod company;
 mod dart;
 mod document;
+mod economy;
 mod http;
 mod news;
 mod newsroom;
@@ -42,6 +43,7 @@ enum Input {
 pub struct Research {
     company: Sender<Input>,
     news: Sender<Input>,
+    economy: Sender<Input>,
 }
 
 impl Research {
@@ -50,8 +52,15 @@ impl Research {
         let teller = emit.clone();
         std::thread::spawn(move || company::run(settings, &inbox, &teller));
         let (news, inbox) = channel();
-        std::thread::spawn(move || newsroom::run(&inbox, &emit));
-        Self { company, news }
+        let teller = emit.clone();
+        std::thread::spawn(move || newsroom::run(&inbox, &teller));
+        let (economy, inbox) = channel();
+        std::thread::spawn(move || economy::run(&inbox, &emit));
+        Self {
+            company,
+            news,
+            economy,
+        }
     }
 
     /// Ignores what isn't about research.
@@ -63,6 +72,9 @@ impl Research {
             }
             _ => (false, false),
         };
+        if *command == Command::Refresh {
+            let _ = self.economy.send(Input::Command(Command::Refresh));
+        }
         if company {
             let _ = self.company.send(Input::Command(command.clone()));
         }

@@ -1,0 +1,370 @@
+//! Exchange rates, yields and statistics from the offices that publish them. None of them
+//! needs a key. They are daily or monthly; what is live comes from the broker.
+
+use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use rust_decimal::{Decimal, dec};
+use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
+use vs_core::{Command, Event, Indicator, Origin};
+
+use crate::http::{Failure, Http, agent};
+use crate::newsroom::now;
+use crate::{Emit, Input};
+
+const MINUTE: Duration = Duration::from_secs(60);
+/// Daily values. A new one may come at any hour, as they are from several time zones.
+const DAILY: Duration = Duration::from_secs(60 * 60);
+/// Without a key the statistics office answers 25 questions a day.
+const MONTHLY: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Values by day with the newest last, by indicator.
+type Found = Vec<(&'static str, Vec<(NaiveDate, Decimal)>)>;
+type Ask = fn(&Http, NaiveDate) -> Result<Found, Failure>;
+
+struct Office {
+    name: &'static str,
+    ask: Ask,
+    every: Duration,
+}
+
+const OFFICES: [Office; 5] = [
+    Office {
+        name: "유럽중앙은행",
+        ask: currencies,
+        every: DAILY,
+    },
+    Office {
+        name: "미국 재무부",
+        ask: yields,
+        every: DAILY,
+    },
+    Office {
+        name: "뉴욕 연방준비은행",
+        ask: policy_rate,
+        every: DAILY,
+    },
+    Office {
+        name: "Cboe",
+        ask: volatility,
+        every: DAILY,
+    },
+    Office {
+        name: "미국 노동통계국",
+        ask: statistics,
+        every: MONTHLY,
+    },
+];
+
+pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
+    let http = Http::new();
+    let mut known: HashMap<&str, Vec<Indicator>> = HashMap::new();
+    let mut next = [Instant::now(); OFFICES.len()];
+    let mut asked: [Option<Instant>; OFFICES.len()] = [None; OFFICES.len()];
+    loop {
+        for (i, office) in OFFICES.iter().enumerate() {
+            if Instant::now() < next[i] {
+                continue;
+            }
+            let found = (office.ask)(&http, now().date_naive());
+            asked[i] = Some(Instant::now());
+            next[i] = Instant::now() + office.every;
+            let Ok(found) = found else {
+                // What was known before stays, and it says of which day it is.
+                next[i] = Instant::now() + office.every.min(10 * MINUTE);
+                continue;
+            };
+            let found = found.iter().filter_map(|(id, values)| {
+                Indicator::of(id, values, None, office.name, Origin::Live)
+            });
+            let found: Vec<Indicator> = found.collect();
+            if known.get(office.name) != Some(&found) {
+                known.insert(office.name, found);
+                let mut all: Vec<Indicator> = known.values().flatten().cloned().collect();
+                all.sort_by_key(Indicator::rank);
+                emit(Event::Indicators(all));
+            }
+        }
+        match inbox.recv_timeout(MINUTE) {
+            Ok(Input::Command(Command::Refresh)) => {
+                for (i, office) in OFFICES.iter().enumerate() {
+                    let age = asked[i].map_or(Duration::MAX, |at| at.elapsed());
+                    if office.every == DAILY && age > 5 * MINUTE {
+                        next[i] = Instant::now();
+                    }
+                }
+            }
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn text(http: &Http, url: &str) -> Result<String, Failure> {
+    let bytes = http.get(url, &agent(""))?;
+    String::from_utf8(bytes).map_err(|_| Failure::Malformed)
+}
+
+fn some(found: Found) -> Result<Found, Failure> {
+    let is_empty = found.iter().all(|(_, values)| values.is_empty());
+    if is_empty {
+        Err(Failure::Malformed)
+    } else {
+        Ok(found)
+    }
+}
+
+fn currencies(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let from = today - Months::new(12);
+    let url = format!(
+        "https://data-api.ecb.europa.eu/service/data/EXR/D.USD+KRW+JPY+CNY+GBP.EUR.SP00.A\
+         ?startPeriod={from}&format=csvdata&detail=dataonly"
+    );
+    some(read_currencies(&text(http, &url)?))
+}
+
+/// All rates are for one euro, so those between others are a division away.
+fn read_currencies(text: &str) -> Found {
+    let mut days: BTreeMap<NaiveDate, HashMap<&str, Decimal>> = BTreeMap::new();
+    for line in text.lines() {
+        let cells: Vec<&str> = line.split(',').collect();
+        if let [_, _, currency, .., day, rate] = cells[..]
+            && let (Ok(day), Ok(rate)) = (day.parse(), Decimal::from_str(rate))
+            && rate > Decimal::ZERO
+        {
+            days.entry(day).or_default().insert(currency, rate);
+        }
+    }
+    let pair = |base: &str, other: &str, units: Decimal, places: u32| {
+        let of = |rates: &HashMap<&str, Decimal>, currency: &str| match currency {
+            "EUR" => Some(Decimal::ONE),
+            _ => rates.get(currency).copied(),
+        };
+        let values = days.iter().filter_map(|(day, rates)| {
+            let rate = of(rates, other)? / of(rates, base)? * units;
+            Some((*day, rate.round_dp(places)))
+        });
+        values.collect::<Vec<_>>()
+    };
+    vec![
+        ("USDKRW", pair("USD", "KRW", dec!(1), 2)),
+        ("JPYKRW", pair("JPY", "KRW", dec!(100), 2)),
+        ("EURKRW", pair("EUR", "KRW", dec!(1), 2)),
+        ("CNYKRW", pair("CNY", "KRW", dec!(1), 2)),
+        ("GBPKRW", pair("GBP", "KRW", dec!(1), 2)),
+        ("USDJPY", pair("USD", "JPY", dec!(1), 2)),
+        ("EURUSD", pair("EUR", "USD", dec!(1), 4)),
+    ]
+}
+
+fn yields(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let of = |year: i32| {
+        let url = format!(
+            "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml\
+             ?data=daily_treasury_yield_curve&field_tdr_date_value={year}"
+        );
+        text(http, &url)
+    };
+    let last = of(today.year() - 1)?;
+    // Until the first trading day of a year there is nothing about it, which is a 404.
+    let current = match of(today.year()) {
+        Err(Failure::Status(404)) if today.month() == 1 => String::new(),
+        other => other?,
+    };
+    some(read_yields(&(last + &current)))
+}
+
+fn read_yields(text: &str) -> Found {
+    let mut days: BTreeMap<NaiveDate, &str> = BTreeMap::new();
+    for entry in text.split("<entry>").skip(1) {
+        let day = inside(entry, "NEW_DATE").and_then(|day| day.get(..10)?.parse().ok());
+        days.extend(day.map(|day| (day, entry)));
+    }
+    let of = |name: &str| {
+        let values = days.iter().filter_map(|(day, entry)| {
+            let value = Decimal::from_str(inside(entry, name)?).ok()?;
+            Some((*day, value))
+        });
+        values.collect::<Vec<_>>()
+    };
+    let (two, ten) = (of("BC_2YEAR"), of("BC_10YEAR"));
+    let twos: HashMap<NaiveDate, Decimal> = two.iter().copied().collect();
+    let between = ten.iter();
+    let between = between.filter_map(|(day, ten)| Some((*day, *ten - twos.get(day)?)));
+    vec![
+        ("US_10Y_2Y", between.collect()),
+        ("US_3M", of("BC_3MONTH")),
+        ("US_2Y", two),
+        ("US_5Y", of("BC_5YEAR")),
+        ("US_10Y", ten),
+        ("US_30Y", of("BC_30YEAR")),
+    ]
+}
+
+/// What is in `<d:NAME …>…</d:NAME>`.
+fn inside<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<d:{name} "))?;
+    let (attributes, rest) = rest.split_once('>')?;
+    // An empty one has no end of its own.
+    if attributes.ends_with('/') {
+        return None;
+    }
+    Some(rest.split_once('<')?.0.trim())
+}
+
+fn policy_rate(http: &Http, _: NaiveDate) -> Result<Found, Failure> {
+    let url = "https://markets.newyorkfed.org/api/rates/unsecured/effr/last/260.json";
+    some(read_policy_rate(&text(http, url)?))
+}
+
+fn read_policy_rate(text: &str) -> Found {
+    let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let rates = answer["refRates"].as_array().into_iter().flatten();
+    let mut values: Vec<(NaiveDate, Decimal)> = rates
+        .filter_map(|rate| {
+            let day = rate["effectiveDate"].as_str()?.parse().ok()?;
+            let value = Decimal::from_str(&rate["percentRate"].to_string()).ok()?;
+            Some((day, value))
+        })
+        .collect();
+    values.sort_by_key(|(day, _)| *day);
+    vec![("US_RATE", values)]
+}
+
+fn volatility(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let url = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv";
+    let from = today - Days::new(370);
+    some(read_volatility(&text(http, url)?, from))
+}
+
+/// Day, open, high, low and close.
+fn read_volatility(text: &str, from: NaiveDate) -> Found {
+    let values = text.lines().filter_map(|line| {
+        let (day, rest) = line.split_once(',')?;
+        let day = NaiveDate::parse_from_str(day, "%m/%d/%Y").ok()?;
+        let close = Decimal::from_str(rest.rsplit(',').next()?.trim()).ok()?;
+        (day >= from).then_some((day, close.round_dp(2)))
+    });
+    vec![("VIX", values.collect())]
+}
+
+fn statistics(http: &Http, _: NaiveDate) -> Result<Found, Failure> {
+    let of = |series: &str| {
+        let url = format!("https://api.bls.gov/publicAPI/v1/timeseries/data/{series}");
+        Ok(read_statistics(&text(http, &url)?))
+    };
+    let jobless = of("LNS14000000")?.into_iter().collect();
+    some(vec![
+        ("US_CPI", over_a_year(&of("CUUR0000SA0")?)),
+        ("US_CORE_CPI", over_a_year(&of("CUUR0000SA0L1E")?)),
+        ("US_JOBLESS", jobless),
+    ])
+}
+
+/// By the first day of the month. Months without a value are left out.
+fn read_statistics(text: &str) -> BTreeMap<NaiveDate, Decimal> {
+    let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let values = answer["Results"]["series"][0]["data"].as_array();
+    let values = values.into_iter().flatten().filter_map(|value| {
+        let year = value["year"].as_str()?.parse().ok()?;
+        // `M13` is the average of a year.
+        let month = value["period"].as_str()?.strip_prefix('M')?.parse().ok()?;
+        let day = NaiveDate::from_ymd_opt(year, month, 1)?;
+        let value = Decimal::from_str(value["value"].as_str()?).ok()?;
+        (value > Decimal::ZERO).then_some((day, value))
+    });
+    values.collect()
+}
+
+/// By how many percent prices have gone up, to one place as it is published.
+fn over_a_year(levels: &BTreeMap<NaiveDate, Decimal>) -> Vec<(NaiveDate, Decimal)> {
+    let values = levels.iter().filter_map(|(day, level)| {
+        let before = levels.get(&(*day - Months::new(12)))?;
+        Some((*day, ((level / before - dec!(1)) * dec!(100)).round_dp(1)))
+    });
+    values.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of<'a>(found: &'a Found, id: &str) -> &'a [(NaiveDate, Decimal)] {
+        &found.iter().find(|(other, _)| *other == id).unwrap().1
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn rates_between_currencies_come_from_those_of_the_euro() {
+        let text = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n\
+                    E,D,JPY,EUR,SP00,A,2026-12-31,160\n\
+                    E,D,KRW,EUR,SP00,A,2026-12-30,1590\n\
+                    E,D,KRW,EUR,SP00,A,2026-12-31,1600\n\
+                    E,D,USD,EUR,SP00,A,2026-12-31,1.25\n\
+                    E,D,CNY,EUR,SP00,A,2026-12-31,";
+        let found = read_currencies(text);
+        let last = day("2026-12-31");
+        assert_eq!(of(&found, "USDKRW"), [(last, dec!(1280))]);
+        assert_eq!(of(&found, "JPYKRW"), [(last, dec!(1000))]);
+        assert_eq!(of(&found, "EURKRW").len(), 2);
+        assert_eq!(of(&found, "EURUSD"), [(last, dec!(1.25))]);
+        assert!(of(&found, "CNYKRW").is_empty());
+    }
+
+    #[test]
+    fn yields_are_read_and_subtracted() {
+        let text = r#"<feed><entry><d:NEW_DATE m:type="Edm.DateTime">2026-12-31T00:00:00</d:NEW_DATE>
+            <d:BC_2YEAR m:type="Edm.Double">4.98</d:BC_2YEAR><d:BC_10YEAR m:type="Edm.Double">5.21</d:BC_10YEAR>
+            <d:BC_30YEAR m:type="Edm.Double" m:null="true" /><d:BC_30YEARDISPLAY m:type="Edm.Double">0</d:BC_30YEARDISPLAY>
+            </entry></feed>"#;
+        let found = read_yields(text);
+        assert_eq!(of(&found, "US_10Y_2Y")[0].1, dec!(0.23));
+        assert!(of(&found, "US_30Y").is_empty());
+    }
+
+    #[test]
+    fn inflation_needs_the_month_of_the_year_before() {
+        let text = r#"{"Results":{"series":[{"data":[
+            {"year":"2026","period":"M11","value":"336.0"},{"year":"2026","period":"M10","value":"337.5"},
+            {"year":"2025","period":"M13","value":"1"},{"year":"2025","period":"M11","value":"320.0"},
+            {"year":"2025","period":"M10","value":"-"}]}]}}"#;
+        let inflation = over_a_year(&read_statistics(text));
+        assert_eq!(inflation, [(day("2026-11-01"), dec!(5.0))]);
+    }
+
+    #[test]
+    fn nonsense_is_no_value() {
+        assert!(read_currencies("<html>").iter().all(|(_, v)| v.is_empty()));
+        assert!(of(&read_policy_rate("{}"), "US_RATE").is_empty());
+        assert!(of(&read_volatility("DATE,OPEN\nx,y", day("2026-01-01")), "VIX").is_empty());
+    }
+
+    /// `cargo test -p vs-data real_economy -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet"]
+    fn real_economy() {
+        let http = Http::new();
+        for office in &OFFICES {
+            let started = Instant::now();
+            let found = (office.ask)(&http, now().date_naive()).expect(office.name);
+            println!("{} {:?}", office.name, started.elapsed());
+            for (id, values) in found {
+                let shown = Indicator::of(id, &values, None, office.name, Origin::Live).unwrap();
+                println!(
+                    "  {} {} ({:?}, {:?}) {:?}, {} values",
+                    shown.name,
+                    shown.value,
+                    shown.change,
+                    shown.change_rate,
+                    shown.date,
+                    values.len()
+                );
+            }
+        }
+    }
+}

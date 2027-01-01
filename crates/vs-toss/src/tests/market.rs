@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rust_decimal::{Decimal, dec};
 use serde_json::json;
-use vs_core::{Command, Country, Event, FilingKind, Interval, Origin, ReasonKind, Session, Store};
+use vs_core::{
+    Command, Country, Event, FilingKind, INDICATORS, Interval, Origin, ReasonKind, Session, Store,
+};
 
 use super::screen::{Screen, symbol, won};
 use super::server::{Act, EVENING, Seen, time};
@@ -137,13 +139,18 @@ fn notable_stocks_are_american_first_and_only_say_what_is_known() {
 #[test]
 fn indicators_begin_with_america() {
     let screen = Screen::connected();
-    let all = ["SPY", "QQQ", "USDKRW", "KOSPI", "KOSDAQ", "KR_BOND_3Y"];
+    let of_broker = INDICATORS.iter().filter(|kind| {
+        let is_listed = ["USDKRW", "KOSPI", "KOSDAQ"].contains(&kind.id);
+        kind.is_fund || is_listed || kind.id.starts_with("KR_BOND")
+    });
+    let all: Vec<&str> = of_broker.map(|kind| kind.id).collect();
+    assert_eq!(all.len(), 21);
     screen.wait("all lines", |s| {
         let indicators = &s.store.indicators;
         indicators.len() == all.len()
             && indicators
                 .iter()
-                .all(|i| i.change_rate.is_some() && i.trend.len() > 1)
+                .all(|i| i.change.is_some() && i.history.len() > 1)
     });
     assert_eq!(ids(&screen), all);
     let seen = screen.seen();
@@ -153,6 +160,7 @@ fn indicators_begin_with_america() {
     // The middle rate, without what the broker takes.
     assert_eq!(of("USDKRW").value, dec!(1_400));
     assert_eq!(of("KOSPI").value, dec!(2_812.45));
+    assert_eq!(of("KR_BOND_3Y").change_rate, None);
 }
 
 #[test]

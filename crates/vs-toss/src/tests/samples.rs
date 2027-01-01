@@ -43,7 +43,7 @@ fn samples_fill_the_screen_and_say_what_they_are() {
     assert!(store.notable.iter().all(|n| n.origin == Origin::Sample));
     // American ones first.
     let ids: Vec<&str> = store.indicators.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(ids[..4], ["SPY", "QQQ", "USDKRW", "KOSPI"]);
+    assert_eq!(ids[..4], ["SPY", "QQQ", "DIA", "IWM"]);
     assert_eq!(store.notable[0].symbol.country(), Country::Us);
     // Nobody knows when a market of samples closes.
     assert!(store.hours.is_empty());

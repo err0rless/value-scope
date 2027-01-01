@@ -131,19 +131,6 @@ pub struct OrderBook {
     pub origin: Origin,
 }
 
-/// An index, a bond yield or an exchange rate.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Indicator {
-    /// `KOSPI`, `KOSDAQ`, `USDKRW` and so on.
-    pub id: String,
-    pub name: String,
-    pub value: Decimal,
-    pub change_rate: Option<Decimal>,
-    /// Oldest first, for a small line.
-    pub trend: Vec<f32>,
-    pub origin: Origin,
-}
-
 /// A part of the trading day. Korea has no day market.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Session {

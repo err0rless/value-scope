@@ -4,9 +4,9 @@
 | --- | --- | --- |
 | `vs-core` | Data types, `Command` and `Event`, the `Store`, samples. No network, no clock-driven work | – |
 | `vs-toss` | Toss Securities Open API, order checks, paper trading, rules, the credential store | `vs-core` |
-| `vs-data` | News, filings (OpenDART, SEC EDGAR), fundamentals and their ratios | `vs-core` |
+| `vs-data` | News, filings (OpenDART, SEC EDGAR), fundamentals and their ratios, published rates and statistics | `vs-core` |
 | `vs-ai` | Explains figures, filings and news with the Claude Code or Codex of the user. Can't reach the broker | `vs-core` |
-| `vs-engine` | Joins the three above behind one `Service`: routes commands, merges notices with filings and news with notable stocks | `vs-core`, `vs-data`, `vs-ai` |
+| `vs-engine` | Joins the three above behind one `Service`: routes commands, merges notices with filings, news with notable stocks, and live indicators with published ones | `vs-core`, `vs-data`, `vs-ai` |
 | `vs-gui` | The window. `main.rs` starts the broker and the engine | all |
 
 ## How the screen and the engine talk

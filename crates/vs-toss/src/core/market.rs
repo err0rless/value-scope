@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Days, NaiveDate};
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive;
 use vs_core::{
-    Candle, Country, Currency, Event, Filing, Indicator, Interval, MarketHours, Notable, OrderBook,
-    Origin, Quote, Reason, ReasonKind, Stock, Symbol, Time, sample,
+    Candle, Country, Currency, Event, Filing, INDICATORS, Indicator, IndicatorKind, Interval,
+    MarketHours, Notable, OrderBook, Origin, Quote, Reason, ReasonKind, Stock, Symbol, Time,
+    sample,
 };
 
 use super::look::{calendar_call, rate_call};
@@ -32,18 +32,35 @@ const BOOK_AGE: Duration = Duration::from_secs(5);
 /// Seconds after which a rate isn't good enough any more to count an order with.
 const RATE_AGE: u32 = 300;
 
-/// The API has no American index, so funds that follow one stand in for it.
-pub const INDICATORS: [(&str, &str); 6] = [
-    ("SPY", "S&P 500 ETF (SPY)"),
-    ("QQQ", "나스닥 100 ETF (QQQ)"),
-    (DOLLAR, "달러/원"),
-    ("KOSPI", "코스피"),
-    ("KOSDAQ", "코스닥"),
-    ("KR_BOND_3Y", "국고채 3년"),
-];
-const FUNDS: [&str; 2] = ["SPY", "QQQ"];
+/// Who says so, in the words of the screen.
+const BROKER: &str = "토스증권";
 const DOLLAR: &str = "USDKRW";
-const INDICES: [&str; 3] = ["KOSPI", "KOSDAQ", "KR_BOND_3Y"];
+const INDICES: [&str; 8] = [
+    "KOSPI",
+    "KOSDAQ",
+    "KR_BOND_2Y",
+    "KR_BOND_3Y",
+    "KR_BOND_5Y",
+    "KR_BOND_10Y",
+    "KR_BOND_20Y",
+    "KR_BOND_30Y",
+];
+
+/// The API has no American index, so funds that follow one stand in for it.
+fn funds() -> impl Iterator<Item = Symbol> {
+    let funds = INDICATORS.iter().filter(|kind| kind.is_fund);
+    funds.map(|kind| Symbol::new(kind.id))
+}
+
+fn is_fund(symbol: &Symbol) -> bool {
+    let mut funds = INDICATORS.iter().filter(|kind| kind.is_fund);
+    funds.any(|kind| kind.id == symbol.as_str())
+}
+
+/// Whether the broker knows this indicator.
+pub fn is_ours(id: &str) -> bool {
+    id == DOLLAR || INDICES.contains(&id) || is_fund(&Symbol::new(id))
+}
 
 /// Which rankings make a stock notable, and down to which place.
 const RANKINGS: [(&str, ReasonKind, &str, usize); 3] = [
@@ -110,7 +127,7 @@ pub struct Market {
     places: Vec<Place>,
     /// Indices and when they were as high.
     levels: HashMap<Symbol, (NaiveDate, Decimal)>,
-    /// Daily closes of everything in [`INDICATORS`] that isn't a stock.
+    /// Daily closes of everything in `INDICATORS` that isn't a fund.
     closes: HashMap<String, Vec<(NaiveDate, Decimal)>>,
     directory: Directory,
     /// What was searched for before the list of stocks was there.
@@ -286,10 +303,15 @@ impl Market {
 
     /// Daily closes up to a day, without that day.
     pub fn closes_before(&self, symbol: &Symbol, day: NaiveDate) -> Vec<Decimal> {
+        let days = self.days_before(symbol, day).into_iter();
+        days.map(|(_, close)| close).collect()
+    }
+
+    fn days_before(&self, symbol: &Symbol, day: NaiveDate) -> Vec<(NaiveDate, Decimal)> {
         let chart = self.charts.get(&(symbol.clone(), Interval::Day));
         let candles = chart.map_or(&[][..], |c| c.candles.as_slice());
-        let before = candles.iter().filter(|c| c.at.date_naive() < day);
-        before.map(|c| c.close).collect()
+        let days = candles.iter().map(|c| (c.at.date_naive(), c.close));
+        days.filter(|(date, _)| *date < day).collect()
     }
 
     fn day_of(&self, symbol: &Symbol, now: Time) -> NaiveDate {
@@ -386,37 +408,31 @@ impl Market {
         chart.is_some_and(|c| c.asked.elapsed() > age)
     }
 
-    fn indicators(&self, now: Time, origin: Origin) -> Vec<Indicator> {
-        let of = |(id, name): &(&str, &str)| {
-            let symbol = Symbol::new(*id);
-            let (value, closes) = if FUNDS.contains(id) {
+    fn indicators(&self, now: Time) -> Vec<Indicator> {
+        let of = |kind: &IndicatorKind| {
+            let symbol = Symbol::new(kind.id);
+            let build =
+                |values: &[_], base| Indicator::of(kind.id, values, base, BROKER, Origin::Live);
+            if kind.is_fund {
                 let quote = self.quotes.get(&symbol)?;
                 let day = self.day_of(&symbol, now);
-                (quote.price, self.closes_before(&symbol, day))
-            } else {
-                let (day, value) = match *id {
-                    DOLLAR => (now.date_naive(), self.rate.as_ref()?.value.middle),
-                    _ => *self.levels.get(&symbol)?,
-                };
-                let closes = self.closes.get(*id).into_iter().flatten();
-                let before = closes.filter(|(d, _)| *d < day).map(|(_, close)| *close);
-                (value, before.collect())
+                let mut values = self.days_before(&symbol, day);
+                values.push((day, quote.price));
+                let mut fund = build(&values, quote.base)?;
+                if quote.base.is_none() {
+                    // The last candle may be of an earlier day than the one before.
+                    (fund.change, fund.change_rate) = (None, None);
+                }
+                return Some(fund);
+            }
+            let (day, value) = match kind.id {
+                DOLLAR => (now.date_naive(), self.rate.as_ref()?.value.middle),
+                _ => *self.levels.get(&symbol)?,
             };
-            let base = match self.quotes.get(&symbol) {
-                Some(quote) => quote.base,
-                None => closes.last().copied(),
-            };
-            let base = base.filter(|b| !b.is_zero());
-            let recent = closes.iter().skip(closes.len().saturating_sub(39));
-            let recent = recent.chain([&value]);
-            Some(Indicator {
-                id: (*id).into(),
-                name: (*name).into(),
-                value,
-                change_rate: base.map(|b| ((value - b) / b).round_dp(6)),
-                trend: recent.filter_map(ToPrimitive::to_f32).collect(),
-                origin,
-            })
+            let closes = self.closes.get(kind.id).into_iter().flatten();
+            let mut values: Vec<_> = closes.filter(|(d, _)| *d < day).copied().collect();
+            values.push((day, value));
+            build(&values, None)
         };
         INDICATORS.iter().filter_map(of).collect()
     }
@@ -476,7 +492,7 @@ impl Core {
         let all = market.open.iter().chain(&market.watched).chain(real);
         let all = all.chain(self.ledger().symbols());
         let all = all.chain(market.places.iter().map(|p| &p.symbol));
-        let all: BTreeSet<Symbol> = all.cloned().chain(FUNDS.map(Symbol::new)).collect();
+        let all: BTreeSet<Symbol> = all.cloned().chain(funds()).collect();
         let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
         all.into_iter().filter(is_known).collect()
     }
@@ -486,7 +502,7 @@ impl Core {
         let market = &self.market;
         let held = self.real.held().chain(self.ledger().held_symbols());
         let all = market.watched.iter().chain(held);
-        let all: BTreeSet<Symbol> = all.cloned().chain(FUNDS.map(Symbol::new)).collect();
+        let all: BTreeSet<Symbol> = all.cloned().chain(funds()).collect();
         let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
         all.into_iter().filter(is_known).collect()
     }
@@ -698,7 +714,7 @@ impl Core {
             if let Some(quote) = self.market.quotes.get(&symbol) {
                 self.tell(Event::Quote(quote.clone()));
             }
-            self.stale.indicators |= FUNDS.contains(&symbol.as_str());
+            self.stale.indicators |= is_fund(&symbol);
         }
         let book = self.market.fresh_book.take();
         if let Some(book) = book.and_then(|s| self.market.books.get(&s)) {
@@ -708,7 +724,7 @@ impl Core {
             return;
         }
         if std::mem::take(&mut self.stale.indicators) {
-            let indicators = self.market.indicators(self.now(), Origin::Live);
+            let indicators = self.market.indicators(self.now());
             self.tell(Event::Indicators(indicators));
         }
         if std::mem::take(&mut self.stale.notable) {
@@ -928,7 +944,7 @@ impl Core {
         };
         self.market.charts.insert(key, chart);
         self.tell_chart(symbol, interval);
-        self.stale.indicators |= FUNDS.contains(&symbol.as_str());
+        self.stale.indicators |= is_fund(symbol);
     }
 
     pub(super) fn ask_book(&mut self) {
@@ -1113,7 +1129,7 @@ impl Core {
         );
     }
 
-    /// Closes of the last weeks, to draw a line and to compare with the day before.
+    /// Closes of the last months, to draw a line and to compare with the day before.
     pub(super) fn ask_trends(&mut self) {
         let today = self.now().date_naive();
         let known = self.market.closes.get(DOLLAR).and_then(|c| c.last());
@@ -1129,7 +1145,7 @@ impl Core {
                 for id in INDICES {
                     let path = format!("/api/v1/market-indicators/{id}/candles");
                     let call = Call::get(Group::IndicatorChart, path);
-                    let call = call.with("interval", "1d").with("count", "40");
+                    let call = call.with("interval", "1d").with("count", "200");
                     let candles = or_none(client.read(&call))?.unwrap_or_default();
                     let closes = wire::candles(&candles).into_iter();
                     let closes = closes.map(|c| (c.at.date_naive(), c.close));

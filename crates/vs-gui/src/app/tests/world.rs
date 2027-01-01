@@ -659,7 +659,13 @@ fn extreme() -> Vec<Event> {
                 id: format!("X{i}"),
                 name: LONG.into(),
                 value: huge,
+                group: IndicatorGroup::ALL[i % 6],
+                unit: IndicatorUnit::Number,
+                change: (i % 2 == 0).then_some(-huge),
                 change_rate: (i % 2 == 0).then_some(dec!(-99)),
+                history: Vec::new(),
+                date: None,
+                source: LONG.into(),
                 trend: if i % 3 == 0 {
                     vec![f32::NAN, 1.0, f32::INFINITY]
                 } else {

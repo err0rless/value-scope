@@ -13,7 +13,7 @@ use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
-use vs_core::{Country, Secret, Time};
+use vs_core::{Country, INDICATORS, Secret, Time};
 
 use crate::client::{Addresses, Keys};
 use crate::hours::{new_york, trading_date};
@@ -144,7 +144,12 @@ impl World {
             accounts: json!([
                 {"accountNo": NUMBER, "accountSeq": ACCOUNT, "accountType": "BROKERAGE"}
             ]),
-            prices: prices.map(|(s, p)| (s.to_owned(), p)).into(),
+            prices: {
+                let funds = INDICATORS.iter().filter(|kind| kind.is_fund);
+                let funds = funds.map(|kind| (kind.id, dec!(100)));
+                let all = funds.chain(prices);
+                all.map(|(s, p)| (s.to_owned(), p)).collect()
+            },
             holdings: [
                 ("AAPL".to_owned(), (dec!(10.5), dec!(150))),
                 ("005930".to_owned(), (dec!(20), dec!(60_000))),
@@ -305,7 +310,7 @@ impl World {
             "englishName": format!("{symbol} INC"),
             "market": if is_us { "NASDAQ" } else { "KOSPI" },
             "securityType": match symbol {
-                "SPY" | "QQQ" => "FOREIGN_ETF",
+                _ if INDICATORS.iter().any(|kind| kind.id == symbol) => "FOREIGN_ETF",
                 _ => "STOCK",
             },
             "status": "ACTIVE",

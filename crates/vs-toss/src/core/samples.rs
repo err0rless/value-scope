@@ -3,10 +3,10 @@
 
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, dec};
-use vs_core::{Country, Event, Indicator, Interval, Origin, Quote, Symbol, sample};
+use vs_core::{Country, Event, Interval, Origin, Quote, Symbol, sample};
 
 use super::Core;
-use super::market::INDICATORS;
+use super::market::is_ours;
 use crate::client::random;
 use crate::wire::{Listing, Rate};
 
@@ -15,36 +15,6 @@ const RATE: Decimal = dec!(1_384.20);
 /// From 0 to 1.
 fn chance() -> f64 {
     (random() >> 11) as f64 / (1_u64 << 53) as f64
-}
-
-/// American funds first, as the real ones come.
-fn indicators() -> Vec<Indicator> {
-    let fund = |(id, name): &(&str, &str), value: Decimal, change: Decimal| {
-        let end = value.to_f32().unwrap_or_default();
-        let (start, change) = (end * 0.97, change);
-        // A calm line with small waves that ends at the value.
-        let trend = (0..40).map(|i| {
-            let way = i as f32 / 39.0;
-            start + (end - start) * way + end * 0.004 * (way * 21.0).sin() * (1.0 - way)
-        });
-        Indicator {
-            id: (*id).into(),
-            name: (*name).into(),
-            value,
-            change_rate: Some(change),
-            trend: trend.collect(),
-            origin: Origin::Sample,
-        }
-    };
-    let mut all = vec![
-        fund(&INDICATORS[0], dec!(652.10), dec!(0.0044)),
-        fund(&INDICATORS[1], dec!(561.35), dec!(0.0071)),
-    ];
-    let place = |i: &Indicator| INDICATORS.iter().position(|(id, _)| *id == i.id);
-    let mut others = sample::indicators();
-    others.sort_by_key(|i| place(i).unwrap_or(usize::MAX));
-    all.extend(others);
-    all
 }
 
 impl Core {
@@ -73,7 +43,9 @@ impl Core {
             // Warnings of a real stock would look like real ones.
             self.tell(Event::Filings(symbol.clone(), Vec::new()));
         }
-        self.tell(Event::Indicators(indicators()));
+        let mut indicators = sample::indicators();
+        indicators.retain(|i| is_ours(&i.id));
+        self.tell(Event::Indicators(indicators));
         let mut notable = sample::notable();
         notable.sort_by_key(|n| n.symbol.country() == Country::Kr);
         self.tell(Event::Notable(notable));

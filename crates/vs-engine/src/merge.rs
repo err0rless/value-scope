@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use vs_core::{Event, Filing, News, Notable, Reason, ReasonKind, Symbol};
+use vs_core::{Event, Filing, Indicator, News, Notable, Origin, Reason, ReasonKind, Symbol};
 
 /// News below this don't make a stock notable.
 const IMPORTANT: u8 = 45;
@@ -15,6 +15,9 @@ pub struct Merge {
     /// Of the broker, without the news.
     notable: Vec<Notable>,
     news: Vec<News>,
+    /// Live prices of the broker, and what offices publish once a day or month.
+    traded: Vec<Indicator>,
+    published: Vec<Indicator>,
 }
 
 impl Merge {
@@ -32,6 +35,10 @@ impl Merge {
             Event::Notable(notable) => {
                 self.notable = notable;
                 vec![self.all_notable()]
+            }
+            Event::Indicators(indicators) => {
+                self.traded = indicators;
+                vec![self.all_indicators()]
             }
             // The research knows better.
             Event::News(_) | Event::Fundamentals(_) | Event::NoFundamentals(..) => Vec::new(),
@@ -57,8 +64,29 @@ impl Merge {
                 }
                 events
             }
+            Event::Indicators(indicators) => {
+                self.published = indicators;
+                vec![self.all_indicators()]
+            }
             other => vec![other],
         }
+    }
+
+    /// Of two that are both real the one of the broker is newer, but it knows fewer days.
+    fn all_indicators(&self) -> Event {
+        let mut all = self.published.clone();
+        for traded in &self.traded {
+            let Some(known) = all.iter_mut().find(|i| i.id == traded.id) else {
+                all.push(traded.clone());
+                continue;
+            };
+            if traded.origin == Origin::Live {
+                let published = std::mem::replace(known, traded.clone());
+                known.extend(&published);
+            }
+        }
+        all.sort_by_key(Indicator::rank);
+        Event::Indicators(all)
     }
 
     fn all_filings(&self, symbol: Symbol) -> Event {
@@ -147,6 +175,41 @@ mod tests {
             let reasons = all[0].reasons.iter().filter(|r| r.kind == ReasonKind::News);
             assert_eq!(reasons.count(), 1);
         }
+    }
+
+    #[test]
+    fn of_two_rates_the_newer_real_one_is_shown() {
+        let of = |id: &str, days: std::ops::RangeInclusive<u32>, value: i64, origin| {
+            let day = |d| vs_core::chrono::NaiveDate::from_ymd_opt(2026, 7, d).unwrap();
+            let values: Vec<_> = days.map(|d| (day(d), value.into())).collect();
+            Indicator::of(id, &values, None, "", origin).unwrap()
+        };
+        let shown = |events: Vec<Event>| match events.as_slice() {
+            [Event::Indicators(all)] => all.clone(),
+            other => panic!("{other:?}"),
+        };
+        let mut merge = Merge::default();
+        let sample = of("USDKRW", 1..=9, 1, Origin::Sample);
+        let fund = of("SPY", 1..=9, 1, Origin::Sample);
+        merge.broker(Event::Indicators(vec![fund, sample]));
+        let daily = of("USDKRW", 1..=8, 2, Origin::Live);
+        let yields = of("US_10Y", 1..=8, 4, Origin::Live);
+        let all = shown(merge.research(Event::Indicators(vec![yields, daily.clone()])));
+        let ids: Vec<&str> = all.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["SPY", "USDKRW", "US_10Y"]);
+        assert_eq!(all[1], daily);
+
+        let live = of("USDKRW", 7..=9, 3, Origin::Live);
+        let all = shown(merge.broker(Event::Indicators(vec![live.clone()])));
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].value, all[0].date), (live.value, live.date));
+        let values: Vec<f32> = all[0].history.iter().map(|(_, value)| *value).collect();
+        assert_eq!(values, [2., 2., 2., 2., 2., 2., 3., 3., 3.]);
+        assert_eq!(all[0].trend, values);
+
+        // Without a connection only the daily one is left.
+        let all = shown(merge.broker(Event::Indicators(Vec::new())));
+        assert_eq!(all[0], daily);
     }
 
     #[test]

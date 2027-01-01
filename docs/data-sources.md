@@ -5,6 +5,11 @@
 | Quotes, charts, order book, rankings, indices, holdings, orders | [Toss Securities Open API](https://developers.tossinvest.com) | Client id and secret of the user, and their public IP address on the list of allowed ones |
 | Korean filings and financial statements | [OpenDART](https://opendart.fss.or.kr) | Free key of the user |
 | American filings and financial statements | [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | None |
+| Exchange rates | [European Central Bank](https://data.ecb.europa.eu) | None |
+| American yields | [US Treasury](https://home.treasury.gov) | None |
+| American policy rate | [New York Fed](https://markets.newyorkfed.org) | None |
+| VIX | [Cboe](https://www.cboe.com/tradable_products/vix/vix_historical_data/) | None |
+| American inflation and unemployment | [Bureau of Labor Statistics](https://www.bls.gov/developers/) | None |
 | Economic news | RSS of Yonhap News, Hankyung, Maeil Business Newspaper, the Bank of Korea, the Federal Reserve and the Bureau of Economic Analysis | None |
 | News about a stock | RSS search of Google News | None |
 
@@ -27,6 +32,15 @@ done
 - With a sample price, the ratios are samples, too: a made-up price on real earnings would look real and be wrong.
 - The SEC knows companies by number. `ciks.tsv` has about 2,700 of them, from Wikidata, an open list of the S&P 500 and the SEC itself. Before a number is used, the SEC is asked whether the ticker still belongs to it. The rest comes from a list on `www.sec.gov`, which needs the contact address.
 - Foreign companies that don't report under US-GAAP in dollars, such as TSMC and Novo Nordisk, have filings but no figures.
+
+## Indicators
+
+- `INDICATORS` in `vs-core` lists all of them. Each one names its source and the day or month it is about.
+- Live ones come from Toss: KOSPI, KOSDAQ, Korean government bonds, the dollar in won, and American funds. Toss has no American index and there is no free live source, so funds such as SPY and QQQ stand in for them, and for gold, oil and the like.
+- The others are published once a day or month. Rates between two currencies are worked out from their rates for one euro.
+- Where both sides know a value, the live one of Toss is shown, and the history is lengthened with the published one.
+- Without a key, the Bureau of Labor Statistics answers 25 questions a day. The app asks three, twice a day.
+- At the start of January the Treasury has nothing about the new year and answers 404. That is no failure.
 
 ## News
 

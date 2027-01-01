@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use chrono::{Duration, FixedOffset, NaiveDate, Utc};
+use chrono::{Datelike, Duration, FixedOffset, Months, NaiveDate, Utc};
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal::{Decimal, dec};
 
@@ -213,32 +213,87 @@ pub fn flows(symbol: &Symbol) -> Vec<Flow> {
 }
 
 pub fn indicators() -> Vec<Indicator> {
-    [
-        ("KOSPI", "코스피", 2_871.34, 0.0062),
-        ("KOSDAQ", "코스닥", 842.15, -0.0038),
-        ("USDKRW", "달러/원", 1_384.20, 0.0021),
-        ("KR_BOND_3Y", "국고채 3년", 2.61, -0.0040),
-    ]
-    .map(|(id, name, value, change)| {
-        let mut random = Random::of(id);
-        let mut level = 1.0 - change as f32;
-        let mut trend: Vec<f32> = (0..39)
-            .map(|_| {
-                level += random.swing() as f32 * 0.002 + change as f32 / 39.0;
-                level * value as f32
-            })
-            .collect();
-        trend.push(value as f32);
-        Indicator {
-            id: id.into(),
-            name: name.into(),
-            value: number(value, 2),
-            change_rate: Some(number(change, 4)),
-            trend,
-            origin: Origin::Sample,
+    /// The value and its last change, which is a difference for percentages.
+    fn of(id: &str) -> (f64, f64) {
+        match id {
+            "SPY" => (652.10, 0.0044),
+            "QQQ" => (561.35, 0.0071),
+            "DIA" => (455.80, 0.0019),
+            "IWM" => (231.24, -0.0032),
+            "SOXX" => (248.90, 0.0126),
+            "VIX" => (16.42, -0.0310),
+            "KOSPI" => (2_871.34, 0.0062),
+            "KOSDAQ" => (842.15, -0.0038),
+            "USDKRW" => (1_384.20, 0.0021),
+            "JPYKRW" => (921.35, -0.0014),
+            "EURKRW" => (1_598.40, 0.0035),
+            "CNYKRW" => (193.12, 0.0008),
+            "GBPKRW" => (1_842.70, 0.0017),
+            "USDJPY" => (150.24, 0.0034),
+            "EURUSD" => (1.1547, 0.0013),
+            "US_RATE" => (3.88, 0.0),
+            "US_3M" => (3.84, -0.01),
+            "US_2Y" => (3.62, 0.02),
+            "US_5Y" => (3.75, 0.03),
+            "US_10Y" => (4.14, 0.04),
+            "US_30Y" => (4.72, 0.03),
+            "US_10Y_2Y" => (0.52, 0.02),
+            "TLT" => (88.90, -0.0042),
+            "KR_BOND_2Y" => (2.54, -0.01),
+            "KR_BOND_3Y" => (2.61, -0.01),
+            "KR_BOND_5Y" => (2.78, 0.0),
+            "KR_BOND_10Y" => (2.97, 0.02),
+            "KR_BOND_20Y" => (2.95, 0.01),
+            "KR_BOND_30Y" => (2.86, 0.01),
+            "GLD" => (372.60, 0.0058),
+            "SLV" => (44.18, 0.0112),
+            "USO" => (72.35, -0.0087),
+            "UNG" => (13.06, -0.0155),
+            "CPER" => (30.42, 0.0024),
+            "IBIT" => (58.77, 0.0214),
+            "US_CPI" => (2.9, 0.1),
+            "US_CORE_CPI" => (3.0, -0.1),
+            "US_JOBLESS" => (4.3, 0.1),
+            _ => (100.0, 0.0),
         }
-    })
-    .into()
+    }
+    let today = now().date_naive();
+    let all = INDICATORS.iter().filter_map(|kind| {
+        let (value, change) = of(kind.id);
+        let is_percent = kind.unit == IndicatorUnit::Percent;
+        let is_monthly = kind.group == IndicatorGroup::Economy;
+        let places = if value < 10.0 && !is_percent { 4 } else { 2 };
+        let before = if is_percent {
+            value - change
+        } else {
+            value / (1.0 + change)
+        };
+        // Backwards from the value before, so that it ends where it has to.
+        let mut random = Random::of(kind.id);
+        let mut level = before;
+        let size = if is_percent { 0.02 } else { value * 0.008 };
+        let count = if is_monthly { 24 } else { 250 };
+        let mut values = vec![number(value, places)];
+        for _ in 1..count {
+            values.push(number(level, places));
+            level = (level - random.swing() * size - size * 0.04).max(value * 0.3);
+        }
+        values.reverse();
+        let mut dates: Vec<NaiveDate> = if is_monthly {
+            let first = today.with_day(1).unwrap_or(today);
+            let months =
+                (1..=count as u32).filter_map(|i| first.checked_sub_months(Months::new(i)));
+            months.collect()
+        } else {
+            let days = std::iter::successors(Some(today), |day| day.pred_opt());
+            let days = days.filter(|day| day.weekday().num_days_from_monday() < 5);
+            days.take(count).collect()
+        };
+        dates.reverse();
+        let values: Vec<(NaiveDate, Decimal)> = dates.into_iter().zip(values).collect();
+        Indicator::of(kind.id, &values, None, "예시", Origin::Sample)
+    });
+    all.collect()
 }
 
 pub fn watched() -> Vec<Symbol> {
