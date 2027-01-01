@@ -144,6 +144,26 @@ pub struct Indicator {
     pub origin: Origin,
 }
 
+/// A part of the trading day. Korea has no day market.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Session {
+    /// American stocks during the day in Korea.
+    Day,
+    Pre,
+    Regular,
+    After,
+    Closed,
+}
+
+/// Whether a market trades now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarketHours {
+    pub country: Country,
+    pub session: Session,
+    /// When this session ends, or when the next one starts if the market is closed.
+    pub until: Option<Time>,
+}
+
 /// Whom the shares went to on a day. Korean stocks only. Negative means they sold more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Flow {

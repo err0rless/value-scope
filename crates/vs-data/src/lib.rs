@@ -5,6 +5,7 @@
 mod ciks;
 mod company;
 mod dart;
+mod document;
 mod http;
 mod news;
 mod newsroom;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use vs_core::{Command, Event, Secret};
+use vs_core::{Command, Event, Filing, Secret};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 /// Keeps the key of OpenDART in a safe place, or forgets it.
@@ -33,6 +34,8 @@ enum Input {
     Command(Command),
     /// What the broker said.
     Seen(Event),
+    /// Asks for the text of a filing.
+    Read(Box<Filing>, Sender<Result<String, String>>),
 }
 
 /// Ends its threads when dropped.
@@ -66,6 +69,17 @@ impl Research {
         if news {
             let _ = self.news.send(Input::Command(command.clone()));
         }
+    }
+
+    /// The text of a filing, for the assistant. Waits for the network.
+    pub fn read_filing(&self, filing: &Filing) -> Result<String, String> {
+        let (sender, answer) = channel();
+        let _ = self
+            .company
+            .send(Input::Read(Box::new(filing.clone()), sender));
+        // The thread may be busy with the figures of another company.
+        let waited = answer.recv_timeout(std::time::Duration::from_secs(120));
+        waited.unwrap_or_else(|_| Err("공시 원문을 제시간에 받지 못했습니다.".into()))
     }
 
     /// Takes what the broker says: names, prices and which stocks count.

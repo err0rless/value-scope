@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+encoding_rs = "0.8"
 quick-xml = "0.38"
 rust_decimal.workspace = true
 serde.workspace = true

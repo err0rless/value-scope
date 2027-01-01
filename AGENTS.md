@@ -9,6 +9,7 @@ This file is the map of [docs/](docs). Read only what the task needs.
 | [docs/architecture.md](docs/architecture.md) | New here, or changing several crates: crates, threads, commands and events |
 | [docs/trading-safety.md](docs/trading-safety.md) | Any change that touches orders, rules, keys or the account |
 | [docs/data-sources.md](docs/data-sources.md) | Changing quotes, news, filings or figures: where data comes from, its terms, how ratios are computed |
+| [docs/ai.md](docs/ai.md) | Changing what the assistant does, sends or may do |
 | [docs/design.md](docs/design.md) | Changing the screen: colors, glass, motion, layout |
 | [docs/development.md](docs/development.md) | Every code change: commands, tests, conventions, commits |
 

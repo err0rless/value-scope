@@ -73,7 +73,7 @@ pub struct Article {
 }
 
 /// Text without tags. Some feeds escape it twice.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let text = unescaped(&unescaped(text));
     let mut out = String::new();
     let mut rest = text.as_str();

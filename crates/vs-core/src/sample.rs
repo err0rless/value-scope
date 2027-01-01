@@ -672,6 +672,62 @@ pub fn notable() -> Vec<Notable> {
         .collect()
 }
 
+/// What an assistant could say, for tests and pictures.
+pub fn ai_answer(task: &AiTask) -> AiAnswer {
+    let point = |text: &str, sources: &[usize]| AiPoint {
+        text: text.into(),
+        sources: sources.into(),
+    };
+    let section = |title: &str, points: Vec<AiPoint>| AiSection {
+        title: title.into(),
+        points,
+    };
+    let rule = match task {
+        AiTask::Rule(symbol, _) => Some(RuleDraft {
+            name: "하락 시 매수".into(),
+            symbol: symbol.clone(),
+            trigger: Trigger::PriceAtMost(dec!(200)),
+            side: Side::Buy,
+            quantity: dec!(1),
+            price: OrderPrice::Limit(dec!(200)),
+            until: now().date_naive() + Duration::days(30),
+        }),
+        _ => None,
+    };
+    AiAnswer {
+        tool: AiTool::Claude,
+        summary: "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.".into(),
+        sections: vec![
+            section(
+                "무엇이 달라졌나",
+                vec![
+                    point("최근 4분기 매출이 직전 사업연도보다 늘었습니다.", &[0]),
+                    point("영업이익률이 개선됐습니다.", &[0]),
+                ],
+            ),
+            section(
+                "확인할 위험",
+                vec![
+                    point("설비투자가 늘어 잉여현금흐름이 줄었습니다.", &[0]),
+                    point("규제 관련 보도가 이어지고 있습니다.", &[1]),
+                ],
+            ),
+        ],
+        sources: vec![
+            AiSource {
+                title: "분기 보고서 (10-Q)".into(),
+                url: Some("https://www.sec.gov/".into()),
+            },
+            AiSource {
+                title: "예시 뉴스".into(),
+                url: None,
+            },
+        ],
+        rule,
+        at: now(),
+    }
+}
+
 pub fn orders() -> Vec<Order> {
     let order =
         |id: &str, symbol: &str, side, price, shares: i64, state, minutes, rule: Option<&str>| {
@@ -876,6 +932,12 @@ impl SampleService {
                 Event::Rules(inner.rules.clone()),
                 Event::Mode(TradeMode::Paper),
                 Event::Limits(Limits::default()),
+                Event::AiSettings(AiSettings {
+                    tool: Some(AiTool::Claude),
+                    shares_prices: false,
+                }),
+                Event::AiLink(AiTool::Claude, Link::Connected),
+                Event::AiLink(AiTool::Codex, Link::Missing),
             ]);
         }
         service
@@ -1085,7 +1147,20 @@ impl Service for SampleService {
                 inner.rules.retain(|r| r.id != id);
                 inner.events.push(Event::Rules(inner.rules.clone()));
             }
-            Command::SaveTossKeys { .. }
+            Command::AskAi(id, task) => {
+                let job = |state| AiJob {
+                    id,
+                    task: task.clone(),
+                    asked: now(),
+                    state,
+                };
+                inner.events.push(Event::Ai(job(AiState::Working)));
+                let answer = AiState::Done(Box::new(ai_answer(&task)));
+                inner.events.push(Event::Ai(job(answer)));
+            }
+            Command::SetAi(settings) => inner.events.push(Event::AiSettings(settings)),
+            Command::CancelAi(_)
+            | Command::SaveTossKeys { .. }
             | Command::DeleteTossKeys
             | Command::SaveDartKey(_)
             | Command::DeleteDartKey

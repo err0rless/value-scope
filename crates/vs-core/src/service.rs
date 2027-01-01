@@ -52,6 +52,12 @@ pub enum Command {
     DeleteRule(String),
     /// Starts over with new made-up money.
     ResetPaper,
+
+    /// Answered with [`Event::Ai`] under this number, which the screen counts up.
+    AskAi(AiJobId, AiTask),
+    CancelAi(AiJobId),
+    /// Looks for the tool and whether the user is signed in, too.
+    SetAi(AiSettings),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +88,11 @@ pub enum Tone {
 #[derive(Clone, Debug)]
 pub enum Event {
     Link(Source, Link),
+    /// [`Link::Missing`] means that the tool isn't installed.
+    AiLink(AiTool, Link),
+    AiSettings(AiSettings),
+    /// A job has started, ended or failed.
+    Ai(AiJob),
     Accounts(Vec<Account>, Option<i64>),
     /// Of the real account or of paper trading, see [`Portfolio::mode`].
     Portfolio(Portfolio),
@@ -93,6 +104,8 @@ pub enum Event {
     Book(OrderBook),
     Flows(Symbol, Vec<Flow>),
     Indicators(Vec<Indicator>),
+    /// Of both markets, whenever one opens or closes.
+    Hours(Vec<MarketHours>),
     Fundamentals(Box<Fundamentals>),
     /// There are none, and why.
     NoFundamentals(Symbol, String),

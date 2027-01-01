@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vs-core", "crates/vs-toss", "crates/vs-data", "crates/vs-engine", "crates/vs-gui"]
+members = ["crates/vs-core", "crates/vs-toss", "crates/vs-data", "crates/vs-ai", "crates/vs-engine", "crates/vs-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 vs-core = { path = "crates/vs-core" }
 vs-toss = { path = "crates/vs-toss" }
 vs-data = { path = "crates/vs-data" }
+vs-ai = { path = "crates/vs-ai" }
 vs-engine = { path = "crates/vs-engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -19,6 +19,8 @@ pub struct Store {
     pub books: HashMap<Symbol, OrderBook>,
     pub flows: HashMap<Symbol, Vec<Flow>>,
     pub indicators: Vec<Indicator>,
+    /// Empty as long as nobody knows them.
+    pub hours: Vec<MarketHours>,
     pub fundamentals: HashMap<Symbol, Result<Fundamentals, String>>,
     pub filings: HashMap<Symbol, Vec<Filing>>,
     pub news: Vec<News>,
@@ -29,6 +31,10 @@ pub struct Store {
     pub rules: Vec<Rule>,
     pub mode: TradeMode,
     pub limits: Limits,
+    pub ai: AiSettings,
+    pub ai_links: HashMap<AiTool, Link>,
+    /// Newest first.
+    pub ai_jobs: Vec<AiJob>,
 }
 
 impl Store {
@@ -38,6 +44,17 @@ impl Store {
             Event::Link(source, link) => {
                 self.links.insert(source, link);
             }
+            Event::AiLink(tool, link) => {
+                self.ai_links.insert(tool, link);
+            }
+            Event::AiSettings(settings) => self.ai = settings,
+            Event::Ai(job) => match self.ai_jobs.iter_mut().find(|known| known.id == job.id) {
+                Some(known) => *known = job,
+                None => {
+                    self.ai_jobs.insert(0, job);
+                    self.ai_jobs.truncate(50);
+                }
+            },
             Event::Accounts(accounts, chosen) => {
                 self.accounts = accounts;
                 self.account = chosen;
@@ -67,6 +84,7 @@ impl Store {
                 self.flows.insert(symbol, flows);
             }
             Event::Indicators(indicators) => self.indicators = indicators,
+            Event::Hours(hours) => self.hours = hours,
             Event::Fundamentals(f) => {
                 self.fundamentals.insert(f.symbol.clone(), Ok(*f));
             }

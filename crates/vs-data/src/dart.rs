@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use vs_core::{Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
 
+use crate::document;
 use crate::http::{Failure, Http};
 use crate::statements::{Statements, UNKNOWN_EBITDA, derive, subtract};
 use crate::xbrl::{Notes, Span};
@@ -200,6 +201,13 @@ impl Dart<'_> {
         // Numbers start with the date.
         all.sort_by(|a, b| b.rcept_no.cmp(&a.rcept_no));
         Ok(filings(all, symbol))
+    }
+
+    /// The filing itself. `number` is the one it was received under.
+    pub fn document(&self, number: &str) -> Result<String, Trouble> {
+        let url = self.url("document.xml", &format!("&rcept_no={number}"));
+        let bytes = self.http.get(&url, self.agent)?;
+        document::read_archive(&bytes).ok_or(Trouble::Empty)
     }
 
     /// The notes only add detail, so nothing fails without them.

@@ -15,6 +15,7 @@ use vs_core::{
 
 use crate::ciks::known;
 use crate::dart::{Dart, Trouble};
+use crate::document;
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
 use crate::statements::{Statements, assess};
@@ -29,6 +30,7 @@ const RATIOS_EVERY: Duration = Duration::from_secs(5);
 
 const NO_KEY: &str = "국내 기업의 재무제표와 공시를 보려면 설정에서 OpenDART 인증키를 입력해 주세요. 인증키는 opendart.fss.or.kr에서 무료로 발급됩니다.";
 const NO_CIK: &str = "이 종목의 SEC 등록번호를 아직 모릅니다. 설정에서 SEC 연락처를 입력하면 전체 종목 목록을 받을 수 있습니다.";
+const NO_CONTACT: &str = "SEC는 공시 원문을 요청할 때 연락처를 요구합니다. 설정에서 SEC 연락처(이메일)를 입력해 주세요. SEC에만 전송됩니다.";
 const ETF: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";
 const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
 
@@ -170,6 +172,10 @@ impl Desk<'_> {
                 write(&self.settings.dir.join("research.json"), &self.kept);
                 self.statements.retain(|_, (_, found)| found.is_ok());
                 self.shown = None;
+            }
+            Input::Read(filing, answer) => {
+                // The one who asked may have given up.
+                let _ = answer.send(self.read_filing(&filing));
             }
             Input::Seen(Event::Stock(stock)) => {
                 self.stocks.insert(stock.symbol.clone(), stock);
@@ -373,6 +379,46 @@ impl Desk<'_> {
             }
             Country::Us => self.american(symbol).map(|(_, filings)| filings),
         }
+    }
+
+    fn read_filing(&mut self, filing: &Filing) -> Result<String, String> {
+        if filing.origin == Origin::Sample {
+            return Err("예시 공시라서 원문이 없습니다.".into());
+        }
+        match filing.source.as_str() {
+            "DART" if filing.id.bytes().all(|b| b.is_ascii_digit()) => {
+                self.with_dart(&filing.symbol, |dart, _| dart.document(&filing.id))
+            }
+            "SEC" => self.read_american_filing(filing),
+            _ => Err("원문을 제공하지 않는 공지입니다.".into()),
+        }
+    }
+
+    fn read_american_filing(&self, filing: &Filing) -> Result<String, String> {
+        let url = filing
+            .url
+            .as_deref()
+            .filter(|url| url.starts_with("https://www.sec.gov/"));
+        let url = url.ok_or("공시 원문의 주소를 알 수 없습니다.")?;
+        // Unlike the figures, documents are only for those who say how to reach them.
+        if self.kept.sec_contact.is_empty() {
+            return Err(NO_CONTACT.into());
+        }
+        let agent = agent(&self.kept.sec_contact);
+        let get = |url: &str| self.http.get(url, &agent).map_err(|f| trouble("SEC", &f));
+        let unreadable = "공시 원문에서 글을 찾지 못했습니다.";
+        let mut text = document::read_page(&get(url)?).ok_or(unreadable)?;
+        if matches!(filing.form.as_deref(), Some("8-K" | "8-K/A" | "6-K"))
+            && let Some((folder, _)) = url.rsplit_once('/')
+        {
+            let release = get(&format!("{folder}/index.json")).ok();
+            let release = release.and_then(|index| document::press_release(&index));
+            let release = release.and_then(|name| get(&format!("{folder}/{name}")).ok());
+            if let Some(release) = release.and_then(|page| document::read_page(&page)) {
+                text = format!("{text}\n\n[첨부 보도자료]\n{release}");
+            }
+        }
+        Ok(text)
     }
 
     fn show_filings(&mut self, symbol: &Symbol) {

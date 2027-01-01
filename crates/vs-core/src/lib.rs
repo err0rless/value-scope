@@ -3,6 +3,7 @@
 //! The screen sends a [`Command`] through a [`Service`] and gets [`Event`]s back, which a
 //! [`Store`] keeps. Nothing here uses the network.
 
+pub mod ai;
 pub mod auto;
 pub mod market;
 pub mod research;
@@ -11,6 +12,7 @@ pub mod service;
 pub mod store;
 pub mod trade;
 
+pub use ai::*;
 pub use auto::*;
 pub use market::*;
 pub use research::*;
