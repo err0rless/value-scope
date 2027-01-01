@@ -185,11 +185,13 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, window
             };
             page::columns(ui, &[width - side - GAP, side], |columns| {
                 let [main, side] = columns else { return };
-                stock_news(main, cx, symbol, false);
-                self::flows(side, flows);
+                let quote = cx.store.quotes.get(symbol);
+                let is_sample = quote.is_some_and(|q| q.origin == Origin::Sample);
+                stock_news(main, cx, symbol, Some(FLOWS));
+                self::flows(side, flows, is_sample);
             });
         }
-        _ => stock_news(ui, cx, symbol, true),
+        _ => stock_news(ui, cx, symbol, None),
     }
 }
 
@@ -775,12 +777,15 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
 
 // --- Who buys -----------------------------------------------------------------
 
+const FLOW: f32 = 84.0;
+/// The height of all of it.
+const FLOWS: f32 = page::HEADING + 3.0 * FLOW;
+
 /// Three kinds of investors over the last weeks, newest at the end.
-fn flows(ui: &mut Ui, flows: &[Flow]) {
-    const ROW: f32 = 84.0;
+fn flows(ui: &mut Ui, flows: &[Flow], is_sample: bool) {
     const DAYS: usize = 20;
     page::tray(ui, 0.0, |ui| {
-        page::heading(ui, "투자자별 순매수", false, |ui| {
+        page::heading(ui, "투자자별 순매수", is_sample, |ui| {
             page::aside(ui, "최근 20거래일");
         });
         let mut days: Vec<&Flow> = flows.iter().take(DAYS).collect();
@@ -792,7 +797,7 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
             ("개인", |f| f.individual),
         ];
         for (name, part) in kinds {
-            let size = vec2(ui.available_width(), ROW);
+            let size = vec2(ui.available_width(), FLOW);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let inner = rect.shrink2(vec2(INSET, 0.0));
             let values: Vec<_> = days.iter().map(|f| part(f)).collect();
@@ -833,7 +838,8 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
 
 // --- News ---------------------------------------------------------------------
 
-fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, is_wide: bool) {
+/// Next to something else it has the height of that, and scrolls.
+fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, height: Option<f32>) {
     const MOST: usize = 8;
     let store = cx.store;
     let mut list: Vec<&News> = store
@@ -843,7 +849,7 @@ fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, is_wide: bool) {
         .collect();
     list.sort_by_key(|n| std::cmp::Reverse(n.at));
     list.truncate(MOST);
-    page::tray(ui, 170.0, |ui| {
+    page::tray(ui, height.unwrap_or(170.0), |ui| {
         let is_sample = list.iter().any(|n| n.origin == Origin::Sample);
         page::heading(ui, "이 종목의 뉴스", is_sample, |ui| {
             let more = Button::new("전체 뉴스").small();
@@ -854,12 +860,23 @@ fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, is_wide: bool) {
         });
         if list.is_empty() {
             let text = news::why_empty(store, "최근 이 종목을 다룬 뉴스가 없습니다.");
-            page::empty(ui, 112.0, Icon::News, &text, None);
+            let room = height.map_or(112.0, |height| height - page::HEADING);
+            page::empty(ui, room, Icon::News, &text, None);
             return;
         }
-        for item in list {
-            news::row(ui, cx, item, is_wide);
-        }
-        ui.add_space(8.0);
+        let Some(height) = height else {
+            for item in list {
+                news::row(ui, cx, item, true);
+            }
+            ui.add_space(8.0);
+            return;
+        };
+        let room = height - page::HEADING - 8.0;
+        page::list(ui, ("news of", symbol), room, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for item in list {
+                news::row(ui, cx, item, false);
+            }
+        });
     });
 }

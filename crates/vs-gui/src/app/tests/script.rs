@@ -152,6 +152,10 @@ impl Hand {
         self.harness.output().viewport_output[&ViewportId::ROOT].repaint_delay
     }
 
+    pub fn has_painted(&self, color: Color32) -> bool {
+        self.painted().iter().any(|(_, painted)| *painted == color)
+    }
+
     /// Everything that was painted in the last frame.
     pub fn painted(&self) -> Vec<(Pos2, Color32)> {
         let shapes = self.harness.output().shapes.clone();

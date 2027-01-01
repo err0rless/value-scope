@@ -122,6 +122,12 @@ impl Trend {
     }
 }
 
+/// An arrow and what has changed, for what isn't a price. It has no color.
+pub fn paint_step(ui: &Ui, at: Pos2, anchor: Align2, text: &str, trend: Trend, size: f32) -> Rect {
+    let galley = text::number(ui, text, theme::semibold(size));
+    put_change(ui, at, anchor, galley, (trend, theme::MUTED), size)
+}
+
 /// An arrow and what has changed, in the color of the direction.
 pub fn paint_change(
     ui: &Ui,
@@ -132,7 +138,7 @@ pub fn paint_change(
     size: f32,
 ) -> Rect {
     let galley = text::number(ui, text, theme::semibold(size));
-    put_change(ui, at, anchor, galley, trend, size)
+    put_change(ui, at, anchor, galley, (trend, trend.text()), size)
 }
 
 /// The same in the larger one of two sizes that fits, or cut off.
@@ -147,7 +153,7 @@ pub fn paint_fitted_change(
 ) -> Rect {
     let room = width - size * (ARROW + ARROW_GAP);
     let galley = text::fitted_number(ui, text, theme::semibold, size, least, room);
-    put_change(ui, at, anchor, galley, trend, size)
+    put_change(ui, at, anchor, galley, (trend, trend.text()), size)
 }
 
 /// The size of the arrow, and the space behind it, as parts of the size of the text.
@@ -159,10 +165,9 @@ fn put_change(
     at: Pos2,
     anchor: Align2,
     galley: Arc<Galley>,
-    trend: Trend,
+    (trend, color): (Trend, Color32),
     size: f32,
 ) -> Rect {
-    let color = trend.text();
     let (arrow, gap) = if trend == Trend::Flat {
         (0.0, 0.0)
     } else {
@@ -195,7 +200,7 @@ pub fn named_value(ui: &mut Ui, name: &str, text: &str, trend: Option<Trend>) ->
     let at = pos2(end.right() + NAMED_GAP, rect.center().y);
     let galley = text::number(ui, text, theme::semibold(NAMED));
     match trend {
-        Some(trend) => put_change(ui, at, left, galley, trend, NAMED),
+        Some(trend) => put_change(ui, at, left, galley, (trend, trend.text()), NAMED),
         None => text::put(ui.painter(), at, left, galley, theme::TEXT),
     };
     response

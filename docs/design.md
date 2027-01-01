@@ -19,7 +19,7 @@
 | Amber (`LIVE`) | Real money | The sign and the word `실거래` in the corner, the first line of the order panel and of the rule form, the slider that moves the money |
 | Pale yellow (`CAUTION`) | Something has failed or can't be done | An icon or a word, never a surface. If all is well, nothing is yellow |
 
-No color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. Everything else that differs does so by words, shape or brightness, without a color:
+The results of a company are no price, so their changes only have an arrow. And no color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. Everything else that differs does so by words, shape or brightness, without a color:
 
 | What | How it is seen |
 | --- | --- |
@@ -35,7 +35,7 @@ No color is the only sign of anything: a change has an arrow or a sign, and buyi
 | Made-up data | `예시` in the heading |
 | Something unknown | `–`, with the reason on hover |
 
-Before something new gets a color, ask what it tells that words or a shape can't.
+Before something new gets a color, ask what it tells that words or a shape can't. `colors_only_say_what_they_mean` checks that amber is there whenever real money is used and never otherwise, and that nothing is yellow without a problem.
 
 ## Contrast
 

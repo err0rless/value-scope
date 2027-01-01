@@ -7,7 +7,7 @@ use crate::format;
 use crate::theme;
 use crate::ui::motion::{self, Spring};
 use crate::ui::text;
-use crate::ui::widgets::{Trend, paint_change};
+use crate::ui::widgets::{Trend, paint_step};
 
 /// One figure over time.
 pub struct Figure<'a> {
@@ -183,7 +183,7 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
         if end.right() + 74.0 < rect.right() {
             let trend = Trend::of(rate.round_dp(4));
             let at = pos2(rect.right(), at.y);
-            paint_change(ui, at, Align2::RIGHT_CENTER, &text, trend, 12.0);
+            paint_step(ui, at, Align2::RIGHT_CENTER, &text, trend, 12.0);
         }
     }
 }

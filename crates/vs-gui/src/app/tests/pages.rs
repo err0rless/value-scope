@@ -67,6 +67,26 @@ fn samples_are_marked_everywhere() {
     }
 }
 
+/// A color is only believed as long as it never says anything else.
+#[test]
+fn colors_only_say_what_they_mean() {
+    tour(crate::LEAST, false, |hand, _| {
+        let is_live = hand.app().store.mode == TradeMode::Live;
+        let wrong = match (is_live, hand.has_painted(theme::LIVE)) {
+            (true, false) => "real money without its color",
+            (false, true) => "the color of real money without any",
+            _ => return Vec::new(),
+        };
+        vec![wrong.into()]
+    });
+    let mut hand = Hand::new(World::Sample);
+    for (.., name) in PAGES {
+        hand.play(&format!("page {name}"));
+        assert!(hand.has_painted(theme::ACCENT), "{name} is the open page");
+        assert!(!hand.has_painted(theme::CAUTION), "{name} has no problem");
+    }
+}
+
 #[test]
 fn what_is_unknown_is_not_a_number() {
     let mut hand = Hand::new(World::Extreme);

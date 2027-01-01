@@ -625,20 +625,25 @@ impl Drawing<'_> {
     fn lines(&self, price: Option<Decimal>) {
         let plot = self.view.plot;
         let painter = self.painter();
-        let area = self.prices();
+        let heights = self.prices().y_range();
+        let lines = self.subject.lines.iter();
+        let lines = lines.map(|line| (line, self.y(format::float(line.price))));
+        let lines: Vec<_> = lines.filter(|(_, y)| heights.contains(*y)).collect();
+        let now = price.zip(self.series.bars.last());
+        let now = now.map(|(price, bar)| (price, self.y(bar.close)));
+        let now = now.filter(|(_, y)| heights.contains(*y));
+        // All of them first, so none goes through the name of another one.
+        for (line, y) in &lines {
+            let color = line.color.gamma_multiply(0.75);
+            dashed(&painter, plot.x_range().into(), *y, color);
+        }
+        if let Some((_, y)) = now {
+            let color = theme::TEXT.gamma_multiply(0.55);
+            dashed(&painter, plot.x_range().into(), y, color);
+        }
         // Names that would cover each other stand side by side.
         let mut taken: Vec<Rect> = Vec::new();
-        for line in self.subject.lines {
-            let y = self.y(format::float(line.price));
-            if !area.y_range().contains(y) {
-                continue;
-            }
-            dashed(
-                &painter,
-                plot.x_range().into(),
-                y,
-                line.color.gamma_multiply(0.75),
-            );
+        for (line, y) in lines {
             let text = format!(
                 "{} {}",
                 line.name,
@@ -662,17 +667,10 @@ impl Drawing<'_> {
                 line.color,
             );
         }
-        let (Some(price), Some(bar)) = (price, self.series.bars.last()) else {
-            return;
-        };
-        let y = self.y(bar.close);
-        if !area.y_range().contains(y) {
-            return;
+        if let Some((price, y)) = now {
+            let text = format::price(self.subject.currency, price);
+            self.axis_label(y, &text, theme::CHIP, theme::TEXT);
         }
-        let line = theme::TEXT.gamma_multiply(0.55);
-        dashed(&painter, plot.x_range().into(), y, line);
-        let text = format::price(self.subject.currency, price);
-        self.axis_label(y, &text, theme::CHIP, theme::TEXT);
     }
 
     /// A price on the scale.
