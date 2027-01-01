@@ -17,6 +17,19 @@ for f in overview.md faq.md latest/openapi.json latest/asyncapi.json; do
 done
 ```
 
+## Figures
+
+- Ratios with earnings use the last four quarters: this year so far, plus the last business year, minus the same part of it. EBITDA is operating income plus depreciation as reported. If a company doesn't report depreciation, it stays empty and a note says so. Nothing is estimated.
+- OpenDART takes about six requests per company, and the SEC one of up to 5 MB. Results are kept for 12 hours in `cache/`.
+- With a sample price, the ratios are samples, too: a made-up price on real earnings would look real and be wrong.
+- The SEC knows companies by number. `ciks.rs` has those of 80 large ones. The rest comes from a list on `www.sec.gov`, which needs the contact address.
+
+## News
+
+- Feeds are read every 5 minutes. Google News is searched for the stock on screen every 5 minutes, for holdings every 10, for watched stocks every 15 and for notable ones every 30, with at least 1.5 seconds between two searches. If it refuses, searches stop for 30 minutes.
+- Searches contain the names of stocks, so Google can tell which ones the user follows. They contain nothing else about the user.
+- The importance follows fixed rules in `news.rs`: words, number of publishers, age, and whether the stock is held. Each article shows the reasons.
+
 ## Terms
 
 - Data from Toss may only be used for the user's own trading. It must not be passed on to anyone, not even for free. The app has no feature to export or share it.

@@ -1,0 +1,687 @@
+//! News from the feeds of publishers, and how much each article matters.
+//!
+//! Only titles and short summaries with a link to the publisher, for the user alone.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Duration, FixedOffset};
+use quick_xml::events::Event;
+use vs_core::{News, Origin, Symbol, Time, Topic};
+
+use crate::http::encoded;
+
+/// A feed about the whole economy.
+pub struct Feed {
+    pub publisher: &'static str,
+    pub url: &'static str,
+    /// Of the institution that decides, not about it.
+    pub is_official: bool,
+}
+
+const fn feed(publisher: &'static str, url: &'static str, is_official: bool) -> Feed {
+    Feed {
+        publisher,
+        url,
+        is_official,
+    }
+}
+
+pub const FEEDS: &[Feed] = &[
+    feed("연합뉴스", "https://www.yna.co.kr/rss/economy.xml", false),
+    feed("한국경제", "https://www.hankyung.com/feed/finance", false),
+    feed("한국경제", "https://www.hankyung.com/feed/economy", false),
+    feed("매일경제", "https://www.mk.co.kr/rss/50200011/", false),
+    feed("매일경제", "https://www.mk.co.kr/rss/30100041/", false),
+    feed(
+        "미국 연방준비제도",
+        "https://www.federalreserve.gov/feeds/press_all.xml",
+        true,
+    ),
+    feed(
+        "한국은행",
+        "https://www.bok.or.kr/portal/bbs/P0000559/news.rss?menuNo=200690",
+        true,
+    ),
+];
+
+/// The newest articles that name a stock. Sends its name to Google.
+pub fn search(name: &str) -> String {
+    let query = encoded(&format!("\"{name}\" when:2d"));
+    format!("https://news.google.com/rss/search?q={query}&hl=ko&gl=KR&ceid=KR:ko")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Article {
+    pub title: String,
+    pub publisher: String,
+    pub url: String,
+    pub summary: Option<String>,
+    pub at: Option<Time>,
+    pub is_official: bool,
+}
+
+/// Text without tags. Some feeds escape it twice.
+fn plain(text: &str) -> String {
+    let text = unescaped(&unescaped(text));
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let tag = &rest[start + 1..];
+        // `A < B` isn't a tag.
+        let is_tag = tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        match tag.find('>') {
+            Some(end) if is_tag => {
+                out.push(' ');
+                rest = &tag[end + 1..];
+            }
+            _ => {
+                out.push('<');
+                rest = tag;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn entity(name: &str) -> Option<char> {
+    if let Some(code) = name.strip_prefix('#') {
+        let code = match code.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => code.parse().ok()?,
+        };
+        return char::from_u32(code);
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        "hellip" => '…',
+        "middot" => '·',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "ndash" => '–',
+        "mdash" => '—',
+        _ => return None,
+    })
+}
+
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.bytes().take(12).position(|b| b == b';');
+        match end.and_then(|end| Some((entity(&rest[1..end])?, end))) {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn time(text: &str) -> Option<Time> {
+    let text = text.trim();
+    let korean = FixedOffset::east_opt(9 * 3600)?;
+    DateTime::parse_from_rfc2822(text)
+        // `+09:00` in place of `+0900`.
+        .or_else(|_| DateTime::parse_from_str(text, "%a, %d %b %Y %H:%M:%S %:z"))
+        .or_else(|_| DateTime::parse_from_rfc3339(text))
+        .ok()
+        .map(|at| at.with_timezone(&korean))
+}
+
+/// Not news, whatever it says.
+const NOISE: &[&str] = &[
+    "이 시각 헤드라인",
+    "[표]",
+    "[인사]",
+    "[부고]",
+    "[포토]",
+    "[사진]",
+    "[게시판]",
+    "[운세]",
+    "오늘의 운세",
+    "[광고]",
+];
+
+/// Reads an RSS feed. Articles without an address on the web are left out, as the address
+/// is opened by the browser.
+pub fn read(bytes: &[u8], publisher: &str, is_official: bool) -> Vec<Article> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut reader = quick_xml::Reader::from_str(&text);
+    reader.config_mut().check_end_names = false;
+    let mut articles = Vec::new();
+    let mut fields: Option<HashMap<Vec<u8>, String>> = None;
+    let mut tag = Vec::new();
+    // A feed that breaks off still has the articles before.
+    while let Ok(event) = reader.read_event() {
+        let piece = match event {
+            Event::Start(start) => {
+                tag = start.name().as_ref().to_vec();
+                if tag == b"item" {
+                    fields = Some(HashMap::new());
+                }
+                continue;
+            }
+            Event::End(end) => {
+                tag.clear();
+                if end.name().as_ref() == b"item"
+                    && let Some(fields) = fields.take()
+                {
+                    articles.extend(article(&fields, publisher, is_official));
+                }
+                continue;
+            }
+            Event::Eof => break,
+            Event::Text(text) => text.decode().map(String::from).unwrap_or_default(),
+            Event::CData(text) => text.decode().map(String::from).unwrap_or_default(),
+            Event::GeneralRef(name) => format!("&{};", name.decode().unwrap_or_default()),
+            _ => continue,
+        };
+        if let Some(fields) = &mut fields
+            && !tag.is_empty()
+        {
+            fields.entry(tag.clone()).or_default().push_str(&piece);
+        }
+    }
+    articles
+}
+
+fn article(
+    fields: &HashMap<Vec<u8>, String>,
+    publisher: &str,
+    is_official: bool,
+) -> Option<Article> {
+    let field = |name: &str| fields.get(name.as_bytes()).map(String::as_str);
+    let mut title = plain(field("title")?);
+    let url = unescaped(field("link")?).trim().to_owned();
+    let is_web = url.starts_with("https://") || url.starts_with("http://");
+    if !is_web || title.is_empty() || NOISE.iter().any(|noise| title.contains(noise)) {
+        return None;
+    }
+    let source = field("source").map(plain).filter(|s| !s.is_empty());
+    let is_search = source.is_some();
+    let publisher = source.unwrap_or_else(|| publisher.to_owned());
+    if let Some(bare) = title.strip_suffix(&format!(" - {publisher}")) {
+        title = bare.trim().to_owned();
+    }
+    // Searches only repeat the title there.
+    let summary = field("description").filter(|_| !is_search).map(plain);
+    let summary = summary.filter(|s| !s.is_empty() && *s != title).map(|s| {
+        let mut short: String = s.chars().take(160).collect();
+        if short.len() < s.len() {
+            short.push('…');
+        }
+        short
+    });
+    Some(Article {
+        title,
+        publisher,
+        url,
+        summary,
+        at: field("pubDate").and_then(time),
+        is_official,
+    })
+}
+
+/// A stock that news are collected for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interest {
+    pub symbol: Symbol,
+    pub name: String,
+    pub topic: Option<Topic>,
+}
+
+/// What to search for. News speak of the company, not of its preferred shares or class.
+pub fn company(symbol: &Symbol, name: &str) -> String {
+    let name = name.trim();
+    if symbol.country() == vs_core::Country::Us {
+        let bare = name
+            .rsplit_once(' ')
+            .filter(|(_, class)| matches!(*class, "A" | "B" | "C"));
+        return bare.map_or(name, |(bare, _)| bare).to_owned();
+    }
+    // Ordinary shares end with 0.
+    if !symbol.as_str().ends_with('0') {
+        let bare = name
+            .trim_end_matches('B')
+            .trim_end_matches(|c: char| c.is_ascii_digit());
+        if let Some(bare) = bare.strip_suffix('우') {
+            return bare
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .to_owned();
+        }
+    }
+    name.to_owned()
+}
+
+const PARTICLES: &[&str] = &[
+    "은", "는", "이", "가", "을", "를", "의", "도", "와", "과", "에", "로", "으로", "에서", "에게",
+    "만", "까지", "부터", "보다", "측", "주", "주가", "주식", "發", "株",
+];
+
+/// Whether a text names a company. `LG전자` doesn't name `LG`.
+pub fn names(text: &str, name: &str) -> bool {
+    if name.chars().count() < 2 {
+        return false;
+    }
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    text.match_indices(&name).any(|(at, _)| {
+        let is_start = !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+        let after = &text[at + name.len()..];
+        let word: String = after.chars().take_while(|c| c.is_alphanumeric()).collect();
+        // `삼성전자 3분기` and `삼성전자에서`.
+        is_start && (word.is_empty() || PARTICLES.contains(&word.as_str()))
+    })
+}
+
+/// Words that make an article matter: the words, the points and what to show as the reason.
+type Words = &'static [(&'static [&'static str], i32, &'static str)];
+
+const ECONOMY: Words = &[
+    (
+        &[
+            "기준금리",
+            "금리 인상",
+            "금리 인하",
+            "금리 동결",
+            "금리인상",
+            "금리인하",
+        ],
+        34,
+        "기준금리",
+    ),
+    (
+        &["FOMC", "연준", "Federal Open Market Committee", "연방준비"],
+        30,
+        "미 연준",
+    ),
+    (
+        &["금통위", "금융통화위원회", "통화정책방향", "통화신용정책"],
+        30,
+        "금통위",
+    ),
+    (
+        &["소비자물가", "CPI", "PCE", "인플레이션", "생산자물가"],
+        26,
+        "물가",
+    ),
+    (
+        &["금융위기", "디폴트", "모라토리엄", "구제금융"],
+        34,
+        "금융위기",
+    ),
+    (&["경기침체", "경기 침체", "리세션"], 24, "경기침체"),
+    (&["관세", "무역협상", "수출통제", "수출 통제"], 22, "무역"),
+    (&["환율", "원/달러", "원달러", "달러화", "엔화"], 20, "환율"),
+    (&["GDP", "경제성장률", "성장률"], 20, "경제성장률"),
+    (&["비농업", "실업률", "고용지표", "고용보고서"], 20, "고용"),
+    (&["국채", "장단기 금리", "채권금리"], 16, "국채 금리"),
+    (&["서킷브레이커", "사이드카"], 36, "거래 일시 중단"),
+    (
+        &["코스피", "코스닥", "나스닥", "S&P", "다우", "뉴욕증시"],
+        14,
+        "증시",
+    ),
+    (&["수출", "무역수지", "경상수지"], 14, "수출"),
+    (&["국제유가", "유가", "OPEC"], 14, "유가"),
+    (
+        &[
+            "공매도",
+            "금투세",
+            "금융투자소득세",
+            "상법 개정",
+            "밸류업",
+            "양도세",
+        ],
+        18,
+        "증시 제도",
+    ),
+    (&["반도체"], 10, "반도체"),
+    (&["가계부채", "부동산 PF", "주택담보대출"], 12, "가계부채"),
+];
+
+const COMPANY: Words = &[
+    (
+        &["상장폐지", "거래정지", "거래 정지"],
+        42,
+        "거래정지·상장폐지",
+    ),
+    (&["횡령", "배임", "분식회계", "압수수색"], 38, "횡령·수사"),
+    (
+        &["유상증자", "감자", "전환사채", "CB 발행"],
+        34,
+        "주식 수 변동",
+    ),
+    (&["회생절차", "법정관리", "부도", "파산"], 42, "회생·부도"),
+    (&["인수", "합병", "M&A", "매각", "분할"], 20, "인수·합병"),
+    (
+        &["실적", "영업이익", "영업손실", "어닝", "매출", "가이던스"],
+        20,
+        "실적",
+    ),
+    (
+        &["공급계약", "공급 계약", "수주", "계약 체결"],
+        18,
+        "수주·계약",
+    ),
+    (&["자사주", "주식분할", "액면분할", "소각"], 18, "자사주"),
+    (&["배당"], 12, "배당"),
+    (
+        &["급락", "폭락", "하한가", "급등", "폭등", "상한가"],
+        16,
+        "주가 급변",
+    ),
+    (
+        &["신고가", "신저가", "최고가", "최저가"],
+        12,
+        "신고가·신저가",
+    ),
+    (&["리콜", "화재", "폭발", "사고"], 18, "사고·리콜"),
+    (&["소송", "제재", "과징금", "특허"], 15, "소송·제재"),
+    (&["파업", "노조"], 12, "노사"),
+    (&["목표주가", "목표가", "투자의견"], 8, "목표주가"),
+];
+
+fn found(text: &str, words: Words) -> Vec<(i32, &'static str)> {
+    let hits = words
+        .iter()
+        .filter(|(any, _, _)| any.iter().any(|word| text.contains(word)));
+    let mut hits: Vec<_> = hits.map(|(_, points, reason)| (*points, *reason)).collect();
+    hits.sort_by_key(|(points, _)| -points);
+    hits
+}
+
+/// Pairs of letters, which titles about the same thing share.
+fn pairs(title: &str) -> HashSet<(char, char)> {
+    let letters: Vec<char> = title
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    letters.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+fn is_same_story(a: &HashSet<(char, char)>, b: &HashSet<(char, char)>) -> bool {
+    let shorter = a.len().min(b.len());
+    shorter >= 6 && a.intersection(b).count() * 2 > shorter
+}
+
+const MOST: usize = 200;
+
+/// Joins articles about the same story, and sorts them by how much they matter now.
+pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News> {
+    struct Story<'a> {
+        first: &'a Article,
+        pairs: HashSet<(char, char)>,
+        publishers: HashSet<&'a str>,
+    }
+    let recent = |a: &&Article| {
+        let oldest = if a.is_official {
+            Duration::days(7)
+        } else {
+            Duration::days(3)
+        };
+        a.at.is_none_or(|at| now - at < oldest)
+    };
+    let mut sorted: Vec<&Article> = articles.iter().filter(recent).collect();
+    // The story gets the newest title, unless the institution itself published it.
+    sorted.sort_by_key(|a| (!a.is_official, std::cmp::Reverse(a.at)));
+    let mut stories: Vec<Story> = Vec::new();
+    for article in sorted {
+        let pairs = pairs(&article.title);
+        match stories.iter_mut().find(|s| is_same_story(&s.pairs, &pairs)) {
+            Some(story) => {
+                story.publishers.insert(&article.publisher);
+            }
+            None => stories.push(Story {
+                first: article,
+                pairs,
+                publishers: HashSet::from([article.publisher.as_str()]),
+            }),
+        }
+    }
+
+    let ranked = stories.into_iter().filter_map(|story| {
+        let article = story.first;
+        let named: Vec<&Interest> = interests
+            .iter()
+            .filter(|i| names(&article.title, &i.name))
+            .collect();
+        let economy = found(&article.title, ECONOMY);
+        let company = found(&article.title, COMPANY);
+        let is_economy = article.is_official || !economy.is_empty();
+        if !is_economy && named.is_empty() {
+            return None;
+        }
+        let mut topics: Vec<Topic> = Vec::new();
+        for topic in named.iter().filter_map(|i| i.topic) {
+            if !topics.contains(&topic) {
+                topics.push(topic);
+            }
+        }
+        // News of one company aren't about the economy because they mention chips.
+        if article.is_official
+            || (is_economy && named.is_empty())
+            || economy.iter().any(|e| e.0 >= 20)
+        {
+            topics.push(Topic::Economy);
+        }
+        let mut words = economy;
+        if !named.is_empty() {
+            words.extend(company);
+            words.sort_by_key(|(points, _)| -points);
+        }
+        // The second word counts half, the third a quarter.
+        let points: i32 = words
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(n, (p, _))| p >> n)
+            .sum();
+        let others = story.publishers.len() as i32 - 1;
+        let hours = article
+            .at
+            .map_or(24, |at| (now - at).num_hours().clamp(0, 72)) as i32;
+        let own = if topics.contains(&Topic::Holding) {
+            12
+        } else if topics.contains(&Topic::Watched) {
+            6
+        } else {
+            0
+        };
+        // Officials also publish a lot of routine.
+        let official = if article.is_official && !words.is_empty() {
+            14
+        } else {
+            0
+        };
+        let importance = 30 + points + own + official + (others * 7).min(28) - hours / 2;
+        let mut reasons: Vec<String> = words.iter().take(2).map(|(_, r)| (*r).to_owned()).collect();
+        if article.is_official {
+            reasons.insert(0, "공식 발표".into());
+        }
+        if story.publishers.len() > 1 {
+            reasons.push(format!("{}개 매체 보도", story.publishers.len()));
+        }
+        Some(News {
+            id: article.url.clone(),
+            title: article.title.clone(),
+            publisher: article.publisher.clone(),
+            url: article.url.clone(),
+            summary: article.summary.clone(),
+            at: article.at,
+            topics,
+            symbols: named.iter().map(|i| i.symbol.clone()).collect(),
+            importance: importance.clamp(0, 100) as u8,
+            reasons,
+            origin: Origin::Live,
+        })
+    });
+    let mut ranked: Vec<News> = ranked.collect();
+    ranked.sort_by_key(|n| std::cmp::Reverse((n.importance, n.at)));
+    ranked.truncate(MOST);
+    ranked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> Time {
+        time("Fri, 01 Jan 2027 16:00:00 +0900").unwrap()
+    }
+
+    fn written(title: &str, publisher: &str, hours: i64) -> Article {
+        Article {
+            title: title.into(),
+            publisher: publisher.into(),
+            url: format!("https://example.com/{publisher}/{hours}/{}", title.len()),
+            summary: None,
+            at: Some(now() - Duration::hours(hours)),
+            is_official: false,
+        }
+    }
+
+    fn interest(symbol: &str, name: &str, topic: Topic) -> Interest {
+        Interest {
+            symbol: Symbol::new(symbol),
+            name: name.into(),
+            topic: Some(topic),
+        }
+    }
+
+    #[test]
+    fn feeds_are_read_with_their_quirks() {
+        let feed = r#"<rss><channel><title>x</title>
+<item><title><![CDATA[코스피 &quot;하락&quot;]]></title><link><![CDATA[https://a.kr/1?a=1&b=2]]></link>
+<pubDate>Fri, 01 Jan 2027 14:08:15 +09:00</pubDate>
+<description><![CDATA[&lt;p&gt;금리 &amp;nbsp;<b>동결</b>&lt;/p&gt;]]></description></item>
+<item><title>R&amp;D 투자 - 머니</title><link>https://b.kr/2?a=1&amp;b=2</link><source url="https://b.kr">머니</source>
+<pubDate>Fri, 01 Jan 2027 06:05:18 GMT</pubDate><description>&lt;a href="x"&gt;R&amp;amp;D&lt;/a&gt;</description></item>
+<item><title>[표] 환율</title><link>https://b.kr/3</link></item>
+<item><title>나쁜 주소</title><link>javascript:alert(1)</link></item>
+</channel></rss>"#;
+        let articles = read(feed.as_bytes(), "가나", false);
+        assert_eq!(articles.len(), 2);
+        assert_eq!(articles[0].title, "코스피 \"하락\"");
+        assert_eq!(articles[0].url, "https://a.kr/1?a=1&b=2");
+        assert_eq!(articles[0].summary.as_deref(), Some("금리 동결"));
+        assert_eq!(
+            articles[0].at.unwrap().to_rfc3339(),
+            "2027-01-01T14:08:15+09:00"
+        );
+        assert_eq!(articles[1].title, "R&D 투자");
+        assert_eq!(articles[1].publisher, "머니");
+        assert_eq!(articles[1].url, "https://b.kr/2?a=1&b=2");
+        assert_eq!(
+            articles[1].at.unwrap().to_rfc3339(),
+            "2027-01-01T15:05:18+09:00"
+        );
+    }
+
+    #[test]
+    fn longer_names_are_other_companies() {
+        assert!(names("LG, 배당 확대", "LG"));
+        assert!(names("[단독] LG가 산다", "LG"));
+        assert!(!names("LG전자 급등", "LG"));
+        assert!(!names("LG이노텍 급등", "LG"));
+        assert!(!names("신한국전력", "한국전력"));
+        assert!(names("'엔비디아' 급락", "엔비디아"));
+    }
+
+    #[test]
+    fn preferred_shares_share_the_news() {
+        let kr = |code: &str, name: &str| company(&Symbol::new(code), name);
+        assert_eq!(kr("005935", "삼성전자우"), "삼성전자");
+        assert_eq!(kr("005387", "현대차2우B"), "현대차");
+        assert_eq!(kr("115960", "연우"), "연우");
+        assert_eq!(company(&Symbol::new("GOOGL"), "알파벳 A"), "알파벳");
+    }
+
+    #[test]
+    fn one_story_from_many_publishers_is_one_article_that_matters_more() {
+        let articles = [
+            written("삼성전자, 4분기 영업이익 20조원 돌파", "가", 1),
+            written("삼성전자 4분기 영업이익 20조 돌파…사상 최대", "나", 2),
+            written("삼성전자 신제품 공개 행사 개최", "다", 1),
+            written("동네 빵집 인기", "라", 1),
+        ];
+        let news = rank(
+            &articles,
+            &[interest("005930", "삼성전자", Topic::Holding)],
+            now(),
+        );
+        assert_eq!(news.len(), 2);
+        assert!(news[0].title.contains("20조원"));
+        assert!(news[0].reasons.contains(&"2개 매체 보도".to_owned()));
+        assert!(news[0].importance > news[1].importance);
+        assert_eq!(news[0].topics, [Topic::Holding]);
+    }
+
+    #[test]
+    fn rates_come_before_old_or_minor_news() {
+        let articles = [
+            written("연준, 기준금리 동결", "가", 1),
+            written("반도체 장비 전시회 개막", "나", 1),
+            written("한은 기준금리 인상 단행", "다", 60),
+            written("원/달러 환율 마감", "라", 90),
+        ];
+        let news = rank(&articles, &[], now());
+        let titles: Vec<&str> = news.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles[0], "연준, 기준금리 동결");
+        // Older than three days.
+        assert_eq!(titles.len(), 3);
+    }
+
+    /// `VS_RSS=/tmp/rss cargo test -p vs-data feeds_look -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs downloaded feeds"]
+    fn real_feeds_look_right() {
+        let dir = std::env::var("VS_RSS").unwrap();
+        let mut articles = Vec::new();
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let read = read(
+                &std::fs::read(&path).unwrap(),
+                &name,
+                name == "fed" || name == "bok",
+            );
+            println!(
+                "{name}: {} dated {}",
+                read.len(),
+                read.iter().filter(|a| a.at.is_some()).count()
+            );
+            articles.extend(read);
+        }
+        let interests = [
+            interest("005930", "삼성전자", Topic::Holding),
+            interest("TSLA", "테슬라", Topic::Watched),
+        ];
+        for news in rank(&articles, &interests, now()).iter().take(45) {
+            println!(
+                "{:3} {:?} {} [{}] {:?}",
+                news.importance, news.topics, news.title, news.publisher, news.reasons
+            );
+        }
+    }
+}

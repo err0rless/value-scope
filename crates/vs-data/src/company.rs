@@ -1,0 +1,551 @@
+//! Figures and filings of the stock on screen.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime};
+
+use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use vs_core::{
+    Command, Country, Event, Filing, Link, Origin, Quote, Secret, Source, Stock, Symbol, Tone,
+    sample,
+};
+
+use crate::ciks::KNOWN;
+use crate::dart::{Dart, Trouble};
+use crate::http::{Failure, Http, agent};
+use crate::newsroom::now;
+use crate::statements::{Statements, assess};
+use crate::{Emit, Input, Settings, sec};
+
+const HOUR: Duration = Duration::from_secs(3600);
+const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
+const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
+const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
+/// Ratios follow the price, but nobody reads them every tick.
+const RATIOS_EVERY: Duration = Duration::from_secs(5);
+
+const NO_KEY: &str = "국내 기업의 재무제표와 공시를 보려면 설정에서 OpenDART 인증키를 입력해 주세요. 인증키는 opendart.fss.or.kr에서 무료로 발급됩니다.";
+const NO_CIK: &str = "이 종목의 SEC 등록번호를 아직 모릅니다. 설정에서 SEC 연락처를 입력하면 전체 종목 목록을 받을 수 있습니다.";
+const ETF: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";
+const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
+
+/// Files that can be thrown away at any time.
+struct Cache(PathBuf);
+
+impl Cache {
+    fn path(&self, name: &str) -> PathBuf {
+        let safe = |c: char| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        };
+        let name: String = name.chars().map(safe).collect();
+        self.0.join(format!("{name}.json"))
+    }
+
+    fn get<T: DeserializeOwned>(&self, name: &str, lasts: Duration) -> Option<T> {
+        let path = self.path(name);
+        let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+        let age = SystemTime::now().duration_since(written).ok()?;
+        (age < lasts).then(|| read(&path)).flatten()
+    }
+
+    fn put(&self, name: &str, value: &impl Serialize) {
+        write(&self.path(name), value);
+    }
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A lost cache only costs time, so failures don't matter.
+fn write(path: &Path, value: &impl Serialize) {
+    let Ok(text) = serde_json::to_vec(value) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let unfinished = path.with_extension("new");
+    if std::fs::write(&unfinished, text).is_ok() {
+        let _ = std::fs::rename(&unfinished, path);
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    sec_contact: String,
+}
+
+struct Desk<'a> {
+    emit: &'a Emit,
+    http: Http,
+    settings: Settings,
+    kept: Kept,
+    cache: Cache,
+    stocks: HashMap<Symbol, Stock>,
+    quotes: HashMap<Symbol, Quote>,
+    open: Option<Symbol>,
+    /// The codes of OpenDART for Korean stocks.
+    companies: Option<HashMap<String, String>>,
+    /// Or why there are none.
+    statements: HashMap<Symbol, (Instant, Result<Statements, String>)>,
+    filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
+    /// The stock and price on screen.
+    shown: Option<(Symbol, Option<Decimal>, Instant)>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    cik_str: u32,
+    ticker: String,
+}
+
+fn trouble(source: &str, failure: &Failure) -> String {
+    match failure {
+        Failure::Offline => OFFLINE.into(),
+        Failure::Status(429 | 403) => {
+            format!("{source}가 요청을 거절했습니다. 잠시 뒤에 다시 시도해 주세요.")
+        }
+        Failure::Status(404) => format!("{source}에 이 기업의 자료가 없습니다."),
+        Failure::Status(code) => format!("{source}가 응답하지 않습니다 ({code})."),
+        Failure::Malformed => format!("{source}의 응답을 읽지 못했습니다."),
+    }
+}
+
+impl Desk<'_> {
+    fn tell(&self, event: Event) {
+        (self.emit)(event);
+    }
+
+    fn link(&self, source: Source, link: Link) {
+        self.tell(Event::Link(source, link));
+    }
+
+    fn is_sample(&self, symbol: &Symbol) -> bool {
+        self.quotes
+            .get(symbol)
+            .is_none_or(|q| q.origin == Origin::Sample)
+    }
+
+    fn take(&mut self, input: Input) {
+        match input {
+            Input::Command(Command::Open(symbol)) => {
+                self.open = Some(symbol);
+                self.shown = None;
+            }
+            Input::Command(Command::Refresh) => {
+                // What has just been loaded is fresh enough.
+                let is_fresh = |at: &Instant| at.elapsed() < Duration::from_secs(60);
+                self.filings.retain(|_, (at, _)| is_fresh(at));
+                self.statements
+                    .retain(|_, (at, found)| found.is_ok() || is_fresh(at));
+                self.shown = None;
+            }
+            Input::Command(Command::SaveDartKey(key)) => self.save_key(key),
+            Input::Command(Command::DeleteDartKey) => match (self.settings.keep_key)(None) {
+                Ok(()) => {
+                    self.settings.dart_key = None;
+                    self.link(Source::Dart, Link::Missing);
+                    self.forget_korean();
+                }
+                Err(detail) => self.tell(Event::Message {
+                    tone: Tone::Problem,
+                    title: "OpenDART 인증키를 삭제하지 못함".into(),
+                    detail,
+                }),
+            },
+            Input::Command(Command::SetSecContact(contact)) => {
+                self.kept.sec_contact = contact.trim().to_owned();
+                write(&self.settings.dir.join("research.json"), &self.kept);
+                self.statements.retain(|_, (_, found)| found.is_ok());
+                self.shown = None;
+            }
+            Input::Seen(Event::Stock(stock)) => {
+                self.stocks.insert(stock.symbol.clone(), stock);
+            }
+            Input::Seen(Event::Quote(quote)) => {
+                let (symbol, origin) = (quote.symbol.clone(), quote.origin);
+                let before = self.quotes.insert(symbol.clone(), quote);
+                // Samples give way to real figures at once.
+                if before.is_none_or(|b| b.origin != origin) {
+                    let is_real = |f: &Filing| f.origin == Origin::Live;
+                    if self
+                        .filings
+                        .get(&symbol)
+                        .is_some_and(|(_, f)| !f.iter().any(is_real))
+                    {
+                        self.filings.remove(&symbol);
+                    }
+                    self.shown = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn forget_korean(&mut self) {
+        self.statements.retain(|s, _| s.country() != Country::Kr);
+        self.filings.retain(|s, _| s.country() != Country::Kr);
+        self.shown = None;
+    }
+
+    fn save_key(&mut self, key: Secret) {
+        let key = Secret(key.0.trim().to_owned());
+        // The key goes into an address, so nothing else may be in it.
+        let is_plausible = key.0.len() == 40 && key.0.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !is_plausible {
+            let why = "OpenDART 인증키는 영문과 숫자 40자리입니다.";
+            return self.link(Source::Dart, Link::Failed(why.into()));
+        }
+        self.link(Source::Dart, Link::Connecting);
+        let dart = Dart {
+            http: &self.http,
+            key: &key,
+            agent: &agent(""),
+        };
+        if let Err(Trouble::Key(why) | Trouble::Other(why)) = dart.check() {
+            return self.link(Source::Dart, Link::Failed(why));
+        }
+        if let Err(why) = (self.settings.keep_key)(Some(&key)) {
+            // It works until the app closes.
+            self.tell(Event::Message {
+                tone: Tone::Problem,
+                title: "OpenDART 인증키를 저장하지 못함".into(),
+                detail: why,
+            });
+        }
+        self.settings.dart_key = Some(key);
+        self.link(Source::Dart, Link::Connected);
+        self.forget_korean();
+    }
+
+    /// What DART does with the stock. A problem with the key shows in the settings.
+    fn with_dart<T>(
+        &mut self,
+        symbol: &Symbol,
+        ask: impl FnOnce(&Dart, &str) -> Result<T, Trouble>,
+    ) -> Result<T, String> {
+        let key = self.settings.dart_key.clone().ok_or(NO_KEY)?;
+        let dart = Dart {
+            http: &self.http.clone(),
+            key: &key,
+            agent: &agent(""),
+        };
+        let found = self
+            .dart_code(&dart, symbol)
+            .and_then(|code| ask(&dart, &code));
+        if matches!(found, Ok(_) | Err(Trouble::Empty)) {
+            self.link(Source::Dart, Link::Connected);
+        }
+        found.map_err(|trouble| match trouble {
+            Trouble::Empty => "OpenDART에 이 종목의 자료가 없습니다.".into(),
+            Trouble::Key(why) => {
+                self.link(Source::Dart, Link::Failed(why.clone()));
+                why
+            }
+            Trouble::Other(why) => why,
+        })
+    }
+
+    fn dart_code(&mut self, dart: &Dart, symbol: &Symbol) -> Result<String, Trouble> {
+        if self.companies.is_none() {
+            self.companies = self.cache.get("dart-companies", LISTS_LAST);
+        }
+        if self.companies.is_none() {
+            let companies = dart.companies()?;
+            self.cache.put("dart-companies", &companies);
+            self.companies = Some(companies);
+        }
+        let companies = self.companies.iter().flatten();
+        let code = |wanted: &str| companies.clone().find(|(stock, _)| *stock == wanted);
+        // Preferred shares belong to the company of the ordinary ones, which end with 0.
+        let ordinary = symbol.as_str().get(..5).map(|start| format!("{start}0"));
+        let found = code(symbol.as_str()).or_else(|| code(&ordinary?));
+        found.map(|(_, code)| code.clone()).ok_or(Trouble::Empty)
+    }
+
+    fn cik(&self, symbol: &Symbol) -> Result<u32, String> {
+        // `BRK.B` and `BRK-B`
+        let plain = |ticker: &str| ticker.replace(['.', '/'], "-");
+        let wanted = plain(symbol.as_str());
+        if let Some((_, cik)) = KNOWN.iter().find(|(ticker, _)| plain(ticker) == wanted) {
+            return Ok(*cik);
+        }
+        if let Some(listed) = self
+            .cache
+            .get::<HashMap<String, u32>>("sec-companies", LISTS_LAST)
+        {
+            let why = "SEC 목록에 없는 종목입니다. ETF이거나 해외 기업일 수 있습니다.";
+            return listed.get(&wanted).copied().ok_or(why.into());
+        }
+        // The SEC only gives the list to those who say how to reach them.
+        if self.kept.sec_contact.is_empty() {
+            return Err(NO_CIK.into());
+        }
+        let url = "https://www.sec.gov/files/company_tickers.json";
+        let bytes = self.http.get(url, &agent(&self.kept.sec_contact));
+        let bytes = bytes.map_err(|f| trouble("SEC", &f))?;
+        let list: HashMap<String, Listed> =
+            serde_json::from_slice(&bytes).map_err(|_| trouble("SEC", &Failure::Malformed))?;
+        let list: HashMap<String, u32> = list
+            .into_values()
+            .map(|c| (plain(&c.ticker), c.cik_str))
+            .collect();
+        self.cache.put("sec-companies", &list);
+        list.get(&wanted)
+            .copied()
+            .ok_or("SEC 목록에 없는 종목입니다.".into())
+    }
+
+    fn ask_sec<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        let url = format!("https://data.sec.gov/{path}");
+        let found = self.http.get(&url, &agent(&self.kept.sec_contact));
+        let found = found.and_then(|b| serde_json::from_slice(&b).map_err(|_| Failure::Malformed));
+        match &found {
+            Ok(_) => self.link(Source::Sec, Link::Connected),
+            // Only this company is missing.
+            Err(Failure::Status(404)) => {}
+            Err(failure) => self.link(Source::Sec, Link::Failed(trouble("SEC", failure))),
+        }
+        found.map_err(|f| trouble("SEC", &f))
+    }
+
+    fn load_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
+        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+            return Err(ETF.into());
+        }
+        if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
+            return Err(NO_KEY.into());
+        }
+        let name = format!("statements-{symbol}");
+        if let Some(statements) = self.cache.get(&name, STATEMENTS_LAST) {
+            return Ok(statements);
+        }
+        let statements = match symbol.country() {
+            Country::Kr => {
+                let today = now().date_naive();
+                self.with_dart(symbol, |dart, code| dart.statements(code, today))?
+            }
+            Country::Us => {
+                let cik = self.cik(symbol)?;
+                let facts = self.ask_sec(&format!("api/xbrl/companyfacts/CIK{cik:010}.json"))?;
+                sec::statements(facts, symbol)?
+            }
+        };
+        self.cache.put(&name, &statements);
+        Ok(statements)
+    }
+
+    fn load_filings(&mut self, symbol: &Symbol) -> Result<Vec<Filing>, String> {
+        match symbol.country() {
+            Country::Kr => {
+                let today = now().date_naive();
+                self.with_dart(symbol, |dart, code| dart.filings(code, symbol, today))
+            }
+            Country::Us => {
+                let cik = self.cik(symbol)?;
+                let found = self.ask_sec(&format!("submissions/CIK{cik:010}.json"))?;
+                Ok(sec::filings(found, symbol, cik))
+            }
+        }
+    }
+
+    fn show_filings(&mut self, symbol: &Symbol) {
+        let is_fresh = |(at, _): &(Instant, Vec<Filing>)| at.elapsed() < FILINGS_LAST;
+        if !self.filings.get(symbol).is_some_and(is_fresh) {
+            let found = self.load_filings(symbol);
+            let filings = match found {
+                Ok(filings) => filings,
+                // Old ones are better than none.
+                Err(_) if self.filings.contains_key(symbol) => self.filings[symbol].1.clone(),
+                Err(_) if self.is_sample(symbol) => sample::filings(symbol),
+                Err(_) => Vec::new(),
+            };
+            self.filings
+                .insert(symbol.clone(), (Instant::now(), filings));
+        }
+        self.tell(Event::Filings(
+            symbol.clone(),
+            self.filings[symbol].1.clone(),
+        ));
+    }
+
+    fn show_figures(&mut self, symbol: &Symbol) {
+        let quote = self.quotes.get(symbol).cloned();
+        let price = quote.as_ref().map(|q| q.price);
+        self.shown = Some((symbol.clone(), price, Instant::now()));
+        // A made-up price on real earnings would look real and be wrong.
+        if self.is_sample(symbol)
+            && let Some(sample) = sample::fundamentals(symbol)
+        {
+            return self.tell(Event::Fundamentals(Box::new(sample)));
+        }
+        let is_fresh = |(at, found): &(Instant, Result<_, _>)| {
+            let lasts = if found.is_ok() {
+                STATEMENTS_LAST
+            } else {
+                HOUR / 6
+            };
+            at.elapsed() < lasts
+        };
+        if !self.statements.get(symbol).is_some_and(is_fresh) {
+            let found = self.load_statements(symbol);
+            self.statements
+                .insert(symbol.clone(), (Instant::now(), found));
+        }
+        let shares = self.stocks.get(symbol).and_then(|s| s.shares_outstanding);
+        match (&self.statements[symbol].1, quote) {
+            (Ok(statements), Some(quote)) => {
+                let f = assess(statements, symbol, quote.price, shares);
+                self.tell(Event::Fundamentals(Box::new(f)));
+            }
+            (Err(why), _) => self.tell(Event::NoFundamentals(symbol.clone(), why.clone())),
+            // The price is on its way.
+            (Ok(_), None) => self.shown = None,
+        }
+    }
+
+    /// Shows what is missing or out of date.
+    fn work(&mut self) {
+        let Some(symbol) = self.open.clone() else {
+            return;
+        };
+        let price = self.quotes.get(&symbol).map(|q| q.price);
+        let shown = self.shown.as_ref().filter(|(shown, ..)| *shown == symbol);
+        let is_out_of_date = match shown {
+            Some((_, at, since)) => *at != price && since.elapsed() >= RATIOS_EVERY,
+            // The price of a stock just opened needs a moment.
+            None => price.is_some(),
+        };
+        let has_figures = shown.is_some();
+        if is_out_of_date {
+            self.show_figures(&symbol);
+        }
+        let filings = self.filings.get(&symbol);
+        let is_fresh = filings.is_some_and(|(at, _)| at.elapsed() < FILINGS_LAST);
+        if !is_fresh || (!has_figures && is_out_of_date) {
+            self.show_filings(&symbol);
+        }
+    }
+}
+
+pub fn run(settings: Settings, inbox: &Receiver<Input>, emit: &Emit) {
+    let dir = settings.dir.clone();
+    let mut desk = Desk {
+        emit,
+        http: Http::new(),
+        kept: read(&dir.join("research.json")).unwrap_or_default(),
+        cache: Cache(dir.join("cache")),
+        settings,
+        stocks: HashMap::new(),
+        quotes: HashMap::new(),
+        open: None,
+        companies: None,
+        statements: HashMap::new(),
+        filings: HashMap::new(),
+        shown: None,
+    };
+    match desk.settings.dart_key.clone() {
+        Some(key) => {
+            desk.link(Source::Dart, Link::Connecting);
+            let dart = Dart {
+                http: &desk.http,
+                key: &key,
+                agent: &agent(""),
+            };
+            desk.link(
+                Source::Dart,
+                match dart.check() {
+                    Err(Trouble::Key(why) | Trouble::Other(why)) => Link::Failed(why),
+                    _ => Link::Connected,
+                },
+            );
+        }
+        None => desk.link(Source::Dart, Link::Missing),
+    }
+    // Any small answer shows that it can be reached.
+    desk.link(Source::Sec, Link::Connecting);
+    let _ = desk.ask_sec::<serde::de::IgnoredAny>("submissions/CIK0000320193.json");
+    loop {
+        match inbox.recv_timeout(Duration::from_secs(1)) {
+            Ok(input) => desk.take(input),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Only the last stock opened counts.
+        while let Ok(input) = inbox.try_recv() {
+            desk.take(input);
+        }
+        desk.work();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::Research;
+
+    /// `cargo test -p vs-data live -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet"]
+    fn live_research_of_an_american_company() {
+        let dir = std::env::temp_dir().join(format!("value-scope-test-{}", std::process::id()));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let heard = events.clone();
+        let settings = Settings {
+            dir: dir.clone(),
+            dart_key: None,
+            keep_key: Box::new(|_| Ok(())),
+        };
+        let research = Research::start(settings, Arc::new(move |e| heard.lock().unwrap().push(e)));
+        let symbol = Symbol::new("AAPL");
+        let mut quote = sample::quote(&symbol).unwrap();
+        quote.origin = Origin::Live;
+        research.observe(&Event::Stock(sample::stock(&symbol).unwrap()));
+        research.observe(&Event::Quote(quote));
+        research.observe(&Event::Watched(vec![symbol.clone()]));
+        research.send(&Command::Open(symbol));
+        std::thread::sleep(Duration::from_secs(25));
+        for event in events.lock().unwrap().iter() {
+            match event {
+                Event::Fundamentals(f) => println!(
+                    "PER {:?} PBR {:?} EBITDA {:?} EV/EBITDA {:?} ROE {:?} {} {:?} {:?}",
+                    f.per, f.pbr, f.latest.ebitda, f.ev_ebitda, f.roe, f.source, f.as_of, f.notes
+                ),
+                Event::Filings(_, filings) => {
+                    println!("{} filings", filings.len());
+                    for f in filings.iter().take(8) {
+                        println!("  {} {:?} {} {}", f.date, f.kind, f.title, f.is_critical);
+                    }
+                }
+                Event::News(news) => {
+                    println!("{} news", news.len());
+                    for n in news.iter().filter(|n| !n.symbols.is_empty()).take(4) {
+                        println!("  {} {} {:?}", n.importance, n.title, n.reasons);
+                    }
+                }
+                other => println!("{other:?}"),
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_of_cached_files_stay_inside_their_directory() {
+        let cache = Cache(PathBuf::from("c"));
+        assert_eq!(
+            cache.path("statements-../../x"),
+            PathBuf::from("c/statements-______x.json")
+        );
+    }
+}

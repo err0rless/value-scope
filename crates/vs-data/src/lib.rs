@@ -1,7 +1,87 @@
 //! News, filings and figures of companies.
+//!
+//! [`Research`] does all of it in two threads of its own and tells the outcome with events.
 
 mod ciks;
+mod company;
 mod dart;
 mod http;
+mod news;
+mod newsroom;
 pub mod sec;
 pub mod statements;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+
+use vs_core::{Command, Event, Secret};
+
+pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+/// Keeps the key of OpenDART in a safe place, or forgets it.
+pub type KeepKey = Box<dyn Fn(Option<&Secret>) -> Result<(), String> + Send>;
+
+pub struct Settings {
+    /// For caches and the contact address. Nothing secret.
+    pub dir: PathBuf,
+    pub dart_key: Option<Secret>,
+    pub keep_key: KeepKey,
+}
+
+enum Input {
+    Command(Command),
+    /// What the broker said.
+    Seen(Event),
+}
+
+/// Ends its threads when dropped.
+pub struct Research {
+    company: Sender<Input>,
+    news: Sender<Input>,
+}
+
+impl Research {
+    pub fn start(settings: Settings, emit: Emit) -> Self {
+        let (company, inbox) = channel();
+        let teller = emit.clone();
+        std::thread::spawn(move || company::run(settings, &inbox, &teller));
+        let (news, inbox) = channel();
+        std::thread::spawn(move || newsroom::run(&inbox, &emit));
+        Self { company, news }
+    }
+
+    /// Ignores what isn't about research.
+    pub fn send(&self, command: &Command) {
+        let (company, news) = match command {
+            Command::Open(_) | Command::Refresh => (true, true),
+            Command::SaveDartKey(_) | Command::DeleteDartKey | Command::SetSecContact(_) => {
+                (true, false)
+            }
+            _ => (false, false),
+        };
+        if company {
+            let _ = self.company.send(Input::Command(command.clone()));
+        }
+        if news {
+            let _ = self.news.send(Input::Command(command.clone()));
+        }
+    }
+
+    /// Takes what the broker says: names, prices and which stocks count.
+    pub fn observe(&self, event: &Event) {
+        let (company, news) = match event {
+            Event::Stock(_) => (true, true),
+            Event::Quote(_) => (true, false),
+            Event::Portfolio(_) | Event::NoAccount | Event::Watched(_) | Event::Notable(_) => {
+                (false, true)
+            }
+            _ => (false, false),
+        };
+        if company {
+            let _ = self.company.send(Input::Seen(event.clone()));
+        }
+        if news {
+            let _ = self.news.send(Input::Seen(event.clone()));
+        }
+    }
+}
