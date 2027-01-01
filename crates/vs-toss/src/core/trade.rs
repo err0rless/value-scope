@@ -23,7 +23,7 @@ use crate::failure::Failure;
 use crate::journal::{Entry, Fate, What};
 use crate::limiter::Group;
 use crate::paper::Fill;
-use crate::wire::{self, Fields, Placed, grouped, money, side_name, side_word};
+use crate::wire::{self, Fields, Place, Placed, grouped, money, side_name, side_word};
 
 const NOT_SENT: &str = "주문을 보내지 않음";
 /// Orders of the last days are shown as well.
@@ -174,7 +174,7 @@ pub fn cancel_call(id: &str, account: i64) -> Call {
 fn read_lists(
     client: &Client,
     account: i64,
-    from: NaiveDate,
+    (from, asked): (NaiveDate, Time),
     wanted: &[String],
 ) -> Result<Lists, Failure> {
     let list = |status| {
@@ -182,7 +182,7 @@ fn read_lists(
         call.of(account).with("status", status)
     };
     // In this order, one that is filled in between is in one of them at least.
-    let (open, _) = wire::orders(&client.read(&list("OPEN"))?, true);
+    let (open, _) = wire::orders(&client.read(&list("OPEN"))?, Place::Open);
     let (mut closed, mut next, mut is_whole) = (Vec::new(), None::<String>, false);
     for _ in 0..PAGES {
         let mut call = list("CLOSED").with("from", from.to_string());
@@ -190,7 +190,7 @@ fn read_lists(
         if let Some(next) = &next {
             call = call.with("cursor", next);
         }
-        let (page, after) = wire::orders(&client.read(&call)?, false);
+        let (page, after) = wire::orders(&client.read(&call)?, Place::Closed);
         closed.extend(page);
         next = after;
         if next.is_none() {
@@ -206,7 +206,7 @@ fn read_lists(
         let path = format!("/api/v1/orders/{}", encoded(id));
         let call = Call::get(Group::OrderHistory, path).of(account);
         match client.read(&call) {
-            Ok(order) => single.push((id.clone(), wire::placed(&order, false))),
+            Ok(order) => single.push((id.clone(), wire::placed(&order, Place::Page(asked)))),
             Err(failure) if failure.is("order-not-found") => single.push((id.clone(), None)),
             Err(failure) => return Err(failure),
         }
@@ -790,7 +790,7 @@ impl Core {
         let wanted: Vec<String> = wanted.take(20).collect();
         self.ask(
             Task::Orders,
-            move |client| read_lists(client, account, from, &wanted),
+            move |client| read_lists(client, account, (from, asked), &wanted),
             move |core, lists| core.take_orders(asked, lists),
         );
     }

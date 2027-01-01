@@ -528,6 +528,47 @@ fn an_order_that_cant_be_written_down_isnt_sent() {
 }
 
 #[test]
+fn a_partly_filled_order_that_the_lists_dont_have_yet_is_still_open() {
+    let screen = Screen::connected();
+    screen.go_live(3_000_000, 3_000_000, 9);
+    let gate = Arc::new(AtomicBool::new(false));
+    let late = Act::Late(gate.clone());
+    screen.server.world().trouble("POST", ORDERS, late, 1);
+    screen.order(buy("AAPL", dec!(190), 10));
+    screen.server.wait("the order", |w| w.orders.len() == 1);
+    let id = {
+        let mut world = screen.server.world();
+        let order = &mut world.orders[0];
+        order.status = "PARTIAL_FILLED".into();
+        order.filled = dec!(3);
+        order.average = Some(dec!(190));
+        let id = order.id.clone();
+        world.hidden.insert(id.clone());
+        id
+    };
+    gate.store(true, Ordering::Relaxed);
+    screen.hear("주문 접수");
+    screen.wait("its state", |s| {
+        let order = s.order(&id);
+        order.is_some_and(|o| o.state == OrderState::Partial && o.filled == dec!(3))
+    });
+    screen.rest();
+    assert!(!screen.seen().has_told("일부 체결"));
+    // So the rest still counts for the day.
+    let ticket = screen.check(buy("NVDA", dec!(140), 3));
+    let is_over = |b: &String| b.starts_with("하루 매수 한도");
+    assert!(ticket.blocks.iter().any(is_over), "{ticket:?}");
+    // And a stop finds it.
+    screen.server.world().hidden.clear();
+    screen.send(Command::StopAll);
+    screen.hear("실거래 주문 1건의 취소를 요청했습니다");
+    screen
+        .server
+        .wait("the cancellation", |w| w.orders[0].status == "CANCELED");
+    screen.hear("3주, 평균 $190.00만 체결되고 나머지는 취소되었습니다");
+}
+
+#[test]
 fn what_wasnt_bought_doesnt_count_for_the_day() {
     let screen = Screen::connected();
     screen.go_live(300_000, 300_000, 9);

@@ -9,6 +9,8 @@ use vs_core::{
     OrderPrice, OrderSize, OrderState, Origin, Portfolio, Side, Stock, Symbol, Time, TradeMode,
 };
 
+use crate::hours::trading_date;
+
 /// Korean time.
 pub fn seoul() -> FixedOffset {
     FixedOffset::east_opt(9 * 3600).expect("a valid offset")
@@ -535,9 +537,28 @@ pub struct Placed {
     pub is_refused_change: bool,
 }
 
-/// `is_open` tells which list it comes from: a partly filled order is over in the other.
-pub fn placed(v: &Value, is_open: bool) -> Option<Placed> {
+/// Where an order was read. Its state alone doesn't tell whether a partly filled one is over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// The list of those that are open.
+    Open,
+    Closed,
+    /// Its own page, at this moment.
+    Page(Time),
+}
+
+pub fn placed(v: &Value, place: Place) -> Option<Placed> {
     let symbol = symbol(v)?;
+    let at = v.time("orderedAt")?;
+    let is_open = match place {
+        Place::Open => true,
+        Place::Closed => false,
+        // Orders are for one day. Until that is over, what is left can still be filled.
+        Place::Page(now) => {
+            let day = |at| trading_date(symbol.country(), at);
+            v.time("canceledAt").is_none() && day(at) == day(now)
+        }
+    };
     let status = v.text("status").unwrap_or_default();
     let state = match status {
         "PENDING" => OrderState::Pending,
@@ -570,16 +591,16 @@ pub fn placed(v: &Value, is_open: bool) -> Option<Placed> {
         filled: of("filledQuantity").unwrap_or_default(),
         average_fill: of("averageFilledPrice"),
         filled_amount: of("filledAmount"),
-        at: v.time("orderedAt")?,
+        at,
         is_refused_change: matches!(status, "CANCEL_REJECTED" | "REPLACE_REJECTED"),
         symbol,
     })
 }
 
 /// The orders of a page and where the next one starts.
-pub fn orders(result: &Value, is_open: bool) -> (Vec<Placed>, Option<String>) {
+pub fn orders(result: &Value, place: Place) -> (Vec<Placed>, Option<String>) {
     let orders = result.list("orders").iter();
-    let orders = orders.filter_map(|v| placed(v, is_open)).collect();
+    let orders = orders.filter_map(|v| placed(v, place)).collect();
     (orders, next_page(result))
 }
 
@@ -596,6 +617,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::hours::tests::at;
 
     #[test]
     fn amounts_read_like_amounts() {
@@ -663,15 +685,32 @@ mod tests {
     }
 
     #[test]
-    fn a_partly_filled_order_is_over_in_the_list_of_closed_ones() {
-        let order = json!({"orderId": "a", "symbol": "AAPL", "side": "SELL", "orderType": "LIMIT",
-            "status": "PARTIAL_FILLED", "price": "185.5", "quantity": "5", "orderAmount": null,
-            "currency": "USD", "orderedAt": "2026-03-29T10:00:00+09:00",
+    fn a_partly_filled_order_is_over_in_the_list_of_closed_ones_or_after_its_day() {
+        let mut order = json!({"orderId": "a", "symbol": "AAPL", "side": "SELL",
+            "orderType": "LIMIT", "status": "PARTIAL_FILLED", "price": "185.5", "quantity": "5",
+            "orderAmount": null, "currency": "USD", "orderedAt": "2026-03-30T23:40:00+09:00",
+            "canceledAt": null,
             "execution": {"filledQuantity": "2", "averageFilledPrice": "185.25"}});
-        assert_eq!(placed(&order, true).unwrap().state, OrderState::Partial);
-        let closed = placed(&order, false).unwrap();
+        let state = |order: &Value, place| placed(order, place).unwrap().state;
+        assert_eq!(state(&order, Place::Open), OrderState::Partial);
+        let closed = placed(&order, Place::Closed).unwrap();
         assert_eq!(closed.state, OrderState::Canceled);
         assert_eq!(closed.filled, dec!(2));
+        // Its page doesn't say which list it is in. The American day goes on after midnight.
+        let page = |text| Place::Page(at(text));
+        assert_eq!(
+            state(&order, page("2026-03-31T02:00:00+09:00")),
+            OrderState::Partial
+        );
+        assert_eq!(
+            state(&order, page("2026-03-31T22:40:00+09:00")),
+            OrderState::Canceled
+        );
+        order["canceledAt"] = json!("2026-03-31T00:10:00+09:00");
+        assert_eq!(
+            state(&order, page("2026-03-31T02:00:00+09:00")),
+            OrderState::Canceled
+        );
     }
 
     #[test]
@@ -679,10 +718,13 @@ mod tests {
         let order = json!({"orderId": "a", "symbol": "005930", "side": "BUY", "status": "HELD",
             "orderType": "PEGGED", "price": "70000", "quantity": "1",
             "orderedAt": "2026-03-29T10:00:00+09:00"});
-        let order = placed(&order, true).unwrap();
-        assert_eq!(order.state, OrderState::Pending);
-        assert_eq!(order.price, OrderPrice::Limit(dec!(70000)));
-        assert!(placed(&json!({"orderId": "a"}), true).is_none());
+        // And they don't make it look as if it were over.
+        for place in [Place::Open, Place::Page(at("2026-03-29T10:05:00+09:00"))] {
+            let order = placed(&order, place).unwrap();
+            assert_eq!(order.state, OrderState::Pending);
+            assert_eq!(order.price, OrderPrice::Limit(dec!(70000)));
+        }
+        assert!(placed(&json!({"orderId": "a"}), Place::Open).is_none());
     }
 
     #[test]

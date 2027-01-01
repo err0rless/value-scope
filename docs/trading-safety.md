@@ -25,7 +25,7 @@ The app can spend real money. These rules come before convenience, speed and loo
 
 **The journal.** Everything that may reach the broker is written to two files before it is sent, and isn't sent if that fails. If both are damaged, nobody knows what was spent, and live orders are blocked until the next 8:00.
 
-**Lists** of the broker may lag behind what it has just done. So an order or a rule that isn't in one is asked for singly before the app concludes anything from that.
+**Lists** of the broker may lag behind what it has just done. So an order or a rule that isn't in one is asked for singly before the app concludes anything from that. The answer to that doesn't say whether a partly filled order is over. As orders are for one day, it counts as open until that ends.
 
 **Stopping.** What a stop is about is written down first, so that it goes on even if the app ends right after. Orders and rules that are on their way or whose answer was lost are taken back as soon as they turn up. What couldn't be canceled or deleted is tried again every 30 seconds, in every account of these keys, until the broker says that it is gone. Until then it is shown as open. Rules that the broker has paused go as well, as its app could start them again. A cancellation is only a request: if the exchange refuses it later, the order is shown as open again and the user is told. Orders and rules that were made elsewhere stay, and the app says how many there are.
 
