@@ -830,12 +830,17 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
         let font = theme::regular(13.5);
         text::paint(ui, rect.left_center(), left, name, font, theme::MUTED);
     }
-    let has = |cell| table.cells.iter().any(|(other, ..)| *other == cell);
     let quantity = format::shares(h.quantity);
     let at = pos2(table.name.min, y);
-    let mut room = table.name.span() - 12.0;
-    let count = (!has(Cell::Quantity)).then(|| text::number(ui, &quantity, theme::regular(13.5)));
-    room -= count.as_ref().map_or(0.0, |count| count.size().x + 8.0);
+    let number = text::number(ui, &quantity, theme::regular(13.5));
+    let mut cells = table.cells.iter();
+    let own = cells.find(|(cell, ..)| *cell == Cell::Quantity);
+    // A long name may use what a short quantity leaves of its column.
+    let room = match own {
+        Some((_, right, _)) => right - number.size().x - 16.0 - table.name.min,
+        None => table.name.span() - 12.0 - number.size().x - 8.0,
+    };
+    let count = own.is_none().then_some(number);
     let font = theme::semibold(SIZE);
     let (name, _) = text::paint_elided(ui, at, room, &h.name, font, theme::TEXT);
     if let Some(count) = count {
