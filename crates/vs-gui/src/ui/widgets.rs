@@ -1,12 +1,15 @@
 //! Controls shared by all pages.
 
+use std::f32::consts::PI;
 use std::hash::Hash;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Galley, Id, Key,
-    Layout, Painter, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui,
-    Vec2, WidgetInfo, WidgetType, emath::GuiRounding, layers::ShapeIdx, lerp, pos2, vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, EventFilter, FontId, Galley,
+    Id, Key, Layout, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind,
+    TextEdit, Ui, Vec2, WidgetInfo, WidgetType, emath::GuiRounding, layers::ShapeIdx, lerp, pos2,
+    vec2,
 };
 use vs_core::Decimal;
 
@@ -1087,9 +1090,58 @@ pub fn ring(ui: &Ui, center: Pos2, radius: f32, share: f32, color: Color32) {
     painter.add(Shape::line(points, Stroke::new(2.5, color)));
 }
 
-/// Keeps the place of a line of text that is still on its way.
+/// Where the light on everything that is on its way stands, from 0 at the left to 1. None while
+/// it is away.
+fn glow(ctx: &Context) -> Option<f32> {
+    /// Seconds from one side to the other, and until it comes again.
+    const PASSES: f64 = 1.0;
+    const AWAY: f64 = 0.35;
+    if motion::is_still(ctx) {
+        return None;
+    }
+    let at = ctx.input(|i| i.time).rem_euclid(PASSES + AWAY);
+    if at < PASSES {
+        ctx.request_repaint();
+        return Some((at / PASSES) as f32);
+    }
+    ctx.request_repaint_after(Duration::from_secs_f64(PASSES + AWAY - at));
+    None
+}
+
+/// Keeps the place of a line of text that is still on its way. A light goes over it, so that
+/// it doesn't look like something that stays empty.
 pub fn skeleton(ui: &Ui, left: Pos2, width: f32, height: f32) {
     let rect = Align2::LEFT_CENTER.anchor_size(left, vec2(width, height));
     ui.painter()
         .rect_filled(rect, CornerRadius::from(height / 2.0), theme::fill());
+    let Some(at) = glow(ui.ctx()).filter(|_| ui.is_rect_visible(rect)) else {
+        return;
+    };
+    let reach = (0.3 * width).max(24.0);
+    let center = lerp(rect.left() - reach..=rect.right() + reach, at);
+    let from = (center - reach).max(rect.left());
+    let to = (center + reach).min(rect.right());
+    if to <= from {
+        return;
+    }
+    let round = height / 2.0;
+    // Close enough for the round ends.
+    let columns = (to - from).ceil().clamp(1.0, 400.0) as usize;
+    let mut mesh = Mesh::default();
+    for column in 0..=columns {
+        let x = lerp(from..=to, column as f32 / columns as f32);
+        // Within the round ends.
+        let inside = (round - (x - rect.left()).min(rect.right() - x)).max(0.0);
+        let half = (round * round - inside * inside).max(0.0).sqrt();
+        let light = 0.5 + 0.5 * (PI * (x - center) / reach).cos();
+        let color = theme::fill_hover().gamma_multiply(light);
+        mesh.colored_vertex(pos2(x, rect.center().y - half), color);
+        mesh.colored_vertex(pos2(x, rect.center().y + half), color);
+        if column > 0 {
+            let last = 2 * column as u32;
+            mesh.add_triangle(last - 2, last - 1, last);
+            mesh.add_triangle(last - 1, last, last + 1);
+        }
+    }
+    ui.painter().add(Shape::mesh(mesh));
 }

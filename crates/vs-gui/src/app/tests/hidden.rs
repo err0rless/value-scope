@@ -5,7 +5,7 @@ use eframe::egui::RawInput;
 use vs_core::rust_decimal::dec;
 use vs_core::{AiSettings, AiTool, Currency, Decimal, Money, OrderSize};
 
-use super::tour::{TOUR, tour};
+use super::tour::{TOUR, WAITING, tour};
 use super::*;
 use crate::app::account::total;
 use crate::choices::tests::Folder;
@@ -211,6 +211,9 @@ fn can_be_read(name: &str, hand: &mut Hand) -> bool {
 #[test]
 fn nothing_tells_how_much_there_is() {
     tour(hidden(), crate::LEAST, false, |name, hand, _| {
+        if WAITING.contains(&name) {
+            hand.hold_still();
+        }
         // The cursor in a field blinks nevertheless.
         let ctx = hand.harness.ctx.clone();
         ctx.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
@@ -279,6 +282,9 @@ fn what_is_hidden_is_there_before_and_afterwards() {
 #[test]
 fn nothing_jumps_when_it_is_switched() {
     tour(Choices::default(), crate::LEAST, false, |name, hand, _| {
+        if WAITING.contains(&name) {
+            hand.hold_still();
+        }
         // Time goes on meanwhile, for a ticket and for the assistant.
         let is_clock =
             |(text, _): &(String, Pos2)| text.contains("초 안에") || text.ends_with('초');

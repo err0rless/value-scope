@@ -269,7 +269,6 @@ fn what_is_on_its_way_keeps_its_place() {
     for name in ["주가 수준", "PER", "PBR", "PSR", "EV/EBITDA", "PEG"] {
         assert!(texts.iter().any(|text| text == name), "{name}");
     }
-    assert!(hand.pause() > Duration::from_millis(30));
 }
 
 #[test]

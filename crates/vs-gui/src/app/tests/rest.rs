@@ -1,6 +1,6 @@
 //! What moves comes to rest soon, and is in nobody's way until then.
 
-use super::tour::tour;
+use super::tour::{WAITING, tour};
 use super::*;
 use crate::ui::motion;
 
@@ -23,7 +23,10 @@ impl Hand {
 
 #[test]
 fn everything_comes_to_rest() {
-    tour(Choices::default(), crate::LEAST, false, |_, hand, _| {
+    tour(Choices::default(), crate::LEAST, false, |name, hand, _| {
+        if WAITING.contains(&name) {
+            hand.hold_still();
+        }
         let pause = hand.pause();
         let moves = pause < SOON;
         moves
@@ -55,6 +58,27 @@ fn the_clock_of_a_question_waits_for_the_next_second() {
         assert!(pause >= SOON, "{pause:?} after {passed} milliseconds");
         assert!(pause <= Duration::from_secs(1));
     }
+}
+
+/// A bar that only stands there looks like something that stays empty.
+#[test]
+fn what_is_on_its_way_moves_until_it_arrives() {
+    let mut hand = Hand::new(World::Empty);
+    hand.play("markets awaited");
+    hand.rest();
+    let pictures = |hand: &mut Hand| {
+        let picture = |hand: &mut Hand| {
+            hand.steps(SECOND / 5);
+            format!("{:?}", hand.harness.output().shapes)
+        };
+        [picture(hand), picture(hand), picture(hand), picture(hand)]
+    };
+    let waiting = pictures(&mut hand);
+    assert!(waiting.windows(2).any(|pair| pair[0] != pair[1]));
+    let mut hand = Hand::new(World::Live);
+    hand.settle("the start");
+    let there = pictures(&mut hand);
+    assert!(there.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
 #[test]

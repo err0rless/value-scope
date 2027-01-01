@@ -119,6 +119,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 
 - Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
 - The bar at the chosen row glides over to the next one, and its words grow stronger on the way. Another assistant is chosen at once; whether it is there is looked up without a word, and only said if it isn't.
+- What is still on its way keeps its place with a grey bar, and a light passes over it about every second (`widgets::skeleton`). It is the only thing that moves until something arrives, and it stands still like everything else when animations are off.
 - Everything that can be pressed gives way a little under the finger. A button that becomes available fades into its colour.
 - A row stays lit while the pointer is on one of its own buttons, and so does what only shows under the pointer, such as `요약` of a filing.
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.

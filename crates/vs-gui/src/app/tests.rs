@@ -129,6 +129,12 @@ impl Hand {
         self.steps(SECOND * 3 / 2);
     }
 
+    /// As if animations were off in Windows.
+    fn hold_still(&mut self) {
+        self.app().still = Some(true);
+        self.rest();
+    }
+
     fn event(&mut self, event: Event) {
         self.harness.event(event);
         self.harness.step();
