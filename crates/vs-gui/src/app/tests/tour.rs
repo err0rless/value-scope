@@ -184,6 +184,11 @@ pub const TOUR: &[Stop] = &[
         World::Sample,
         "page 설정; scroll -99",
     ),
+    (
+        "what is kept where",
+        World::Sample,
+        "page 설정; enter 저장과 전송 안내; rest",
+    ),
     ("settings of an account", World::Live, "page 설정"),
     ("settings with problems", World::Broken, "page 설정"),
     (

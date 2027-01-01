@@ -73,7 +73,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
 | 시장 | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 뉴스 | The most important article | The others, by importance or by time |
-| 설정 | How the account is connected | Light or dark, the assistant, keys, limits, paper trading |
+| 설정 | How the account is connected | Light or dark, the assistant, keys, limits, paper trading. What is kept where is told on a sheet behind `저장과 전송 안내` |
 
 - The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.

@@ -111,6 +111,8 @@ pub(crate) enum Dialog {
     ResetPaper,
     ForgetToss,
     ForgetDart,
+    /// Tells what is kept where, and who gets to know what.
+    Storage,
 }
 
 /// What a part of the screen works with.

@@ -21,7 +21,9 @@ use crate::ui::menus;
 use crate::ui::page::{self, Grid, Note, SECTION, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{Button, Choice, Emphasis, Field, segmented, slide_to_confirm, switch};
+use crate::ui::widgets::{
+    Button, Choice, Emphasis, Field, more, segmented, slide_to_confirm, switch,
+};
 
 const TOSS_GUIDE: &str = "https://developers.tossinvest.com";
 const DART_GUIDE: &str = "https://opendart.fss.or.kr/uss/umt/EgovMberInsertView.do";
@@ -96,7 +98,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
             limits(third, cx, state);
             paper(third, cx);
         });
-        storage(ui, grid, cx.store);
+        let button = more(ui, "저장과 전송 안내", "저장과 전송 안내");
+        if button.clicked() {
+            cx.act(Act::Ask(Dialog::Storage));
+        }
     });
 }
 
@@ -579,54 +584,6 @@ fn paper(ui: &mut Ui, cx: &mut Cx) {
     });
 }
 
-/// What is kept where, and who gets to know what.
-fn storage(ui: &mut Ui, grid: &Grid, store: &Store) {
-    let assistant = store.ai.tool.map(|tool| {
-        let amounts = match store.ai.shares_amounts {
-            true => ", 내 보유 수량과 금액",
-            false => "",
-        };
-        let company = match tool {
-            AiTool::Claude => "Anthropic",
-            AiTool::Codex => "OpenAI",
-        };
-        format!(
-            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{amounts}. 계좌번호와 주문은 보내지 않습니다."
-        )
-    });
-    let facts = [
-        [
-            "키",
-            "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
-        ],
-        [
-            "관심 종목, 한도, 모의투자, 화면 설정",
-            "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
-        ],
-        [
-            "공시와 재무제표",
-            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다.",
-        ],
-        [
-            "밖으로 나가는 것",
-            "시세와 주문은 토스증권, 공시는 DART와 SEC, 종목 뉴스는 Google 뉴스에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
-        ],
-    ];
-    let assistant = assistant.as_deref().map(|text| ["AI가 읽는 것", text]);
-    let facts: Vec<[&str; 2]> = facts.into_iter().chain(assistant).collect();
-    page::section(ui, "무엇을 어디에 저장하나", |_| {});
-    for row in facts.chunks(3) {
-        page::columns(ui, grid, [1, 1, 1], |columns| {
-            for (ui, [title, text]) in columns.into_iter().zip(row) {
-                ui.spacing_mut().item_spacing.y = 5.0;
-                text::paragraph(ui, title, 14.5, theme::text());
-                text::paragraph(ui, text, 14.0, theme::muted());
-            }
-        });
-        ui.add_space(20.0);
-    }
-}
-
 // --- Questions ----------------------------------------------------------------
 
 /// Returns whether the sheet stays.
@@ -639,6 +596,7 @@ pub(super) fn ask(
 ) -> bool {
     let (name, width) = match dialog {
         Dialog::Mode => ("mode", 480.0),
+        Dialog::Storage => ("storage", 480.0),
         _ => ("question", 400.0),
     };
     let sheet = Sheet {
@@ -652,6 +610,7 @@ pub(super) fn ask(
         ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
         match dialog {
             Dialog::Mode => mode(ui, cx),
+            Dialog::Storage => storage(ui, cx.store),
             Dialog::DeleteRule { id, name } => {
                 let text =
                     format!("'{name}' 규칙과 그 기록을 삭제합니다. 이미 낸 주문은 그대로입니다.");
@@ -682,6 +641,53 @@ pub(super) fn ask(
         }
     });
     shown.inner && !shown.is_left
+}
+
+/// What is kept where, and who gets to know what.
+fn storage(ui: &mut Ui, store: &Store) -> bool {
+    let stays = !sheet::head(ui, "무엇을 어디에 저장하나");
+    let assistant = store.ai.tool.map(|tool| {
+        let amounts = match store.ai.shares_amounts {
+            true => ", 내 보유 수량과 금액",
+            false => "",
+        };
+        let company = match tool {
+            AiTool::Claude => "Anthropic",
+            AiTool::Codex => "OpenAI",
+        };
+        format!(
+            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{amounts}. 계좌번호와 주문은 보내지 않습니다."
+        )
+    });
+    let facts = [
+        [
+            "키",
+            "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
+        ],
+        [
+            "관심 종목, 한도, 모의투자, 화면 설정",
+            "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
+        ],
+        [
+            "공시와 재무제표",
+            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다.",
+        ],
+        [
+            "밖으로 나가는 것",
+            "시세와 주문은 토스증권, 공시는 DART와 SEC, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
+        ],
+    ];
+    let assistant = assistant.as_deref().map(|text| ["AI가 읽는 것", text]);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        for [title, text] in facts.into_iter().chain(assistant) {
+            ui.add_space(5.0);
+            text::paragraph(ui, title, 14.5, theme::text());
+            text::paragraph(ui, text, 14.0, theme::muted());
+            ui.add_space(6.0);
+        }
+    });
+    stays
 }
 
 fn question(
