@@ -259,7 +259,24 @@ impl Hand {
         let before = self.words();
         self.wheel(lines);
         self.rest();
-        self.words() != before
+        let after = self.words();
+        // By what is there only once in both. What tells the time may change by itself.
+        let height = |words: &[(String, Pos2)], text: &str| {
+            let mut same = words.iter().filter(|(other, _)| other == text);
+            let (_, at) = same.next()?;
+            same.next().is_none().then_some(at.y)
+        };
+        // Far away there may be nothing left of it.
+        let is_gone = |text: &str| after.iter().all(|(other, _)| other != text);
+        let has_digits = |text: &str| text.contains(|c: char| c.is_ascii_digit());
+        let gone = before.iter().filter(|(t, _)| !has_digits(t) && is_gone(t));
+        if gone.count() > 2 {
+            return true;
+        }
+        before.iter().any(|(text, _)| {
+            let heights = height(&before, text).zip(height(&after, text));
+            heights.is_some_and(|(before, after)| (before - after).abs() > 0.5)
+        })
     }
 
     fn write(&mut self, text: &str) {
