@@ -143,10 +143,13 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             let at = pos2(x, rect.bottom() - 7.0);
             let color = theme::muted().lerp_to_gamma(theme::text(), on);
             let year = |i: usize| Some(figure.values.get(i)?.0.split_once('.')?.0);
+            let month = |i: usize| Some(figure.values.get(i)?.0.split_once('.')?.1);
+            let is_yearly = year(0) != year(1) && month(0) == month(1);
             let is_new = match i.checked_sub(every) {
                 Some(before) => year(before) != year(i),
-                // Two years next to each other would touch.
-                None => year(i + every).is_none_or(|next| Some(next) == year(i)),
+                // Two years next to each other would touch, unless there is only one column for
+                // each, which leaves room for it.
+                None => is_yearly || year(i + every).is_none_or(|next| Some(next) == year(i)),
             };
             let period = short(&figure.values[i].0, is_new);
             text::paint_number(
