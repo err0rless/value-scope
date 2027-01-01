@@ -1,5 +1,6 @@
-//! The logo: a lens over rising columns, which it shows larger and in color. Drawn here, so
-//! every size is sharp. The build script uses this file, too, so it stands by itself.
+//! The logo: a lens of glass on porcelain. What it shows of the rising columns is larger and
+//! full of ink. Drawn here, so every size is sharp. The build script uses this file, too, so
+//! it stands by itself.
 
 /// Samples per pixel in each direction.
 const FINE: usize = 5;
@@ -56,41 +57,41 @@ fn color_at(at: [f32; 2]) -> Option<Color> {
     if dx.powf(5.0) + dy.powf(5.0) > 1.0 {
         return None;
     }
-    let slate = mix(rgb(0x66747f), rgb(0x323c45), y);
-    let light = (1.0 - (dx.powf(5.0) + dy.powf(5.0))).clamp(0.0, 1.0);
-    let edge = mix(
-        slate,
-        rgb(0xffffff),
-        0.22 * (1.0 - smooth(0.0, 0.16, light)) * (1.0 - y),
-    );
+    // Light falls in from above. The lower edge turns away from it, which also sets the icon
+    // apart from a bright title bar.
+    let ground = mix(rgb(0xf0eeea), rgb(0xc3c1bc), y);
+    let inside = (1.0 - (dx.powf(5.0) + dy.powf(5.0))).clamp(0.0, 1.0);
+    let edge = 1.0 - smooth(0.0, 0.20, inside);
+    let ground = mix(ground, rgb(0xffffff), 0.75 * edge * (1.0 - y));
+    let ground = mix(ground, rgb(0x6f6e6c), 0.50 * edge * y);
     let ([cx, cy], radius) = LENS;
     let (ox, oy) = (x - cx, y - cy);
     let away = ox.hypot(oy) / radius;
     if away > 1.0 {
-        let mut color = if on_column(at) {
-            mix(rgb(0xa9b6bf), rgb(0x8795a0), y)
+        let color = if on_column(at) {
+            mix(rgb(0x9b9b9e), rgb(0x808084), y)
         } else {
-            edge
+            ground
         };
         // The lens floats: shade lies below it, a little to the lower side.
         let shade = (ox.hypot(oy - 0.035) / radius - 0.92) / 0.34;
-        color = mix(color, rgb(0x10171c), 0.42 * (1.0 - smooth(0.0, 1.0, shade)));
-        return Some(color);
+        let shade = 1.0 - smooth(0.0, 1.0, shade);
+        return Some(mix(color, rgb(0x1c1c1e), 0.38 * shade));
     }
     // Glass shows what is below it larger, and bends it at the edge.
     let depth = (1.0 - away * away).sqrt();
     let scale = 0.74 + 0.26 * (1.0 - depth).powf(2.4);
     let seen = [cx + ox * scale, cy + oy * scale];
-    let inner = mix(rgb(0x53626c), rgb(0x27323a), (y - cy) / radius * 0.5 + 0.5);
+    let down = (y - cy) / radius * 0.5 + 0.5;
     let mut color = if on_column(seen) {
-        mix(rgb(0xc9f6ea), rgb(0x6fcdb8), (y - cy) / radius * 0.5 + 0.5)
+        mix(rgb(0x3a3a3e), rgb(0x161618), down)
     } else {
-        inner
+        mix(rgb(0xdddbd7), rgb(0xf4f3f0), down)
     };
     // Light from above on the rim, and where it leaves the glass below.
     let angle = (-oy / radius) / away.max(1e-3);
     let rim = smooth(0.86, 0.97, away);
-    let bright = 0.85 * angle.max(0.0).powf(1.2) + 0.42 * (-angle).max(0.0).powf(2.0) + 0.22;
+    let bright = 0.85 * angle.max(0.0).powf(1.2) + 0.60 * (-angle).max(0.0).powf(2.0) + 0.30;
     color = mix(color, rgb(0xffffff), rim * bright);
     let gleam = 1.0
         - smooth(
@@ -98,7 +99,7 @@ fn color_at(at: [f32; 2]) -> Option<Color> {
             0.5,
             (ox + 0.30 * radius).hypot((oy + 0.52 * radius) * 1.7) / radius,
         );
-    Some(mix(color, rgb(0xffffff), 0.20 * gleam))
+    Some(mix(color, rgb(0xffffff), 0.45 * gleam))
 }
 
 /// The logo as rows of RGBA pixels.
