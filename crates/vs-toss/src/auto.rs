@@ -15,6 +15,7 @@ use vs_core::{Country, OrderPrice, RuleDraft, RuleState, Side, Symbol, Time, Tri
 
 use crate::check::bad_price;
 use crate::client::{Call, encoded};
+use crate::failure::Failure;
 use crate::limiter::Group;
 use crate::signals::{Averages, rsi};
 use crate::ticks::Scale;
@@ -44,18 +45,51 @@ impl Remote {
         }
     }
 
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Conditional(id) | Self::Strategy(id) => id,
+        }
+    }
+
+    /// Whether the broker says with this that it doesn't know it.
+    pub fn is_missing(&self, failure: &Failure) -> bool {
+        failure.is(match self {
+            Self::Conditional(_) => "conditional-order-not-found",
+            Self::Strategy(_) => "strategy-not-found",
+        })
+    }
+
+    fn path(&self) -> String {
+        match self {
+            Self::Conditional(id) => format!("/api/v1/conditional-orders/{}", encoded(id)),
+            Self::Strategy(id) => format!("/api/v1/strategies/{}", encoded(id)),
+        }
+    }
+
     pub fn deletion(&self, account: i64) -> Call {
-        let call = match self {
-            Self::Conditional(id) => Call::delete(
-                Group::Conditional,
-                format!("/api/v1/conditional-orders/{}", encoded(id)),
-            ),
-            Self::Strategy(id) => Call::delete(
-                Group::Strategy,
-                format!("/api/v1/strategies/{}", encoded(id)),
-            ),
+        let group = match self {
+            Self::Conditional(_) => Group::Conditional,
+            Self::Strategy(_) => Group::Strategy,
         };
-        call.of(account)
+        Call::delete(group, self.path()).of(account)
+    }
+
+    /// Its own page, which also has what the lists leave out.
+    pub fn page(&self, account: i64) -> Call {
+        Call::get(self.history(), self.path()).of(account)
+    }
+
+    /// What a strategy has done so far, the newest first.
+    pub fn runs(&self, account: i64) -> Call {
+        let call = Call::get(self.history(), format!("{}/runs", self.path()));
+        call.of(account).with("limit", "100")
+    }
+
+    fn history(&self) -> Group {
+        match self {
+            Self::Conditional(_) => Group::ConditionalHistory,
+            Self::Strategy(_) => Group::StrategyHistory,
+        }
     }
 }
 
@@ -477,8 +511,17 @@ pub struct Listed {
     /// Somebody has deleted it, in this app or in the one of the broker.
     pub is_deleted: bool,
     pub created: Time,
+    /// Its condition is met, but the order has no id yet.
+    pub is_ordering: bool,
     /// What it has ordered.
     pub orders: Vec<String>,
+}
+
+impl Listed {
+    /// It won't do anything any more.
+    pub fn is_over(&self) -> bool {
+        !matches!(self.state, RuleState::Watching | RuleState::Paused)
+    }
 }
 
 /// From the list of conditional orders. It doesn't tell in which direction the price has to
@@ -489,7 +532,8 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
     let orders = [first, second].into_iter().flatten();
     let orders = orders.filter_map(|leg| leg.text("triggeredOrderId"));
     let orders: Vec<String> = orders.map(Into::into).collect();
-    let state = match v.text("status").unwrap_or_default() {
+    let status = v.text("status").unwrap_or_default();
+    let state = match status {
         "PAUSED" => RuleState::Paused,
         "ORDERED" | "COMPLETED" if !orders.is_empty() => RuleState::Done,
         // The documents don't say why one ends without an order.
@@ -550,9 +594,10 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
         remote: Remote::Conditional(v.text("conditionalOrderId")?.into()),
         draft: draft(),
         state,
-        // Those just disappear from the list.
+        // Those just disappear.
         is_deleted: false,
         created: v.time("createdAt")?,
+        is_ordering: matches!(status, "ORDERING" | "ORDERED") && orders.is_empty(),
         orders,
     })
 }
@@ -569,6 +614,8 @@ pub fn read_strategy(v: &Value) -> Option<Listed> {
         },
         is_deleted: v.text("status") == Some("DELETED"),
         created: v.time("createdAt")?,
+        // Its runs say that.
+        is_ordering: false,
         orders: Vec::new(),
     })
 }
@@ -681,7 +728,7 @@ pub struct Run {
     pub date: NaiveDate,
     /// It has ordered something, or tried to.
     pub is_triggered: bool,
-    /// It isn't done with that, so there may be orders whose ids aren't known yet.
+    /// It isn't done yet, so there may be orders whose ids aren't known.
     pub is_ordering: bool,
     pub orders: Vec<String>,
     /// Why nothing came of it.
@@ -692,11 +739,12 @@ pub struct Run {
 pub fn read_runs(result: &Value) -> Vec<Run> {
     let read = |v: &Value| {
         let reason = |v: &Value| Some(v.field("reason")?.text("message")?.to_owned());
-        let (is_triggered, is_failed) = match v.text("status")? {
-            "TRIGGERED" => (true, false),
-            "FAILED" => (false, true),
-            _ => return None,
-        };
+        let status = v.text("status")?;
+        let (is_triggered, is_failed) = (status == "TRIGGERED", status == "FAILED");
+        let is_running = status == "RUNNING";
+        if !is_triggered && !is_failed && !is_running {
+            return None;
+        }
         let orders = v.list("orders");
         let is_failure = |o: &&Value| o.text("status") == Some("FAILED");
         let failed = orders.iter().filter(is_failure).filter_map(reason).next();
@@ -704,7 +752,8 @@ pub fn read_runs(result: &Value) -> Vec<Run> {
         Some(Run {
             date: v.date("runDate")?,
             is_triggered,
-            is_ordering: is_triggered && (orders.is_empty() || !orders.iter().all(is_settled)),
+            is_ordering: is_running
+                || is_triggered && (orders.is_empty() || !orders.iter().all(is_settled)),
             orders: orders
                 .iter()
                 .filter_map(|o| o.text("orderId"))
@@ -1154,11 +1203,15 @@ mod tests {
             {"runDate": "2026-11-24", "status": "NOT_TRIGGERED", "orders": []},
             {"runDate": "2026-11-23", "status": "FAILED", "orders": [],
                 "reason": {"code": "INSUFFICIENT_DATA", "message": "일봉이 부족합니다."}}]}));
-        assert_eq!(runs.len(), 3);
-        assert_eq!(runs[0].orders, ["o"]);
-        assert!(runs[1].is_triggered && runs[1].trouble.as_deref() == Some("부족합니다."));
-        assert!(!runs[2].is_triggered && runs[2].trouble.is_some());
-        assert!(!runs.iter().any(|r| r.is_ordering));
+        let [running, ordered, refused, failed] = &runs[..] else {
+            panic!("{runs:?}");
+        };
+        // Nobody knows yet what comes of it.
+        assert!(running.is_ordering && !running.is_triggered);
+        assert_eq!(ordered.orders, ["o"]);
+        assert!(refused.is_triggered && refused.trouble.as_deref() == Some("부족합니다."));
+        assert!(!failed.is_triggered && failed.trouble.is_some());
+        assert!(![ordered, refused, failed].iter().any(|r| r.is_ordering));
     }
 
     #[test]

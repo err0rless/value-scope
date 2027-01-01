@@ -127,6 +127,8 @@ pub struct World {
     pub hidden: HashSet<String>,
     /// How long the exchange takes to cancel an order.
     pub cancels_in: Duration,
+    /// Deletes a conditional order although it has ordered. Nobody knows whether the broker does.
+    pub is_lenient: bool,
     clock: (Time, Instant),
     next: u64,
 }
@@ -179,6 +181,7 @@ impl World {
             page: 100,
             hidden: HashSet::new(),
             cancels_in: Duration::from_millis(20),
+            is_lenient: false,
             clock: (time(EVENING), Instant::now()),
             next: 1,
         }
@@ -736,7 +739,8 @@ impl World {
                     return no(404, "conditional-order-not-found");
                 };
                 let is_waiting = ["WATCHING", "PAUSED"].map(Value::from);
-                if !is_waiting.contains(&self.conditionals[found]["status"]) {
+                let is_waiting = is_waiting.contains(&self.conditionals[found]["status"]);
+                if !is_waiting && !self.is_lenient {
                     return no(409, "already-processing");
                 }
                 self.conditionals.remove(found);

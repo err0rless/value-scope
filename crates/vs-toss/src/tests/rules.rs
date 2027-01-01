@@ -854,24 +854,53 @@ fn a_new_rule_may_be_missing_in_a_list_for_a_moment() {
     screen.connect();
     screen.go_live(50_000_000, 50_000_000, 9);
     create(&screen, dip("새것", dec!(190)));
-    let none = json!({"conditionalOrders": [], "nextCursor": null, "hasNext": false});
     let mut world = screen.server.world();
-    let before = world.calls("GET", CONDITIONALS).len();
-    // Neither among the open ones nor among those that are over.
-    world.trouble(
-        "GET",
-        CONDITIONALS,
-        Act::Say(200, json!({"result": none})),
-        2,
-    );
+    let id = world.conditionals[0]["conditionalOrderId"].clone();
+    let id = id.as_str().unwrap().to_owned();
+    let page = format!("{CONDITIONALS}/{id}");
+    let before = world.calls("GET", &page).len();
+    let unknown = refusal("conditional-order-not-found");
+    world.trouble("GET", &page, Act::Say(404, unknown), 1);
+    world.hidden.insert(id);
     drop(world);
     screen.send(Command::Refresh);
-    screen.server.wait("both lists", |w| {
-        w.calls("GET", CONDITIONALS).len() >= before + 2
-    });
+    screen
+        .server
+        .wait("its page", |w| w.calls("GET", &page).len() > before);
     screen.rest();
     screen.wait_rule("새것", RuleState::Watching);
     assert!(!has_history(&screen, "새것", "삭제되어"));
+}
+
+#[test]
+fn a_rule_that_the_lists_dont_have_yet_goes_on() {
+    for (draft, key) in [
+        (dip("느린 목록", dec!(190)), "conditionalOrderId"),
+        (cross("느린 목록"), "strategyId"),
+    ] {
+        let screen = Screen::live();
+        create(&screen, draft);
+        let mut world = screen.server.world();
+        let mut all = world.conditionals.iter().chain(&world.strategies);
+        let id = all.next().unwrap()[key].as_str().unwrap().to_owned();
+        world.hidden.insert(id);
+        drop(world);
+        // Long after it should be there.
+        for _ in 0..8 {
+            screen.rest();
+        }
+        screen.wait_rule("느린 목록", RuleState::Watching);
+        assert!(!has_history(&screen, "느린 목록", "삭제되어"));
+        // And its end isn't missed.
+        let mut world = screen.server.world();
+        world.conditionals.clear();
+        for strategy in &mut world.strategies {
+            strategy["status"] = json!("DELETED");
+        }
+        drop(world);
+        screen.hear("규칙이 멈춤: '느린 목록': 토스증권에서 삭제되어 멈췄습니다");
+        screen.wait_rule("느린 목록", RuleState::Paused);
+    }
 }
 
 #[test]

@@ -17,15 +17,16 @@ use vs_core::{
 
 use super::look::{Look, Purpose};
 use super::market::{or_none, read_candles};
-use super::trade::{Shared, new_key, whole};
-use super::{Core, RULES, Task, Undone};
+use super::recall::{Left, STOPPED, Trace, Undone, Work, undo};
+use super::trade::{ARRIVAL, new_key};
+use super::{Core, RULES, Task};
 use crate::auto::{
     Guard, Listed, Remote, Run, action, bad_rule, cap, is_over, live_warnings, met, met_daily,
     needed, order_price, read_conditional, read_guard, read_runs, read_strategy, registration,
     warnings, worth,
 };
 use crate::check::{noticed, over_limits};
-use crate::client::{Call, Client, encoded};
+use crate::client::{Call, Client};
 use crate::deliver::Outcome;
 use crate::failure::Failure;
 use crate::hours::trading_date;
@@ -43,13 +44,15 @@ const HISTORY: usize = 30;
 /// step in which they could.
 const LARGE: Decimal = dec!(100_000_000);
 /// Seconds until a new registration has to be in the list.
-const GRACE: u32 = 10;
+pub const GRACE: u32 = 10;
 /// Seconds between two looks at a strategy that is making its order.
 const SOON: u32 = 3;
 /// Seconds after which a change of the shares surely wasn't the order of the rule itself, as
 /// that would be in the list by then.
 const SETTLED: u32 = 120;
 const PAGES: usize = 10;
+const UNCLEAR: &str = "직전에 주문했는지 확인하고 있습니다. 확인된 뒤에 다시 시도해 주세요.";
+const LEAVING: &str = "토스증권에서 등록을 해제하는 중입니다. 잠시 후 다시 시도해 주세요.";
 /// Strategies whose rules are asked for in one go.
 const TREES: usize = 10;
 
@@ -57,11 +60,14 @@ const TREES: usize = 10;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub rule: Rule,
-    account: i64,
+    pub account: i64,
     /// Under which it was registered the last time.
     key: String,
     /// `None` if it isn't registered, or if nobody knows whether it is.
-    remote: Option<Remote>,
+    pub remote: Option<Remote>,
+    /// It was deleted there, but it may have ordered something just before.
+    #[serde(default)]
+    pub trace: Option<Trace>,
     /// What it may buy for, in won. So much of the limits is kept free for it.
     worth: Decimal,
     /// How many shares there were when it was registered.
@@ -74,24 +80,40 @@ pub struct Kept {
     /// Since when there is another number of shares, so that it doesn't order any more.
     #[serde(skip)]
     blocked: Option<Time>,
-    /// Since when it has to be in the list of the broker.
+    /// Since when the broker has to know it.
     #[serde(skip)]
-    since: Option<Time>,
+    pub since: Option<Time>,
+    /// When the broker was asked the last time and it hadn't ordered anything.
+    #[serde(skip)]
+    pub idle: Option<Time>,
     /// It is being deleted at the broker.
     #[serde(skip)]
-    is_leaving: bool,
+    pub is_leaving: bool,
     /// The broker is making its order.
     #[serde(skip)]
-    is_ordering: bool,
-    /// Everything was stopped, but it couldn't be deleted or may have ordered before.
+    pub is_ordering: bool,
+    /// Everything was stopped, so it has to go, and so has what it has ordered before.
     #[serde(default)]
-    is_unwanted: bool,
+    pub is_unwanted: bool,
     /// The last day whose trouble is in the history.
     #[serde(default)]
     noted: Option<NaiveDate>,
+    /// It has ordered but couldn't be deleted, and the user knows that.
+    #[serde(skip)]
+    is_stuck: bool,
 }
 
 impl Kept {
+    /// It hasn't ordered anything, as far as anybody knows.
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.rule.state, RuleState::Watching | RuleState::Paused)
+    }
+
+    /// Something of it is at the broker, or may be, so it can still order.
+    pub fn is_open(&self) -> bool {
+        self.rule.state == RuleState::Watching || self.remote.is_some()
+    }
+
     /// What keeps a daily rule from its order, as a sentence after another one.
     fn checks(&self) -> String {
         let (Some(held), Some(guard)) = (self.held, self.guard) else {
@@ -110,6 +132,9 @@ impl Kept {
     /// It isn't at the broker any more, so only what this app knows of it counts.
     fn forget_remote(&mut self) {
         self.remote = None;
+        self.trace = None;
+        self.is_ordering = false;
+        self.is_unwanted = false;
         self.rule.draft.add_profit_limit();
     }
 }
@@ -151,7 +176,14 @@ struct Terms {
     won: Decimal,
 }
 
-fn note(rule: &mut Rule, at: Time, text: impl Into<String>) {
+impl Registry {
+    /// How many there are at the broker that weren't made in this app.
+    pub fn others(&self) -> usize {
+        self.conditionals.len() + self.strategies.len()
+    }
+}
+
+pub fn note(rule: &mut Rule, at: Time, text: impl Into<String>) {
     let text = text.into();
     rule.history.insert(0, RuleEntry { at, text });
     rule.history.truncate(HISTORY);
@@ -166,7 +198,7 @@ pub fn pause_all(ledger: &mut Ledger, now: Time, why: &str) {
     }
 }
 
-fn title(draft: &RuleDraft) -> String {
+pub fn title(draft: &RuleDraft) -> String {
     format!("'{}'", draft.name.trim())
 }
 
@@ -221,52 +253,66 @@ fn has(all: &[Value], key: &str, id: &str) -> bool {
 struct Strategies {
     all: Vec<Value>,
     is_whole: bool,
+    /// Those that were asked for by their id and that the broker doesn't know.
+    gone: Vec<Remote>,
     /// The details of some of them, by their id.
     trees: Vec<(String, Value)>,
     runs: HashMap<String, Vec<Run>>,
 }
 
+/// Adds those to a list that aren't in it, each from its own page. Returns what the broker
+/// doesn't know at all: a list may be behind, so only that means that something is gone.
+fn complete(
+    client: &Client,
+    account: i64,
+    wanted: &[Remote],
+    key: &str,
+    all: &mut Vec<Value>,
+) -> Result<Vec<Remote>, Failure> {
+    let mut gone = Vec::new();
+    for remote in wanted {
+        if has(all, key, remote.id()) {
+            continue;
+        }
+        match client.read(&remote.page(account)) {
+            Ok(details) => all.push(details),
+            Err(failure) if remote.is_missing(&failure) => gone.push(remote.clone()),
+            Err(failure) => return Err(failure),
+        }
+    }
+    Ok(gone)
+}
+
 fn read_strategies(
     client: &Client,
     account: i64,
-    wanted: &[String],
+    wanted: &[Remote],
     known: &[String],
 ) -> Result<Strategies, Failure> {
     const ID: &str = "strategyId";
-    let get = |path: &str| {
-        let path = format!("/api/v1/strategies{path}");
-        Call::get(Group::StrategyHistory, path).of(account)
-    };
-    let (mut all, is_whole) = read_pages(client, &get("").with("status", "OPEN"), "strategies")?;
+    let call = Call::get(Group::StrategyHistory, "/api/v1/strategies").of(account);
+    let (mut all, is_whole) = read_pages(client, &call.with("status", "OPEN"), "strategies")?;
     let mut trees = Vec::new();
     for strategy in &all {
         let Some(id) = strategy.text(ID) else {
             continue;
         };
         if trees.len() < TREES && !known.iter().any(|k| k == id) {
-            let details = or_none(client.read(&get(&format!("/{}", encoded(id)))))?;
-            trees.extend(details.map(|v| (id.to_owned(), v)));
+            let page = Remote::Strategy(id.into()).page(account);
+            trees.extend(or_none(client.read(&page))?.map(|v| (id.to_owned(), v)));
         }
     }
+    let gone = complete(client, account, wanted, ID, &mut all)?;
     let mut runs = HashMap::new();
-    for id in wanted {
-        let path = format!("/{}", encoded(id));
-        // The list of those that are over can be long, as deleted ones stay in it.
-        if !has(&all, ID, id) {
-            match client.read(&get(&path)) {
-                Ok(details) => all.push(details),
-                Err(failure) if failure.is("strategy-not-found") => continue,
-                Err(failure) => return Err(failure),
-            }
-        }
-        let call = get(&format!("{path}/runs")).with("limit", "100");
-        if let Some(result) = or_none(client.read(&call))? {
-            runs.insert(id.clone(), read_runs(&result));
+    for remote in wanted.iter().filter(|r| !gone.contains(r)) {
+        if let Some(result) = or_none(client.read(&remote.runs(account)))? {
+            runs.insert(remote.id().to_owned(), read_runs(&result));
         }
     }
     Ok(Strategies {
         all,
         is_whole,
+        gone,
         trees,
         runs,
     })
@@ -285,8 +331,9 @@ impl Core {
             };
             let remote = entry.id().map(|id| Remote::of(draft.trigger, id.into()));
             if let Some(kept) = self.kept.iter_mut().find(|k| k.rule.id == *id) {
-                if kept.key == entry.key && kept.remote.is_none() {
-                    kept.remote = remote;
+                if kept.key == entry.key {
+                    kept.remote = kept.remote.take().or(remote);
+                    kept.is_unwanted |= entry.is_unwanted;
                 }
                 continue;
             }
@@ -303,15 +350,18 @@ impl Core {
                 account: entry.account,
                 key: entry.key.clone(),
                 remote,
+                trace: None,
                 worth: entry.counted,
                 held: None,
                 guard: None,
                 blocked: None,
                 since: None,
+                idle: None,
                 is_leaving: false,
                 is_ordering: false,
                 is_unwanted: entry.is_unwanted,
                 noted: None,
+                is_stuck: false,
             });
         }
         // One whose registration is known to have failed.
@@ -328,12 +378,12 @@ impl Core {
         self.stale.rules = true;
     }
 
-    fn keep_rules(&mut self) {
+    pub(super) fn keep_rules(&mut self) {
         self.stale.rules = true;
         self.save(RULES, &self.kept);
     }
 
-    fn kept_rule(&mut self, id: &str) -> Option<&mut Kept> {
+    pub(super) fn kept_rule(&mut self, id: &str) -> Option<&mut Kept> {
         self.kept.iter_mut().find(|k| k.rule.id == id)
     }
 
@@ -347,11 +397,12 @@ impl Core {
         kept.map(|r| &r.draft).chain(others).map(|d| &d.symbol)
     }
 
-    /// What rules at the broker may order today without asking this app.
-    pub(super) fn reserved(&self) -> Usage {
-        let active = self.kept.iter();
-        let active = active.filter(|k| k.rule.state == RuleState::Watching);
-        active.fold(Usage::default(), |sum, kept| Usage {
+    /// What rules at the broker may order today without asking this app, apart from the one with
+    /// this id.
+    pub(super) fn reserved(&self, except: Option<&str>) -> Usage {
+        let open = self.kept.iter().filter(|k| k.is_open());
+        let open = open.filter(|k| Some(k.rule.id.as_str()) != except);
+        open.fold(Usage::default(), |sum, kept| Usage {
             amount: sum.amount + kept.worth,
             orders: sum.orders + 1,
         })
@@ -374,9 +425,8 @@ impl Core {
     /// the user is told which rules don't fit.
     pub(super) fn compare_rules(&self) {
         let limits = &self.settings.limits;
-        let active = self.kept.iter();
-        let active = active.filter(|k| k.rule.state == RuleState::Watching);
-        let too_large = active.filter_map(|kept| {
+        let open = self.kept.iter().filter(|k| k.is_open());
+        let too_large = open.filter_map(|kept| {
             let draft = &kept.rule.draft;
             let won = match draft.side {
                 Side::Buy => kept.worth,
@@ -391,7 +441,7 @@ impl Core {
             (won > limits.per_order).then_some(text)
         });
         let too_large: Vec<String> = too_large.collect();
-        let all = self.reserved();
+        let all = self.reserved(None);
         let mut text = String::new();
         if !too_large.is_empty() {
             text += &format!(
@@ -446,7 +496,7 @@ impl Core {
         };
         let (mut notes, mut shown) = (Vec::new(), None);
         let why = trouble.or_else(|| match (mode, &look) {
-            (TradeMode::Live, Some(look)) => match self.terms(&draft, look, None) {
+            (TradeMode::Live, Some(look)) => match self.terms(&draft, look, None, None) {
                 Ok(Terms { held, cap, .. }) => {
                     let others = self.daily_rules(&draft.symbol).count();
                     notes = live_warnings(&draft, held, cap, others);
@@ -612,6 +662,10 @@ impl Core {
         };
         let draft = kept.rule.draft.clone();
         match (kept.rule.state, is_on) {
+            (_, true) if kept.trace.is_some() => self.problem(NOT_CHANGED, UNCLEAR),
+            (_, true) if kept.is_leaving => self.problem(NOT_CHANGED, LEAVING),
+            // It is being stopped already.
+            (_, false) if kept.is_leaving => {}
             (RuleState::Watching, false) if kept.remote.is_none() => {
                 let why = "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 멈출 수 있습니다.";
                 self.problem(NOT_CHANGED, why);
@@ -633,18 +687,14 @@ impl Core {
 
     /// The broker can't pause one on request, so it is deleted there and kept here.
     fn pause_rule(&mut self, id: &str) {
+        let Some(client) = self.connected_client() else {
+            return self.problem(NOT_CHANGED, &self.no_connection());
+        };
         let key = id.to_owned();
-        self.withdraw(id, move |core, undone| match undone {
-            Undone::Done => {
-                let why = "토스증권에서 등록을 해제해 멈췄습니다.";
-                core.end_rule(&key, RuleState::Paused, why);
-            }
-            // The next list says what has happened to it.
-            Undone::Over(_) => core.inform(
-                "규칙 확인 중",
-                "이미 실행되었거나 토스증권에서 삭제된 규칙입니다. 결과를 확인하고 있습니다.",
-            ),
-            Undone::Failed(failure) => core.problem(NOT_CHANGED, &failure.text()),
+        self.take_rule_back(client, id, move |core, left| match left {
+            Left::Gone => core.let_go(&key, "토스증권에서 등록을 해제해 멈췄습니다."),
+            Left::Failed(failure) => core.problem(NOT_CHANGED, &failure.text()),
+            left => core.tell_left(&key, &left),
         });
     }
 
@@ -657,27 +707,32 @@ impl Core {
             stale.ledger = true;
             return;
         }
-        if let Some(kept) = self.kept_rule(id) {
-            let is_active = matches!(kept.rule.state, RuleState::Watching | RuleState::Paused);
-            if is_active && kept.remote.is_some() {
-                let key = id.to_owned();
-                return self.withdraw(id, move |core, undone| match undone {
-                    Undone::Done => core.drop_rule(&key),
-                    Undone::Over(failure) => {
-                        // If it has just sent its order, it has to stay in sight.
-                        core.inform("규칙 확인 중", &failure.text());
-                    }
-                    Undone::Failed(failure) => core.problem(NOT_DELETED, &failure.text()),
-                });
-            }
-            if kept.rule.state == RuleState::Watching {
-                let why =
-                    "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 삭제할 수 있습니다.";
-                return self.problem(NOT_DELETED, why);
-            }
-            return self.drop_rule(id);
+        let Some(kept) = self.kept_rule(id) else {
+            return self.delete_foreign(id);
+        };
+        if kept.trace.is_some() {
+            return self.problem(NOT_DELETED, UNCLEAR);
         }
-        self.delete_foreign(id);
+        if kept.is_leaving {
+            return self.problem(NOT_DELETED, LEAVING);
+        }
+        if kept.remote.is_some() {
+            let Some(client) = self.connected_client() else {
+                return self.problem(NOT_DELETED, &self.no_connection());
+            };
+            let key = id.to_owned();
+            return self.take_rule_back(client, id, move |core, left| match left {
+                Left::Gone => core.drop_rule(&key),
+                Left::Failed(failure) => core.problem(NOT_DELETED, &failure.text()),
+                // What it has ordered has to stay in sight.
+                left => core.tell_left(&key, &left),
+            });
+        }
+        if kept.rule.state == RuleState::Watching {
+            let why = "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 삭제할 수 있습니다.";
+            return self.problem(NOT_DELETED, why);
+        }
+        self.drop_rule(id);
     }
 
     fn delete_foreign(&mut self, id: &str) {
@@ -690,8 +745,10 @@ impl Core {
         let Some(client) = self.connected_client() else {
             return self.problem(NOT_DELETED, &self.no_connection());
         };
-        self.undo(client, remote.deletion(account), move |core, undone| {
-            if let Undone::Over(failure) | Undone::Failed(failure) = undone {
+        let call = remote.deletion(account);
+        let job = move |client: &Client| undo(client, &call, || false).into();
+        self.undo(client, job, move |core, parting| {
+            if let Undone::Over(failure) | Undone::Failed(failure) = parting.undone {
                 core.problem(NOT_DELETED, &failure.text());
             } else {
                 core.registry.conditionals.retain(|l| l.remote != remote);
@@ -712,52 +769,45 @@ impl Core {
     }
 
     /// Nothing of it is at the broker any more.
-    fn end_rule(&mut self, id: &str, state: RuleState, why: &str) {
+    pub(super) fn end_rule(&mut self, id: &str, state: RuleState, why: &str) {
+        let now = self.now();
+        if let Some(kept) = self.kept_rule(id) {
+            kept.rule.state = state;
+            note(&mut kept.rule, now, why);
+        }
+        self.forget_rule(id);
+    }
+
+    /// The same for one that was taken back. If it has ordered before, that stays its state.
+    pub(super) fn let_go(&mut self, id: &str, why: &str) {
+        let waiting = self.kept_rule(id).filter(|k| k.is_waiting());
+        match waiting {
+            Some(_) => self.end_rule(id, RuleState::Paused, why),
+            None => self.forget_rule(id),
+        }
+    }
+
+    fn forget_rule(&mut self, id: &str) {
         let now = self.now();
         let Some(kept) = self.kept_rule(id) else {
             return;
         };
-        kept.rule.state = state;
         kept.forget_remote();
-        kept.is_unwanted = false;
-        note(&mut kept.rule, now, why);
         let key = kept.key.clone();
         self.journal.change(&key, now, |e| e.is_over = true);
         self.keep_rules();
     }
 
-    /// Deletes a rule at the broker.
-    fn withdraw(&mut self, id: &str, then: impl FnOnce(&mut Self, Undone) + Send + 'static) {
-        let client = self.connected_client();
-        let why = self.no_connection();
-        let Some(kept) = self.kept_rule(id) else {
-            return;
-        };
-        let (Some(client), Some(remote)) = (client, &kept.remote) else {
-            return self.problem(NOT_CHANGED, &why);
-        };
-        let call = remote.deletion(kept.account);
-        kept.is_leaving = true;
-        let id = id.to_owned();
-        self.undo(client, call, move |core, undone| {
-            if let Some(kept) = core.kept_rule(&id) {
-                kept.is_leaving = false;
-            }
-            then(core, undone);
-            core.stale.rules = true;
-            core.hurry(&[Task::Conditionals, Task::Strategies, Task::Orders]);
-        });
-    }
-
     // --- Registering ----------------------------------------------------------
 
     /// What a rule at the broker is made with, or why it isn't made. `highest` is the price up to
-    /// which the user has agreed that it buys.
+    /// which the user has agreed that it buys, and `old` the id of a rule that it replaces.
     fn terms(
         &self,
         draft: &RuleDraft,
         look: &Look,
         highest: Option<Decimal>,
+        old: Option<&str>,
     ) -> Result<Terms, String> {
         let (Some(client), Some(account)) = (self.connected_client(), self.account) else {
             return Err(self.no_connection());
@@ -776,6 +826,12 @@ impl Core {
                        주세요.";
             return Err(why.into());
         }
+        let has_trace = |k: &Kept| k.trace.is_some() && k.rule.draft.symbol == draft.symbol;
+        if self.kept.iter().any(has_trace) {
+            let why = "이 종목에 주문했는지 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
+                       주세요.";
+            return Err(why.into());
+        }
         if look.listing.is_none() || look.price.is_none() {
             return Err("종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.".into());
         }
@@ -791,7 +847,7 @@ impl Core {
         if won >= LARGE {
             return Err("1억 원 이상을 거래하는 규칙은 만들 수 없습니다.".into());
         }
-        let (usage, reserved) = (self.journal.usage(now), self.reserved());
+        let (usage, reserved) = (self.journal.usage(now), self.reserved(old));
         let limits = &self.settings.limits;
         let broken = over_limits(draft.side, won, usage, reserved, limits);
         if let Some(why) = broken.into_iter().next() {
@@ -826,7 +882,7 @@ impl Core {
             return self.problem(NOT_MADE, "실거래 모드가 아닙니다.");
         }
         let shown = self.registry.shown.as_ref().filter(|s| s.draft == draft);
-        let terms = self.terms(&draft, look, shown.and_then(|s| s.cap));
+        let terms = self.terms(&draft, look, shown.and_then(|s| s.cap), old.as_deref());
         let terms = match (terms, shown) {
             (Ok(terms), Some(shown)) if terms.held != shown.held => Err(format!(
                 "확인하는 사이에 보유 수량이 {}주에서 {}주로 바뀌었습니다. 다시 확인해 주세요.",
@@ -842,14 +898,13 @@ impl Core {
         // One that the broker has paused is still there. Two of it would order twice.
         let id = old.clone().unwrap_or_default();
         if self.kept_rule(&id).is_some_and(|k| k.remote.is_some()) {
-            return self.withdraw(&id.clone(), move |core, undone| match undone {
-                Undone::Done => {
+            return self.take_rule_back(terms.client, &id.clone(), move |core, left| match left {
+                Left::Gone => {
                     core.end_rule(&id, RuleState::Paused, "다시 등록하려고 해제했습니다.");
                     core.start_rule(draft, TradeMode::Live, old);
                 }
-                Undone::Over(failure) | Undone::Failed(failure) => {
-                    core.problem(NOT_CHANGED, &failure.text());
-                }
+                Left::Failed(failure) => core.problem(NOT_CHANGED, &failure.text()),
+                left => core.tell_left(&id, &left),
             });
         }
         let (now, key) = (self.now(), new_key());
@@ -889,15 +944,18 @@ impl Core {
                 account: terms.account,
                 key: String::new(),
                 remote: None,
+                trace: None,
                 worth,
                 held: None,
                 guard: None,
                 blocked: None,
                 since: None,
+                idle: None,
                 is_leaving: false,
                 is_ordering: false,
                 is_unwanted: false,
                 noted: None,
+                is_stuck: false,
             });
         }
         let guard = Guard::new(terms.held, terms.cap);
@@ -909,25 +967,28 @@ impl Core {
             kept.guard = draft.trigger.is_daily().then_some(guard);
             kept.blocked = None;
             kept.since = None;
+            kept.idle = None;
             kept.is_unwanted = false;
         }
         self.keep_rules();
         let (call, field) = registration(&draft, &key, guard, false, terms.account);
-        self.dispatch(terms.client, call, field, move |core, outcome, stopped| {
-            core.rule_answered(&id, &key, outcome, stopped);
+        self.dispatch(terms.client, call, field, move |core, outcome| {
+            core.rule_answered(&id, &key, outcome);
         });
     }
 
-    fn rule_answered(&mut self, id: &str, key: &str, outcome: Outcome, is_stopped: bool) {
+    fn rule_answered(&mut self, id: &str, key: &str, outcome: Outcome) {
         let now = self.now();
-        let Some(draft) = self.kept_rule(id).map(|k| k.rule.draft.clone()) else {
+        let Some(kept) = self.kept_rule(id) else {
             return;
         };
+        let (draft, is_unwanted) = (kept.rule.draft.clone(), kept.is_unwanted);
         match outcome {
             Outcome::Accepted(remote) => {
                 self.rule_arrived(id, key, &remote);
-                if is_stopped {
-                    return self.pause_rule(id);
+                // Everything was stopped while it was on its way.
+                if is_unwanted {
+                    return self.delete_unwanted(id, None);
                 }
                 let mut text = format!(
                     "{}: {}. 앱을 꺼도 토스증권에서 계속 작동합니다.",
@@ -949,18 +1010,18 @@ impl Core {
             }
             Outcome::Unknown => {
                 self.doubts.insert(key.into(), now);
-                self.journal.change(key, now, |e| {
-                    e.fate = Fate::Unknown;
-                    e.is_unwanted |= is_stopped;
-                });
+                self.journal.change(key, now, |e| e.fate = Fate::Unknown);
                 if let Some(kept) = self.kept_rule(id) {
-                    kept.is_unwanted |= is_stopped;
                     note(&mut kept.rule, now, "등록되었는지 확인하고 있습니다.");
                 }
                 self.keep_rules();
+                let then = match is_unwanted {
+                    true => "확인되면 바로 해제합니다.",
+                    false => "확인되면 이 앱에도 표시합니다.",
+                };
                 let text = format!(
                     "{}: 응답이 오지 않아 등록되었는지 알 수 없습니다. 다시 만들지 말고 토스증권 \
-                     앱에서 확인해 주세요. 확인되면 이 앱에도 표시합니다.",
+                     앱에서 확인해 주세요. {then}",
                     title(&draft)
                 );
                 self.problem("규칙 등록을 확인하지 못함", &text);
@@ -1023,28 +1084,33 @@ impl Core {
 
     /// Takes a rule back that wouldn't do what the user expects any more, and says so.
     fn give_up(&mut self, id: &str, why: String) {
+        // Otherwise the next look at the lists finds the same.
+        let Some(client) = self.connected_client() else {
+            return;
+        };
         let key = id.to_owned();
-        self.withdraw(id, move |core, undone| {
+        self.take_rule_back(client, id, move |core, left| {
+            let now = core.now();
             let Some(kept) = core.kept_rule(&key) else {
                 return;
             };
             let name = title(&kept.rule.draft);
-            match undone {
-                Undone::Done => {
-                    core.end_rule(&key, RuleState::Paused, &why);
-                    core.problem("규칙이 멈춤", &format!("{name}: {why}"));
-                }
-                // It has ordered in the meantime, and the next list says so.
-                Undone::Over(_) => {}
-                Undone::Failed(failure) => {
+            match left {
+                Left::Gone => core.let_go(&key, &why),
+                Left::Unclear => note(&mut kept.rule, now, why.clone()),
+                // It has ordered in the meantime, and the user hears of that.
+                Left::Ended | Left::Ordering => return core.tell_left(&key, &left),
+                Left::Failed(failure) => {
                     let text = format!(
                         "{name}: {} 이 규칙은 의도대로 작동하지 않을 수 있으니 토스증권 앱에서 \
                          취소해 주세요.",
                         failure.text()
                     );
-                    core.problem("규칙을 해제하지 못함", &text);
+                    return core.problem("규칙을 해제하지 못함", &text);
                 }
             }
+            core.problem("규칙이 멈춤", &format!("{name}: {why}"));
+            core.tell_left(&key, &left);
         });
     }
 
@@ -1071,19 +1137,16 @@ impl Core {
 
     // --- What the broker knows ------------------------------------------------
 
-    /// The ids of the rules that the lists should tell about.
-    fn wanted(&self, account: i64, is_daily: bool) -> Vec<String> {
+    /// What the lists should tell about.
+    fn wanted(&self, account: i64, is_daily: bool) -> Vec<Remote> {
         let mine = self.kept.iter().filter(|k| k.account == account);
-        let ids = mine.filter_map(|k| match (&k.remote, k.rule.state) {
-            (Some(Remote::Strategy(id)), _) if is_daily => Some(id.clone()),
-            (Some(Remote::Conditional(id)), RuleState::Watching | RuleState::Paused)
-                if !is_daily =>
-            {
-                Some(id.clone())
-            }
-            _ => None,
+        let wanted = mine.filter(|k| match &k.remote {
+            Some(Remote::Strategy(_)) => is_daily,
+            // Once it is deleted nobody can read it.
+            Some(Remote::Conditional(_)) => !is_daily && k.is_waiting() && k.trace.is_none(),
+            None => false,
         });
-        ids.collect()
+        wanted.filter_map(|k| k.remote.clone()).collect()
     }
 
     pub(super) fn ask_conditionals(&mut self) {
@@ -1104,21 +1167,25 @@ impl Core {
                     read_pages(client, &call.with("status", status), "conditionalOrders")
                 };
                 let (mut all, mut is_whole) = list("OPEN")?;
-                if has_lost || wanted.iter().any(|id| !has(&all, ID, id)) {
+                if has_lost {
                     let (closed, is_end) = list("CLOSED")?;
                     is_whole &= is_end;
                     // One that has ended in between is in both, and the later list is right.
                     all.retain(|v| v.text(ID).is_none_or(|id| !has(&closed, ID, id)));
                     all.extend(closed);
                 }
-                Ok((all, is_whole))
+                let gone = complete(client, account, &wanted, ID, &mut all)?;
+                Ok((all, is_whole, gone))
             },
-            move |core, (all, is_whole)| {
+            move |core, (all, is_whole, gone)| {
                 let quotes = &core.market.quotes;
                 let price = |s: &Symbol| quotes.get(s).map(|q| q.price);
                 let listed = all.iter().filter_map(|v| read_conditional(v, price));
                 let listed: Vec<Listed> = listed.collect();
-                core.follow_rules(account, asked, &listed, is_whole, false);
+                core.follow_rules(account, asked, &listed, &gone, is_whole, false);
+                if listed.iter().any(|l| l.is_ordering && core.is_mine(l)) {
+                    core.settle_for(Task::Conditionals, SOON);
+                }
                 core.registry.conditionals = core.foreign(listed);
                 core.tell_odd();
             },
@@ -1146,12 +1213,15 @@ impl Core {
                     }
                     Some(listed)
                 });
-                let listed: Vec<Listed> = listed.collect();
-                let is_ordering = core.follow_runs(account, &answer.runs);
-                core.follow_rules(account, asked, &listed, answer.is_whole, true);
+                let mut listed: Vec<Listed> = listed.collect();
+                let is_working = core.follow_runs(account, asked, &listed, &answer.runs);
+                // Without its runs nobody knows what a deleted one has done.
+                listed.retain(|l| !l.is_deleted || answer.runs.contains_key(l.remote.id()));
+                let (gone, is_whole) = (answer.gone, answer.is_whole);
+                core.follow_rules(account, asked, &listed, &gone, is_whole, true);
                 core.follow_guards(account);
                 core.follow_shares(account, asked);
-                if is_ordering {
+                if is_working {
                     core.settle_for(Task::Strategies, SOON);
                 }
                 core.registry.strategies = core.foreign(listed);
@@ -1193,12 +1263,14 @@ impl Core {
         self.registry.odd = odd;
     }
 
-    /// Brings the rules of this app in line with a list of the broker.
+    /// Brings the rules of this app in line with a list of the broker. `gone` are those that it
+    /// doesn't know any more.
     fn follow_rules(
         &mut self,
         account: i64,
         asked: Time,
         listed: &[Listed],
+        gone: &[Remote],
         is_whole: bool,
         is_daily: bool,
     ) {
@@ -1208,29 +1280,50 @@ impl Core {
         });
         for kept in mine.cloned().collect::<Vec<_>>() {
             let id = kept.rule.id.as_str();
-            let is_waiting = matches!(kept.rule.state, RuleState::Watching | RuleState::Paused);
             let Some(remote) = &kept.remote else {
                 if kept.rule.state == RuleState::Watching {
                     self.find_rule(&kept, asked, listed, is_whole);
                 }
                 continue;
             };
-            if !is_waiting {
+            // What it has ordered comes first.
+            if !kept.is_waiting() || kept.trace.is_some() || kept.is_ordering && is_daily {
                 continue;
             }
-            const GONE: &str = "토스증권에서 삭제되어 멈췄습니다.";
-            match listed.iter().find(|l| l.remote == *remote) {
-                Some(found) if found.is_deleted => self.end_rule(id, RuleState::Paused, GONE),
-                Some(found) => self.take_state(&kept, found),
-                None if is_whole && kept.since.is_none_or(|since| asked - since > grace) => {
-                    self.end_rule(id, RuleState::Paused, GONE);
+            let found = listed.iter().find(|l| l.remote == *remote);
+            let is_gone = match found {
+                Some(found) => found.is_deleted,
+                None => gone.contains(remote) && kept.since.is_none_or(|s| asked - s > grace),
+            };
+            if is_gone {
+                self.tell_gone(&kept);
+            } else if let Some(found) = found {
+                self.take_state(&kept, found);
+                if let Some(kept) = self.kept_rule(id) {
+                    kept.is_ordering = found.is_ordering;
+                    if !found.is_ordering && !is_daily {
+                        kept.idle = Some(asked);
+                    }
                 }
-                None => {}
             }
         }
     }
 
-    fn take_state(&mut self, kept: &Kept, found: &Listed) {
+    /// It isn't at the broker any more, and doesn't protect or buy anything.
+    fn tell_gone(&mut self, kept: &Kept) {
+        let name = title(&kept.rule.draft);
+        if kept.is_unwanted {
+            // That is what the user wanted, and the answer about it was lost.
+            self.end_rule(&kept.rule.id, RuleState::Paused, STOPPED);
+            let text = "전체 중지 때 해제하지 못한 규칙이 없어진 것을 확인했습니다.";
+            return self.inform("규칙 해제", &format!("{name}: {text}"));
+        }
+        let why = "토스증권에서 삭제되어 멈췄습니다.";
+        self.end_rule(&kept.rule.id, RuleState::Paused, why);
+        self.problem("규칙이 멈춤", &format!("{name}: {why}"));
+    }
+
+    pub(super) fn take_state(&mut self, kept: &Kept, found: &Listed) {
         let id = kept.rule.id.as_str();
         let now = self.now();
         match (found.state, kept.rule.state) {
@@ -1245,8 +1338,6 @@ impl Core {
                 let text = format!("{}: {why}", title(&kept.rule.draft));
                 self.problem("규칙 실행 실패", &text);
             }
-            // Its order comes first.
-            (RuleState::Expired, _) if kept.is_ordering => {}
             (RuleState::Expired, _) => {
                 self.end_rule(
                     id,
@@ -1277,7 +1368,7 @@ impl Core {
     }
 
     /// The broker has made orders because of a rule.
-    fn rule_ordered(&mut self, kept: &Kept, orders: &[String]) {
+    pub(super) fn rule_ordered(&mut self, kept: &Kept, orders: &[String]) {
         let draft = &kept.rule.draft;
         let order = OrderDraft {
             symbol: draft.symbol.clone(),
@@ -1298,67 +1389,114 @@ impl Core {
     }
 
     /// What strategies did. They would go on every day, but a rule of this app is for one
-    /// order, so it is deleted after that. Whether one of them is making its order just now.
-    fn follow_runs(&mut self, account: i64, runs: &HashMap<String, Vec<Run>>) -> bool {
-        let today = self.now().date_naive();
-        let mut is_any_ordering = false;
+    /// order, so it is deleted after that. Whether there is more to come in a moment.
+    fn follow_runs(
+        &mut self,
+        account: i64,
+        asked: Time,
+        listed: &[Listed],
+        runs: &HashMap<String, Vec<Run>>,
+    ) -> bool {
+        let mut is_any_working = false;
         let mine = self.kept.iter().filter(|k| k.account == account);
         for kept in mine.cloned().collect::<Vec<_>>() {
-            let (Some(Remote::Strategy(remote)), false) = (&kept.remote, kept.is_leaving) else {
+            let (Some(remote @ Remote::Strategy(_)), false) = (&kept.remote, kept.is_leaving)
+            else {
                 continue;
             };
-            let id = kept.rule.id.clone();
-            if !matches!(kept.rule.state, RuleState::Watching | RuleState::Paused) {
+            let id = kept.rule.id.as_str();
+            if !kept.is_waiting() {
                 // It has ordered, but couldn't be deleted then.
-                self.retire(&id);
+                self.retire(id);
                 continue;
             }
-            let runs = runs.get(remote).map_or(&[][..], Vec::as_slice);
-            let Some(run) = runs.iter().find(|r| r.is_triggered) else {
-                self.note_trouble(&id, runs);
+            let Some(runs) = runs.get(remote.id()) else {
+                // If nobody can tell any more what it has done, only the orders can.
+                let limit = self.span(ARRIVAL);
+                let lost = kept
+                    .trace
+                    .filter(|t| t.day.is_none() && asked - t.since > limit);
+                if let Some(trace) = lost {
+                    let day = trading_date(kept.rule.draft.symbol.country(), trace.since);
+                    self.start_trace(id, Some(day), false);
+                }
                 continue;
             };
-            // Without its id the order would neither count for the limits nor be canceled when
-            // everything stops. And without the strategy it might never be made.
-            let is_new = today - run.date <= chrono::Duration::days(2);
-            let is_ordering = run.is_ordering && is_new;
-            if let Some(kept) = self.kept_rule(&id) {
-                kept.is_ordering = is_ordering;
+            let is_deleted = |l: &Listed| l.remote == *remote && l.is_deleted;
+            let is_gone = kept.trace.is_some() || listed.iter().any(is_deleted);
+            let work = self.take_runs(&kept, runs, is_gone);
+            is_any_working |= matches!(work, Work::Going);
+            if let Some(kept) = self.kept_rule(id) {
+                kept.is_ordering = matches!(work, Work::Going);
+                if let Work::Nothing = work {
+                    kept.idle = Some(asked);
+                }
             }
-            if is_ordering {
-                is_any_ordering = true;
-                continue;
+            match work {
+                Work::Nothing if kept.trace.is_some() => self.end_trace(&kept),
+                Work::Nothing => self.note_trouble(id, runs),
+                Work::Going => {}
+                Work::Unnamed(day, is_sure) => {
+                    self.start_trace(id, Some(day), is_sure);
+                }
+                Work::Over => self.retire(id),
             }
-            let day = run.date.format("%-m월 %-d일");
-            let (state, text) = if run.orders.is_empty() {
-                let why = run.trouble.as_deref();
-                let why = why.unwrap_or("토스증권 앱에서 주문 내역을 확인해 주세요.");
-                (
-                    RuleState::Failed,
-                    format!("{day}에 조건을 충족했지만 주문하지 못했습니다: {why}"),
-                )
-            } else {
-                (
-                    RuleState::Done,
-                    format!("{day}에 조건을 충족해 주문을 보냈습니다."),
-                )
-            };
-            let now = self.now();
-            if let Some(kept) = self.kept_rule(&id) {
-                kept.rule.state = state;
-                note(&mut kept.rule, now, text.clone());
-            }
-            self.journal.change(&kept.key, now, |e| e.is_over = true);
-            self.keep_rules();
-            if state == RuleState::Failed {
-                let text = format!("{}: {text}", title(&kept.rule.draft));
-                self.problem("규칙 실행 실패", &text);
-            } else {
-                self.rule_ordered(&kept, &run.orders);
-            }
-            self.retire(&id);
         }
-        is_any_ordering
+        is_any_working
+    }
+
+    /// What the runs of a strategy say. If it is gone, nothing new comes, and what it has ordered
+    /// may be missing.
+    pub(super) fn take_runs(&mut self, kept: &Kept, runs: &[Run], is_gone: bool) -> Work {
+        let Some(run) = runs.iter().find(|r| r.is_triggered || r.is_ordering) else {
+            return Work::Nothing;
+        };
+        // Without its id the order would neither count for the limits nor be canceled when
+        // everything stops. And without the strategy it might never be made.
+        let now = self.now();
+        let is_new = now.date_naive() - run.date <= chrono::Duration::days(2);
+        let limit = self.span(ARRIVAL);
+        let is_late = kept.trace.is_some_and(|t| now - t.since > limit);
+        if run.is_ordering && is_new {
+            let is_empty = run.is_triggered && run.orders.is_empty();
+            return match is_gone && (is_empty || is_late) {
+                true => Work::Unnamed(run.date, run.is_triggered),
+                false => Work::Going,
+            };
+        }
+        if !run.is_triggered {
+            return Work::Nothing;
+        }
+        let day = run.date.format("%-m월 %-d일");
+        let (state, text) = if run.orders.is_empty() {
+            let why = run.trouble.as_deref();
+            let why = why.unwrap_or("토스증권 앱에서 주문 내역을 확인해 주세요.");
+            (
+                RuleState::Failed,
+                format!("{day}에 조건을 충족했지만 주문하지 못했습니다: {why}"),
+            )
+        } else {
+            (
+                RuleState::Done,
+                format!("{day}에 조건을 충족해 주문을 보냈습니다."),
+            )
+        };
+        if let Some(kept) = self.kept_rule(&kept.rule.id) {
+            kept.rule.state = state;
+            kept.is_ordering = false;
+            note(&mut kept.rule, now, text.clone());
+        }
+        match is_gone {
+            true => self.forget_rule(&kept.rule.id),
+            false => self.keep_rules(),
+        }
+        if state == RuleState::Failed {
+            let text = format!("{}: {text}", title(&kept.rule.draft));
+            self.problem("규칙 실행 실패", &text);
+        } else {
+            self.rule_ordered(kept, &run.orders);
+        }
+        Work::Over
     }
 
     /// Learns what the strategies check whose registration isn't known here. One that could
@@ -1367,10 +1505,9 @@ impl Core {
         let (mut wrong, mut is_new) = (Vec::new(), false);
         let trees = &self.registry.trees;
         let mine = self.kept.iter_mut().filter(|k| k.account == account);
-        for kept in mine.filter(|k| k.guard.is_none() && !k.is_leaving) {
-            let is_waiting = matches!(kept.rule.state, RuleState::Watching | RuleState::Paused);
+        for kept in mine.filter(|k| k.guard.is_none() && !k.is_leaving && k.trace.is_none()) {
             let tree = match &kept.remote {
-                Some(Remote::Strategy(id)) if is_waiting => trees.get(id),
+                Some(Remote::Strategy(id)) if kept.is_waiting() => trees.get(id),
                 _ => None,
             };
             // It may not have been asked for yet.
@@ -1431,18 +1568,42 @@ impl Core {
         }
     }
 
-    /// Deletes a strategy that has done its work.
+    /// Deletes a strategy that has done its work. It would go on every day.
     fn retire(&mut self, id: &str) {
-        let key = id.to_owned();
-        self.withdraw(id, move |core, undone| match undone {
-            Undone::Done | Undone::Over(_) => {
-                if let Some(kept) = core.kept_rule(&key) {
-                    kept.forget_remote();
+        let (Some(client), Some(kept)) = (self.connected_client(), self.kept_rule(id)) else {
+            return;
+        };
+        let (key, was_told) = (id.to_owned(), kept.is_stuck);
+        if kept.remote.is_none() {
+            return;
+        }
+        self.take_rule_back(client, id, move |core, left| {
+            let Some(kept) = core.kept_rule(&key) else {
+                return;
+            };
+            let name = title(&kept.rule.draft);
+            match left {
+                Left::Failed(failure) => {
+                    // It is tried again with the next list.
+                    kept.is_stuck = true;
+                    if !was_told {
+                        let text = format!(
+                            "{name}: 주문은 끝났지만 토스증권에서 전략을 삭제하지 못했습니다. {} \
+                             다시 주문할 수 있으니 삭제될 때까지 계속 시도합니다.",
+                            failure.text()
+                        );
+                        core.problem("규칙을 해제하지 못함", &text);
+                    }
                 }
-                core.keep_rules();
+                _ => {
+                    kept.is_stuck = false;
+                    core.forget_rule(&key);
+                    if was_told {
+                        let text = format!("{name}: 주문을 마친 전략을 삭제했습니다.");
+                        core.inform("규칙 해제", &text);
+                    }
+                }
             }
-            // It is tried again with the next list.
-            Undone::Failed(_) => {}
         });
     }
 
@@ -1486,76 +1647,10 @@ impl Core {
             self.rule_arrived(id, &entry.key, remote);
             let text = format!("{}: 등록된 것을 확인했습니다.", title(draft));
             self.tell_found("규칙", &text, count);
-            if entry.is_unwanted || kept.is_unwanted {
-                self.pause_rule(id);
-            }
         } else if is_whole && self.is_late(&entry.key, asked) {
             let why = "토스증권에 등록되지 않은 것을 확인했습니다.";
             self.rule_failed(id, &entry.key, why);
         }
-    }
-
-    /// Takes all rules of this app back from the broker.
-    pub(super) fn stop_rules(&mut self, tally: &Shared, now: Time) {
-        let client = self.connected_client();
-        let active = self.kept.iter().filter(|k| match k.rule.state {
-            RuleState::Watching => true,
-            // One that the broker has paused can be started again in its app.
-            RuleState::Paused => k.remote.is_some(),
-            _ => false,
-        });
-        for kept in active.cloned().collect::<Vec<_>>() {
-            let id = kept.rule.id.clone();
-            let text = format!("규칙 {}", title(&kept.rule.draft));
-            let (Some(client), Some(remote)) = (client.clone(), &kept.remote) else {
-                if let Some(kept) = self.kept_rule(&id) {
-                    kept.is_unwanted = true;
-                }
-                let unwanted = |e: &mut Entry| e.is_unwanted = e.fate == Fate::Unknown;
-                self.journal.change(&kept.key, now, unwanted);
-                match kept.remote {
-                    Some(_) => whole(tally).failed(text),
-                    None => whole(tally).note(format!(
-                        "{text}은(는) 등록된 것으로 확인되면 바로 해제합니다. 토스증권 앱에서도 \
-                         확인해 주세요."
-                    )),
-                }
-                continue;
-            };
-            whole(tally).expect();
-            if let Some(kept) = self.kept_rule(&id) {
-                kept.is_leaving = true;
-            }
-            let (tally, call) = (tally.clone(), remote.deletion(kept.account));
-            self.undo(client, call, move |core, undone| {
-                if let Some(kept) = core.kept_rule(&id) {
-                    kept.is_leaving = false;
-                    // If it has ordered just before, that order has to go as well.
-                    kept.is_unwanted = undone != Undone::Done;
-                }
-                if undone == Undone::Done {
-                    core.end_rule(&id, RuleState::Paused, "전체 중지로 등록을 해제했습니다.");
-                }
-                core.keep_rules();
-                core.count(&tally, |tally| match &undone {
-                    Undone::Done => tally.rule_ended(),
-                    Undone::Over(_) => tally.note(format!(
-                        "{text}은(는) 이미 실행되었거나 삭제되어 결과를 확인하고 있습니다."
-                    )),
-                    Undone::Failed(failure) => {
-                        tally.failed(format!("{text} ({})", failure.text()));
-                    }
-                });
-                core.hurry(&[Task::Conditionals, Task::Strategies, Task::Orders]);
-            });
-        }
-        let others = self.registry.conditionals.len() + self.registry.strategies.len();
-        if others > 0 {
-            whole(tally).note(format!(
-                "이 앱에서 만들지 않은 조건주문과 전략 {others}개는 그대로 두었습니다."
-            ));
-        }
-        self.keep_rules();
     }
 
     // --- On paper -------------------------------------------------------------
@@ -1761,7 +1856,7 @@ impl Core {
         if !self.is_sample {
             let is_mine = |k: &&Kept| self.account.is_none_or(|account| k.account == account);
             all.extend(self.kept.iter().filter(is_mine).map(|k| Rule {
-                is_registered: k.remote.is_some(),
+                is_registered: k.remote.is_some() && k.trace.is_none(),
                 ..k.rule.clone()
             }));
             let others = self.registry.conditionals.iter();

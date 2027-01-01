@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use vs_core::{Account, Event, Link, RuleState, Secret, Source, TradeMode};
+use vs_core::{Account, Event, Link, Secret, Source, TradeMode};
 
 use super::{Core, Input, Market, Phase, Real, Shown, Task};
 use crate::client::{Call, Client, Keys};
@@ -145,8 +145,7 @@ impl Core {
         }
         self.trial = None;
         let orders = self.journal.open_orders(self.now()).count();
-        let rules = self.kept.iter().map(|k| k.rule.state);
-        let rules = rules.filter(|s| *s == RuleState::Watching).count();
+        let rules = self.kept.iter().filter(|k| k.is_open()).count();
         self.enter_samples(Link::Missing);
         let left = [("미체결 주문", orders, "건"), ("규칙", rules, "개")];
         let left = left.iter().filter(|(_, count, _)| *count > 0);
@@ -201,6 +200,8 @@ impl Core {
         self.phase = Phase::Up;
         self.set_link(Link::Connected);
         self.take_accounts(accounts);
+        // By the clock of the broker there may be orders that seemed to be over.
+        self.tell_unstopped();
         if !was_up {
             self.hurry(&Task::ALL[1..]);
             self.listen();

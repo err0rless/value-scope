@@ -4,6 +4,7 @@ mod client;
 mod deliver;
 mod link;
 mod market;
+mod recall;
 mod rules;
 mod samples;
 mod schema;

@@ -58,8 +58,8 @@ pub struct Entry {
     pub fate: Fate,
     /// Filled, canceled or refused, so it doesn't change any more.
     pub is_over: bool,
-    /// Everything was stopped before it was known whether it exists. If it does, it has to
-    /// be canceled.
+    /// Everything was stopped while it was open or on its way, so it has to be canceled, now or
+    /// as soon as it turns up.
     #[serde(default)]
     pub is_unwanted: bool,
     pub note: Option<String>,
@@ -196,6 +196,17 @@ impl Journal {
         let before = entry.clone();
         act(entry);
         *entry == before || self.write(now).is_ok()
+    }
+
+    /// Everything that is still open or on its way has to go. Whether that is on the disk, too.
+    pub fn stop(&mut self, now: Time) -> bool {
+        let open = self.entries.iter_mut().filter(|e| !e.is_over);
+        let mut is_any = false;
+        for entry in open {
+            entry.is_unwanted = true;
+            is_any = true;
+        }
+        !is_any || self.write(now).is_ok()
     }
 
     fn write(&mut self, now: Time) -> io::Result<()> {

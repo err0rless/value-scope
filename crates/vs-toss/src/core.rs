@@ -4,6 +4,7 @@
 mod link;
 mod look;
 mod market;
+mod recall;
 mod rules;
 mod samples;
 mod trade;
@@ -33,6 +34,7 @@ use crate::paper::Ledger;
 use crate::socket::{News, Socket, Topics};
 
 use self::market::Market;
+use self::recall::{Attempt, Parting, Undone};
 use self::rules::{Kept, Registry};
 use self::trade::{Desk, Real};
 
@@ -301,8 +303,10 @@ pub struct Core {
 
     /// Goes up when nothing may leave any more. An order only does if it is still the same.
     halts: Arc<AtomicU64>,
-    /// How often the user has stopped everything. What arrives after that is taken back.
-    stops: u64,
+    /// What a stop has tried, by the key of an order or the id of a rule.
+    attempts: HashMap<String, Attempt>,
+    /// The user has stopped everything since the start, or was told that an earlier stop goes on.
+    knows_stop: bool,
     /// Orders, rules and cancellations on their way to the broker.
     sending: usize,
     /// By their key, since when nobody tries any more to get an answer about them.
@@ -352,7 +356,8 @@ impl Core {
             kept: Vec::new(),
             registry: Registry::default(),
             halts: Arc::default(),
-            stops: 0,
+            attempts: HashMap::new(),
+            knows_stop: false,
             sending: 0,
             doubts: HashMap::new(),
             stale: Stale::default(),
@@ -496,6 +501,7 @@ impl Core {
         self.tell(Event::Mode(TradeMode::Paper));
         self.tell(Event::Limits(self.settings.limits.clone()));
         self.connect_stored();
+        self.tell_unstopped();
     }
 
     fn tick(&mut self) {
@@ -651,16 +657,16 @@ impl Core {
     }
 
     /// Sends an order or a rule that is in the journal. `then` always gets to know what came
-    /// of it, and whether everything was stopped meanwhile.
+    /// of it.
     fn dispatch(
         &mut self,
         client: Arc<Client>,
         call: Call,
         id: &'static str,
-        then: impl FnOnce(&mut Self, Outcome, bool) + Send + 'static,
+        then: impl FnOnce(&mut Self, Outcome) + Send + 'static,
     ) {
         let (halts, inbox) = (self.halts.clone(), self.inbox.clone());
-        let (start, stops) = (halts.load(Ordering::SeqCst), self.stops);
+        let start = halts.load(Ordering::SeqCst);
         self.sending += 1;
         self.traders.run(move || {
             let still = || halts.load(Ordering::SeqCst) == start;
@@ -669,28 +675,27 @@ impl Core {
             let outcome = outcome.unwrap_or(Outcome::Unknown);
             let then: Then = Box::new(move |core| {
                 core.sending = core.sending.saturating_sub(1);
-                let is_stopped = core.stops != stops;
-                then(core, outcome, is_stopped);
+                then(core, outcome);
             });
             let _ = inbox.send(Input::Always(then));
         });
     }
 
-    /// Cancels or deletes something at the broker. Doing that twice does no harm.
+    /// Cancels or deletes something at the broker. `then` always gets to know what came of it.
     fn undo(
         &mut self,
         client: Arc<Client>,
-        call: Call,
-        then: impl FnOnce(&mut Self, Undone) + Send + 'static,
+        job: impl FnOnce(&Client) -> Parting + Send + 'static,
+        then: impl FnOnce(&mut Self, Parting) + Send + 'static,
     ) {
         let inbox = self.inbox.clone();
         self.sending += 1;
         self.traders.run(move || {
-            let undone = catch_unwind(AssertUnwindSafe(|| undone(&client, &call)));
-            let undone = undone.unwrap_or(Undone::Failed(Failure::Strange(0)));
+            let parting = catch_unwind(AssertUnwindSafe(|| job(&client)));
+            let parting = parting.unwrap_or(Undone::Failed(Failure::Strange(0)).into());
             let then: Then = Box::new(move |core| {
                 core.sending = core.sending.saturating_sub(1);
-                then(core, undone);
+                then(core, parting);
             });
             let _ = inbox.send(Input::Always(then));
         });
@@ -837,41 +842,4 @@ fn is_same(old: Option<&Portfolio>, new: &Portfolio) -> bool {
         };
         *old == new
     })
-}
-
-/// What came of a cancellation or deletion.
-#[derive(Clone, Debug, PartialEq)]
-enum Undone {
-    Done,
-    /// There was nothing to undo any more, and why.
-    Over(Failure),
-    Failed(Failure),
-}
-
-fn undone(client: &Client, call: &Call) -> Undone {
-    let mut tries = 0;
-    loop {
-        let failure = match client.repeat(call, 2) {
-            Ok(_) => return Undone::Done,
-            Err(failure) => failure,
-        };
-        tries += 1;
-        if failure.is("already-processing") && tries < 4 && client.rest(client.pace.second).is_ok()
-        {
-            continue;
-        }
-        let code = failure.refusal().map_or("", |r| r.code.as_str());
-        return match code {
-            // Possibly by the first of two requests.
-            "already-canceled" => Undone::Done,
-            "already-filled"
-            | "already-modified"
-            | "already-rejected"
-            | "modify-restricted"
-            | "order-not-found"
-            | "conditional-order-not-found"
-            | "strategy-not-found" => Undone::Over(failure),
-            _ => Undone::Failed(failure),
-        };
-    }
 }
