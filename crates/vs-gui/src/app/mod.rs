@@ -259,7 +259,7 @@ impl App {
 
     /// Nothing that was prepared for one kind of money may be used with the other.
     fn mode_changed(&mut self) {
-        self.order.is_checking = false;
+        self.order.forget_question();
         if matches!(
             self.dialog,
             Some(Dialog::Ticket(_) | Dialog::Mode | Dialog::Rule(_) | Dialog::ResumeRule { .. })
@@ -269,9 +269,8 @@ impl App {
     }
 
     fn show_ticket(&mut self, ticket: vs_core::Ticket) {
-        self.order.is_checking = false;
-        // It may have come after the user changed something.
-        if ticket.mode != self.store.mode {
+        // It may come after the user has asked for something else, or has left.
+        if ticket.mode != self.store.mode || !self.order.takes(&ticket.draft) {
             return;
         }
         let state = ticket::State::new(ticket);
@@ -322,8 +321,7 @@ impl App {
             }
             Act::Search => self.open_search(),
             Act::Check(draft) => {
-                self.order.is_checking = true;
-                self.order.asked_at = ctx.input(|i| i.time);
+                self.order.ask(draft.clone(), ctx.input(|i| i.time));
                 self.service.send(Command::CheckOrder(draft));
             }
             Act::Explain(task) => self.explain(task),
@@ -719,6 +717,7 @@ impl App {
                 self.dialog = Some(dialog);
             } else {
                 sheet::closed(ctx);
+                self.order.forget_question();
             }
         }
         let acts = cx.acts;

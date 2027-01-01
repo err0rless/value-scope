@@ -34,7 +34,7 @@ struct State {
     tickets: RefCell<u64>,
     change: Cell<Option<fn(&mut Ticket)>>,
     is_live: Cell<bool>,
-    /// The assistant is still thinking.
+    /// What is asked isn't answered yet.
     is_thinking: Cell<bool>,
     /// Those of [`World::Live`].
     rules: RefCell<Vec<Rule>>,
@@ -78,7 +78,7 @@ impl Engine {
         self.0.sent.borrow_mut().clear();
     }
 
-    /// From now on questions to the assistant stay without an answer.
+    /// From now on questions to the assistant and about orders stay without an answer.
     pub fn think(&self) {
         self.0.is_thinking.set(true);
     }
@@ -129,6 +129,7 @@ impl Service for Engine {
         match (self.0.world, &command) {
             (World::Broken, Command::SetAi(settings)) => self.push(Event::AiSettings(*settings)),
             (World::Empty | World::Broken, _) => {}
+            (_, Command::CheckOrder(_)) if self.0.is_thinking.get() => {}
             (_, Command::AskAi(id, task)) if self.0.is_thinking.get() => {
                 self.push(Event::Ai(AiJob {
                     id: *id,

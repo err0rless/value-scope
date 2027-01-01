@@ -46,7 +46,9 @@ enum Kind {
 pub(super) struct State {
     /// The engine has been asked and hasn't answered yet.
     pub is_checking: bool,
-    pub asked_at: f64,
+    asked_at: f64,
+    /// What the user wants a ticket for. One for anything else comes too late.
+    asked: Option<OrderDraft>,
     /// Where the button is, as the ticket grows out of it.
     pub button: Option<Rect>,
     side: Side,
@@ -61,6 +63,7 @@ impl Default for State {
         Self {
             is_checking: false,
             asked_at: 0.0,
+            asked: None,
             button: None,
             side: Side::Buy,
             kind: Kind::Limit,
@@ -112,10 +115,32 @@ impl<'a> Subject<'a> {
 impl State {
     /// Another stock has other prices. What kind of order it is stays.
     pub fn start_over(&mut self, _symbol: &Symbol) {
-        self.is_checking = false;
+        self.forget_question();
         self.price.clear();
         self.shares.clear();
         self.dollars.clear();
+    }
+
+    /// The engine is asked for a ticket, and no other one is waited for.
+    pub fn ask(&mut self, draft: OrderDraft, time: f64) {
+        self.is_checking = true;
+        self.asked_at = time;
+        self.asked = Some(draft);
+    }
+
+    /// Whether a ticket for this is the one that is waited for. It is so only once.
+    pub fn takes(&mut self, draft: &OrderDraft) -> bool {
+        let is_it = self.asked.as_ref() == Some(draft);
+        if is_it {
+            self.forget_question();
+        }
+        is_it
+    }
+
+    /// The user doesn't want a ticket any more.
+    pub fn forget_question(&mut self) {
+        self.is_checking = false;
+        self.asked = None;
     }
 
     /// An order that is on its way must not be made again by mistake.

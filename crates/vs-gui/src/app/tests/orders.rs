@@ -242,6 +242,46 @@ fn a_ticket_never_outlives_its_kind_of_money() {
     assert_eq!(hand.confirmed(), 0);
 }
 
+/// An answer may come after the user has gone on to something else.
+#[test]
+fn only_the_ticket_that_was_asked_for_last_is_shown() {
+    const ASK: &str = "click 주문 가능 금액의 50%; rest; click 주문 확인; rest";
+    let answer = |hand: &mut Hand, draft: &vs_core::OrderDraft| {
+        let ticket = hand.engine.live_ticket(draft);
+        hand.engine.push(vs_core::Event::Ticket(Box::new(ticket)));
+        hand.rest();
+    };
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    hand.play(&format!("open NVDA; {ASK}"));
+    hand.play("open AAPL");
+    let nvidia = hand.drafts()[0].clone();
+    answer(&mut hand, &nvidia);
+    assert!(hand.app().dialog.is_none());
+    hand.play(ASK);
+    let apple = hand.drafts()[1].clone();
+    let other = vs_core::OrderDraft {
+        size: OrderSize::Shares(dec!(77)),
+        ..apple.clone()
+    };
+    answer(&mut hand, &other);
+    assert!(hand.app().dialog.is_none());
+    answer(&mut hand, &apple);
+    assert!(hand.has(PULL));
+    // It would change what is about to be confirmed.
+    answer(&mut hand, &other);
+    assert!(hand.has(PULL) && !hand.texts().iter().any(|t| t.contains("77주")));
+    // Nobody waits for another one once the sheet is closed.
+    hand.play("key Escape; rest");
+    answer(&mut hand, &apple);
+    assert!(hand.app().dialog.is_none());
+    hand.play("tickets over; click 주문 확인; rest");
+    answer(&mut hand, &apple);
+    hand.play("click 다시 확인하기; key Escape; rest");
+    answer(&mut hand, &apple);
+    assert!(hand.app().dialog.is_none());
+}
+
 #[test]
 fn a_price_of_the_book_is_taken_over() {
     let mut hand = Hand::new(World::Sample);

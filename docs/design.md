@@ -92,6 +92,7 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 - **Real money only moves by sliding.** Sending a live order, turning live trading on, and starting a live rule need a knob to be pulled to the other end. No click, double click or Enter key does it. With the keyboard it takes five presses of the right arrow key.
 - `모두 중지` and `Ctrl+Shift+X` work whenever there is something with real money to stop, whatever the mode is, and above every sheet too.
 - The second click of a double click is ignored where something new has appeared under the pointer.
+- Only the ticket that was asked for last is shown, once. One that comes after the user has asked for something else or has left changes nothing on the screen.
 
 ## The assistant
 
