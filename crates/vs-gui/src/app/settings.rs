@@ -235,7 +235,7 @@ fn toss_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 /// Leads to the question whether a key shall be deleted.
 fn forget_button(ui: &mut Ui, name: &str) -> bool {
     let button = Button::new("키 삭제").named(name).icon(Icon::Trash);
-    button.emphasis(Emphasis::Quiet).show(ui).clicked()
+    button.show(ui).clicked()
 }
 
 fn web_button(ui: &mut Ui, cx: &mut Cx, text: &str, address: &str) {
