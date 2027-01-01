@@ -5,11 +5,14 @@
 | `vs-core` | Data types, `Command` and `Event`, the `Store`, samples. No network, no clock-driven work | – |
 | `vs-toss` | Toss Securities Open API, order checks, paper trading, rules, the credential store | `vs-core` |
 | `vs-data` | News, filings (OpenDART, SEC EDGAR), fundamentals and their ratios | `vs-core` |
-| `vs-gui` | The window, and the engine that joins the two above behind one `Service` | all |
+| `vs-engine` | Joins the two above behind one `Service`: routes commands, merges notices with filings and news with notable stocks | `vs-core`, `vs-data` |
+| `vs-gui` | The window. `main.rs` starts the broker and the engine | all |
 
 ## How the screen and the engine talk
 
 The screen sends a `Command` with `Service::send` and picks up `Event`s with `Service::poll` once per frame. Both return at once. `Store::apply` keeps what an event says, and the screen only draws the store. Tickets and messages come back from `apply`, as they are for the screen itself.
+
+`vs-data` and `vs-toss` don't know each other. `vs-data` learns names, prices and holdings because the engine shows it the events of the broker.
 
 The engine runs on its own threads and wakes the window with a callback when there are events. The screen never waits for the network, and a slow source never holds up another.
 
