@@ -188,6 +188,24 @@ fn fonts() -> FontDefinitions {
         include_bytes!("../assets/fonts/Pretendard-SemiBold.otf"),
         &[FontFamily::Name("semibold".into())],
     );
+    // Headlines write countries and companies with Chinese characters, which Pretendard lacks.
+    #[cfg(windows)]
+    for (name, file, family) in [
+        ("others", "malgun.ttf", FontFamily::Proportional),
+        (
+            "others bold",
+            "malgunbd.ttf",
+            FontFamily::Name("semibold".into()),
+        ),
+    ] {
+        let windows = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
+        let path = std::path::Path::new(&windows).join("Fonts").join(file);
+        if let Ok(bytes) = std::fs::read(path) {
+            let data = Arc::new(FontData::from_owned(bytes));
+            fonts.font_data.insert(name.into(), data);
+            fonts.families.entry(family).or_default().push(name.into());
+        }
+    }
     fonts
 }
 
