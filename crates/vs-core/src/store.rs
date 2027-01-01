@@ -1,0 +1,127 @@
+//! What the screen knows at the moment.
+
+use std::collections::HashMap;
+
+use crate::*;
+
+#[derive(Default)]
+pub struct Store {
+    pub links: HashMap<Source, Link>,
+    pub accounts: Vec<Account>,
+    pub account: Option<i64>,
+    /// The real account. `None` without a connection.
+    pub account_portfolio: Option<Portfolio>,
+    /// Made-up money.
+    pub paper_portfolio: Option<Portfolio>,
+    pub stocks: HashMap<Symbol, Stock>,
+    pub quotes: HashMap<Symbol, Quote>,
+    pub candles: HashMap<(Symbol, Interval), (Vec<Candle>, Origin)>,
+    pub books: HashMap<Symbol, OrderBook>,
+    pub flows: HashMap<Symbol, Vec<Flow>>,
+    pub indicators: Vec<Indicator>,
+    pub fundamentals: HashMap<Symbol, Result<Fundamentals, String>>,
+    pub filings: HashMap<Symbol, Vec<Filing>>,
+    pub news: Vec<News>,
+    pub notable: Vec<Notable>,
+    pub found: Option<(String, Vec<Stock>)>,
+    pub watched: Vec<Symbol>,
+    pub orders: Vec<Order>,
+    pub rules: Vec<Rule>,
+    pub mode: TradeMode,
+    pub limits: Limits,
+}
+
+impl Store {
+    /// Keeps what an event says. Tickets and messages are for the screen and come back.
+    pub fn apply(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::Link(source, link) => {
+                self.links.insert(source, link);
+            }
+            Event::Accounts(accounts, chosen) => {
+                self.accounts = accounts;
+                self.account = chosen;
+            }
+            Event::Portfolio(portfolio) => match portfolio.mode {
+                TradeMode::Live => self.account_portfolio = Some(portfolio),
+                TradeMode::Paper => self.paper_portfolio = Some(portfolio),
+            },
+            Event::NoAccount => {
+                self.account_portfolio = None;
+                self.accounts.clear();
+                self.account = None;
+            }
+            Event::Stock(stock) => {
+                self.stocks.insert(stock.symbol.clone(), stock);
+            }
+            Event::Quote(quote) => {
+                self.quotes.insert(quote.symbol.clone(), quote);
+            }
+            Event::Candles(symbol, interval, candles, origin) => {
+                self.candles.insert((symbol, interval), (candles, origin));
+            }
+            Event::Book(book) => {
+                self.books.insert(book.symbol.clone(), book);
+            }
+            Event::Flows(symbol, flows) => {
+                self.flows.insert(symbol, flows);
+            }
+            Event::Indicators(indicators) => self.indicators = indicators,
+            Event::Fundamentals(f) => {
+                self.fundamentals.insert(f.symbol.clone(), Ok(*f));
+            }
+            Event::NoFundamentals(symbol, why) => {
+                self.fundamentals.insert(symbol, Err(why));
+            }
+            Event::Filings(symbol, filings) => {
+                self.filings.insert(symbol, filings);
+            }
+            Event::News(news) => self.news = news,
+            Event::Notable(notable) => self.notable = notable,
+            Event::Found(text, stocks) => self.found = Some((text, stocks)),
+            Event::Watched(symbols) => self.watched = symbols,
+            Event::Orders(orders) => self.orders = orders,
+            Event::Rules(rules) => self.rules = rules,
+            Event::Mode(mode) => self.mode = mode,
+            Event::Limits(limits) => self.limits = limits,
+            event @ (Event::Ticket(_) | Event::Message { .. }) => return Some(event),
+        }
+        None
+    }
+
+    pub fn link(&self, source: Source) -> &Link {
+        self.links.get(&source).unwrap_or(&Link::Missing)
+    }
+
+    pub fn name<'a>(&'a self, symbol: &'a Symbol) -> &'a str {
+        match self.stocks.get(symbol) {
+            Some(stock) => &stock.name,
+            None => symbol.as_str(),
+        }
+    }
+
+    /// What the home page is about: the real account if there is one, whatever the mode
+    /// of trading is.
+    pub fn portfolio(&self) -> Option<&Portfolio> {
+        self.account_portfolio
+            .as_ref()
+            .or(self.paper_portfolio.as_ref())
+    }
+
+    /// What orders of this mode work with.
+    pub fn portfolio_of(&self, mode: TradeMode) -> Option<&Portfolio> {
+        match mode {
+            TradeMode::Live => self.account_portfolio.as_ref(),
+            TradeMode::Paper => self.paper_portfolio.as_ref(),
+        }
+    }
+
+    pub fn holding(&self, symbol: &Symbol, mode: TradeMode) -> Option<&Holding> {
+        let holdings = &self.portfolio_of(mode)?.holdings;
+        holdings.iter().find(|h| h.symbol == *symbol)
+    }
+
+    pub fn is_watched(&self, symbol: &Symbol) -> bool {
+        self.watched.contains(symbol)
+    }
+}

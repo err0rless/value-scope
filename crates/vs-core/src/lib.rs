@@ -1,0 +1,27 @@
+//! What every part of the app agrees on: the data, and how the screen and the engine talk.
+//!
+//! The screen sends a [`Command`] through a [`Service`] and gets [`Event`]s back, which a
+//! [`Store`] keeps. Nothing here uses the network.
+
+pub mod auto;
+pub mod market;
+pub mod research;
+pub mod sample;
+pub mod service;
+pub mod store;
+pub mod trade;
+
+pub use auto::*;
+pub use market::*;
+pub use research::*;
+pub use service::*;
+pub use store::*;
+pub use trade::*;
+
+pub use chrono;
+pub use rust_decimal::{self, Decimal};
+
+/// The name on screen. Everything that shows it reads it from here.
+pub const APP_NAME: &str = "ValueScope";
+/// Used in folders, the credential store and requests. Never contains anything personal.
+pub const APP_ID: &str = "value-scope";
