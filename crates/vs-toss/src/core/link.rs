@@ -144,16 +144,22 @@ impl Core {
             return self.problem("키를 삭제하지 못함", &why);
         }
         self.trial = None;
-        let running = self.kept.iter();
-        let running = running.filter(|k| k.rule.state == RuleState::Watching);
-        let running = running.count();
+        let orders = self.journal.open_orders(self.now()).count();
+        let rules = self.kept.iter().map(|k| k.rule.state);
+        let rules = rules.filter(|s| *s == RuleState::Watching).count();
         self.enter_samples(Link::Missing);
-        if running > 0 {
+        let left = [("미체결 주문", orders, "건"), ("규칙", rules, "개")];
+        let left = left.iter().filter(|(_, count, _)| *count > 0);
+        let left: Vec<String> = left
+            .map(|(what, count, unit)| format!("{what} {count}{unit}"))
+            .collect();
+        if !left.is_empty() {
             let text = format!(
-                "토스증권에 등록한 규칙 {running}개는 키를 삭제해도 계속 작동합니다. 멈추려면 \
-                 토스증권 앱에서 조건주문과 전략을 삭제해 주세요."
+                "{}. 키를 삭제해도 토스증권에서 계속 작동합니다. 멈추려면 토스증권 앱에서 취소해 \
+                 주세요.",
+                left.join(", ")
             );
-            self.problem("실거래 규칙이 남아 있음", &text);
+            self.problem("실거래가 남아 있음", &text);
         }
     }
 

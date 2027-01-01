@@ -179,6 +179,14 @@ impl Journal {
         })
     }
 
+    /// For an order that exists in any case, so it has to be known even if it can't be written
+    /// down. Whether it is on the disk, too.
+    pub fn keep(&mut self, entry: Entry) -> bool {
+        let now = entry.at;
+        self.entries.push(entry);
+        self.write(now).is_ok()
+    }
+
     /// Whether the change is on the disk, too. If not, it is written with the next one.
     /// Until then the files say less than what is known, which is the safe side.
     pub fn change(&mut self, key: &str, now: Time, act: impl FnOnce(&mut Entry)) -> bool {
@@ -209,6 +217,13 @@ impl Journal {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// Orders that can still be open. Each is for one day, so older ones are over in any case.
+    pub fn open_orders(&self, now: Time) -> impl Iterator<Item = &Entry> {
+        let oldest = now - Duration::days(2);
+        let orders = self.entries.iter().filter(|e| e.order().is_some());
+        orders.filter(move |e| !e.is_over && e.at > oldest)
     }
 
     pub fn get(&self, key: &str) -> Option<&Entry> {
@@ -373,6 +388,24 @@ pub mod tests {
         assert!(journal.entries().is_empty());
         let (mut journal, _) = Journal::load(Folder(None), at(NOON));
         assert!(journal.add(entry("a", NOON, dec!(5))).is_err());
+        // What exists already is another matter.
+        assert!(!journal.keep(entry("b", NOON, dec!(5))));
+        assert_eq!(journal.usage(at(NOON)).orders, 1);
+    }
+
+    #[test]
+    fn an_order_can_only_be_open_for_a_day() {
+        let dir = scratch();
+        let (mut journal, _) = open(&dir);
+        journal
+            .add(entry("old", "2026-06-30T09:00:00+09:00", dec!(5)))
+            .unwrap();
+        for key in ["over", "open"] {
+            journal.add(entry(key, NOON, dec!(5))).unwrap();
+        }
+        journal.change("over", at(NOON), |e| e.is_over = true);
+        let open = journal.open_orders(at(NOON)).map(|e| e.key.as_str());
+        assert_eq!(open.collect::<Vec<_>>(), ["open"]);
     }
 
     #[test]

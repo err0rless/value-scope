@@ -43,6 +43,8 @@ const HISTORY: usize = 30;
 const LARGE: Decimal = dec!(100_000_000);
 /// Seconds until a new registration has to be in the list.
 const GRACE: u32 = 10;
+/// Seconds between two looks at a strategy that is making its order.
+const SOON: u32 = 3;
 const PAGES: usize = 10;
 /// Strategies whose rules are asked for in one go.
 const TREES: usize = 10;
@@ -64,6 +66,9 @@ pub struct Kept {
     /// It is being deleted at the broker.
     #[serde(skip)]
     is_leaving: bool,
+    /// The broker is making its order.
+    #[serde(skip)]
+    is_ordering: bool,
     /// Everything was stopped, but it couldn't be deleted or may have ordered before.
     #[serde(default)]
     is_unwanted: bool,
@@ -250,6 +255,7 @@ impl Core {
                 worth: entry.counted,
                 since: None,
                 is_leaving: false,
+                is_ordering: false,
                 is_unwanted: entry.is_unwanted,
                 noted: None,
             });
@@ -676,6 +682,7 @@ impl Core {
                 worth,
                 since: None,
                 is_leaving: false,
+                is_ordering: false,
                 is_unwanted: false,
                 noted: None,
             });
@@ -856,8 +863,11 @@ impl Core {
                     Some(listed)
                 });
                 let listed: Vec<Listed> = listed.collect();
-                core.follow_runs(account, &answer.runs);
+                let is_ordering = core.follow_runs(account, &answer.runs);
                 core.follow_rules(account, asked, &listed, answer.is_whole, true);
+                if is_ordering {
+                    core.settle_for(Task::Strategies, SOON);
+                }
                 core.registry.strategies = core.foreign(listed);
                 core.tell_odd();
             },
@@ -942,6 +952,15 @@ impl Core {
                 self.end_rule(id, RuleState::Done, "조건을 충족해 주문을 보냈습니다.");
                 self.rule_ordered(kept, &found.orders);
             }
+            (RuleState::Failed, _) => {
+                let why = "조건주문이 끝났지만 만들어진 주문이 없습니다. 토스증권 앱에서 이유를 \
+                           확인해 주세요.";
+                self.end_rule(id, RuleState::Failed, why);
+                let text = format!("{}: {why}", title(&kept.rule.draft));
+                self.problem("규칙 실행 실패", &text);
+            }
+            // Its order comes first.
+            (RuleState::Expired, _) if kept.is_ordering => {}
             (RuleState::Expired, _) => {
                 self.end_rule(
                     id,
@@ -993,8 +1012,10 @@ impl Core {
     }
 
     /// What strategies did. They would go on every day, but a rule of this app is for one
-    /// order, so it is deleted after that.
-    fn follow_runs(&mut self, account: i64, runs: &HashMap<String, Vec<Run>>) {
+    /// order, so it is deleted after that. Whether one of them is making its order just now.
+    fn follow_runs(&mut self, account: i64, runs: &HashMap<String, Vec<Run>>) -> bool {
+        let today = self.now().date_naive();
+        let mut is_any_ordering = false;
         let mine = self.kept.iter().filter(|k| k.account == account);
         for kept in mine.cloned().collect::<Vec<_>>() {
             let (Some(Remote::Strategy(remote)), false) = (&kept.remote, kept.is_leaving) else {
@@ -1011,16 +1032,30 @@ impl Core {
                 self.note_trouble(&id, runs);
                 continue;
             };
+            // Without its id the order would neither count for the limits nor be canceled when
+            // everything stops. And without the strategy it might never be made.
+            let is_new = today - run.date <= chrono::Duration::days(2);
+            let is_ordering = run.is_ordering && is_new;
+            if let Some(kept) = self.kept_rule(&id) {
+                kept.is_ordering = is_ordering;
+            }
+            if is_ordering {
+                is_any_ordering = true;
+                continue;
+            }
             let day = run.date.format("%-m월 %-d일");
-            let (state, text) = match &run.trouble {
-                Some(why) if run.orders.is_empty() => (
+            let (state, text) = if run.orders.is_empty() {
+                let why = run.trouble.as_deref();
+                let why = why.unwrap_or("토스증권 앱에서 주문 내역을 확인해 주세요.");
+                (
                     RuleState::Failed,
                     format!("{day}에 조건을 충족했지만 주문하지 못했습니다: {why}"),
-                ),
-                _ => (
+                )
+            } else {
+                (
                     RuleState::Done,
                     format!("{day}에 조건을 충족해 주문을 보냈습니다."),
-                ),
+                )
             };
             let now = self.now();
             if let Some(kept) = self.kept_rule(&id) {
@@ -1037,6 +1072,7 @@ impl Core {
             }
             self.retire(&id);
         }
+        is_any_ordering
     }
 
     /// Deletes a strategy that has done its work.
@@ -1308,7 +1344,8 @@ impl Core {
         let (mut trouble, mut fill) = (None, None);
         if quantity <= Decimal::ZERO {
             trouble = Some("주문할 수 있는 돈이나 수량이 없습니다.".to_owned());
-        } else if ledger.has_open(&draft.symbol, other) {
+        } else if draft.trigger.is_daily() && ledger.has_open(&draft.symbol, other) {
+            // The broker refuses that to strategies, but not to conditional orders.
             trouble = Some("반대 방향의 미체결 주문이 있습니다.".to_owned());
         } else {
             let order = OrderDraft {

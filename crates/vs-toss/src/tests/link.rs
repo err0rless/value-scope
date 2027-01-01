@@ -184,15 +184,18 @@ fn without_keys_the_samples_come_back_and_paper_money_is_kept_apart() {
 }
 
 #[test]
-fn rules_that_go_on_without_keys_are_mentioned() {
+fn what_goes_on_without_keys_is_mentioned() {
     let screen = Screen::live();
     let trigger = Trigger::PriceAtMost(dec!(190));
     let draft = rule("남는 규칙", "AAPL", trigger, vs_core::Side::Buy, 1);
     screen.send(Command::CreateRule(draft));
     screen.hear("규칙 등록");
+    screen.order(buy("NVDA", dec!(140), 1));
+    screen.hear("주문 접수");
     screen.send(Command::DeleteTossKeys);
     screen.hear(
-        "실거래 규칙이 남아 있음: 토스증권에 등록한 규칙 1개는 키를 삭제해도 계속 작동합니다",
+        "실거래가 남아 있음: 미체결 주문 1건, 규칙 1개. 키를 삭제해도 토스증권에서 계속 \
+         작동합니다",
     );
     assert_eq!(screen.seen().store.mode, TradeMode::Paper);
     assert_eq!(screen.server.world().conditionals.len(), 1);
@@ -310,7 +313,7 @@ fn another_account_has_its_own_money_and_orders() {
     assert_eq!(accounts, [Some("3".into()), Some("7".into())]);
     // Stopping reaches the orders of both.
     screen.send(Command::StopAll);
-    screen.hear("실거래 주문 2건을 취소했습니다");
+    screen.hear("실거래 주문 2건의 취소를 요청했습니다");
     // The choice is kept.
     screen.stop();
     screen.start();

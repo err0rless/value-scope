@@ -25,11 +25,11 @@ The app can spend real money. These rules come before convenience, speed and loo
 
 **The journal.** Everything that may reach the broker is written to two files before it is sent, and isn't sent if that fails. If both are damaged, nobody knows what was spent, and live orders are blocked until the next 8:00.
 
-**Stopping.** Orders that are on their way or whose answer was lost are canceled as soon as they turn up. Orders and rules that were made elsewhere stay, and the app says how many there are.
+**Stopping.** Orders that are on their way or whose answer was lost are canceled as soon as they turn up. A cancellation is only a request: if the exchange refuses it later, the order is shown as open again and the user is told. Orders and rules that were made elsewhere stay, and the app says how many there are.
 
 **Pausing.** The API can't pause a rule. So the app deletes it at the broker and keeps it. To start it again is to register it anew, with all checks and only in live mode.
 
-**Daily rules** are strategies of the broker, which go on every day. A rule of the app is for one order: its strategy only orders while the number of shares is what it was at the start, and is deleted after its order.
+**Daily rules** are strategies of the broker, which go on every day. A rule of the app is for one order: its strategy only orders while the number of shares is what it was at the start, and is deleted as soon as its order has an id.
 
 **Paper.** There is a ledger for real prices and another one for samples, so the prices of one never touch the other. Where it isn't clear what would have happened at the exchange, the worse is assumed. Rules on paper only work while the app runs.
 

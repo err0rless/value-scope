@@ -222,6 +222,26 @@ fn a_daily_rule_is_looked_at_once_a_day() {
 }
 
 #[test]
+fn a_daily_rule_doesnt_order_against_an_open_order() {
+    let screen = Screen::samples();
+    screen.order(buy("KO", dec!(50), 1));
+    screen.hear("모의 주문 접수");
+    let trigger = Trigger::RsiAtMost {
+        period: 14,
+        value: dec!(99),
+    };
+    screen.send(Command::CreateRule(rule(
+        "rsi",
+        "KO",
+        trigger,
+        Side::Sell,
+        1,
+    )));
+    screen.hear("반대 방향의 미체결 주문이 있습니다");
+    screen.wait_rule("rsi", RuleState::Failed);
+}
+
+#[test]
 fn live_mode_needs_a_connection() {
     let screen = Screen::samples();
     screen.send(Command::SetMode(TradeMode::Live));

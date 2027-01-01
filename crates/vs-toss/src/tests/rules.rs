@@ -472,6 +472,66 @@ fn a_strategy_is_deleted_after_its_order() {
 }
 
 #[test]
+fn a_strategy_that_is_still_ordering_isnt_over() {
+    let screen = Screen::live();
+    create(&screen, cross("접수 중"));
+    let run = |orders: Value| {
+        json!({"runDate": "2026-07-02", "status": "TRIGGERED", "reason": null,
+            "orders": orders})
+    };
+    let of = |id: Value, status: &str| {
+        json!([{"orderId": id, "symbol": "AAPL", "orderSide": "BUY", "status": status,
+            "reason": null}])
+    };
+    let id = screen.server.world().strategies[0]["strategyId"].clone();
+    let id = id.as_str().unwrap().to_owned();
+    let path = format!("{STRATEGIES}/{id}/runs");
+    for orders in [json!([]), of(Value::Null, "ORDERING")] {
+        let mut world = screen.server.world();
+        world.runs.insert(id.clone(), vec![run(orders)]);
+        let before = world.calls("GET", &path).len();
+        drop(world);
+        screen.server.wait("two more looks", |w| {
+            w.calls("GET", &path).len() > before + 2
+        });
+        screen.wait_rule("접수 중", RuleState::Watching);
+    }
+    // Without the strategy the order might never have been made.
+    assert_eq!(deleted(&screen, STRATEGIES), 0);
+    let mut world = screen.server.world();
+    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
+    let made = order(&world, "at-last", body);
+    world.orders.push(made);
+    let orders = of(json!("at-last"), "ORDERED");
+    world.runs.insert(id, vec![run(orders)]);
+    drop(world);
+    screen.wait_rule("접수 중", RuleState::Done);
+    screen.wait("the order", |s| {
+        s.order("at-last")
+            .is_some_and(|o| o.rule.as_deref() == Some("접수 중"))
+    });
+    screen
+        .server
+        .wait("the end", |w| w.strategies[0]["status"] == "DELETED");
+}
+
+#[test]
+fn a_conditional_order_that_ends_without_an_order_has_failed() {
+    let screen = Screen::live();
+    create(&screen, dip("빈손", dec!(190)));
+    // The id of its order comes a moment later.
+    screen.server.world().conditionals[0]["status"] = json!("ORDERED");
+    for _ in 0..3 {
+        screen.rest();
+    }
+    screen.wait_rule("빈손", RuleState::Watching);
+    screen.server.world().conditionals[0]["status"] = json!("COMPLETED");
+    screen.hear("규칙 실행 실패: '빈손': 조건주문이 끝났지만 만들어진 주문이 없습니다");
+    screen.wait_rule("빈손", RuleState::Failed);
+    assert!(!screen.seen().has_told("주문을 보냈습니다"));
+}
+
+#[test]
 fn a_strategy_that_couldnt_order_says_why() {
     let screen = Screen::live();
     create(&screen, cross("돈 없음"));
@@ -701,6 +761,23 @@ fn a_rule_on_paper_stays_here_and_waits_for_the_regular_session() {
             .iter()
             .all(|s| s.method == "GET" || s.path == "/oauth2/token")
     );
+}
+
+#[test]
+fn a_price_rule_on_paper_goes_off_beside_an_order_of_the_other_side() {
+    let screen = Screen::connected();
+    screen.order(buy("AAPL", dec!(201), 3));
+    wait_shares(&screen, dec!(3));
+    screen.order(buy("AAPL", dec!(150), 1));
+    screen.hear("모의 주문 접수");
+    let trigger = Trigger::PriceAtLeast(dec!(210));
+    let draft = rule("비싸게 팔기", "AAPL", trigger, Side::Sell, 2);
+    screen.send(Command::CreateRule(draft));
+    screen.wait_rule("비싸게 팔기", RuleState::Watching);
+    let higher = ("AAPL".to_owned(), dec!(215));
+    screen.server.world().prices.extend([higher]);
+    screen.wait_rule("비싸게 팔기", RuleState::Done);
+    wait_shares(&screen, dec!(1));
 }
 
 #[test]

@@ -362,14 +362,17 @@ pub struct Listed {
 pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -> Option<Listed> {
     let first = v.field("first");
     let second = v.field("second");
+    let orders = [first, second].into_iter().flatten();
+    let orders = orders.filter_map(|leg| leg.text("triggeredOrderId"));
+    let orders: Vec<String> = orders.map(Into::into).collect();
     let state = match v.text("status").unwrap_or_default() {
         "PAUSED" => RuleState::Paused,
-        "ORDERED" | "COMPLETED" => RuleState::Done,
+        "ORDERED" | "COMPLETED" if !orders.is_empty() => RuleState::Done,
+        // The documents don't say why one ends without an order.
+        "COMPLETED" => RuleState::Failed,
         "EXPIRED" => RuleState::Expired,
         _ => RuleState::Watching,
     };
-    let orders = [first, second].into_iter().flatten();
-    let orders = orders.filter_map(|leg| leg.text("triggeredOrderId"));
     let draft = || {
         let (first, symbol) = (first?, Symbol::new(v.text("symbol")?));
         let at = first.number("triggerPrice")?;
@@ -421,7 +424,7 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
         // Those just disappear from the list.
         is_deleted: false,
         created: v.time("createdAt")?,
-        orders: orders.map(Into::into).collect(),
+        orders,
     })
 }
 
@@ -517,6 +520,8 @@ pub struct Run {
     pub date: NaiveDate,
     /// It has ordered something, or tried to.
     pub is_triggered: bool,
+    /// It isn't done with that, so there may be orders whose ids aren't known yet.
+    pub is_ordering: bool,
     pub orders: Vec<String>,
     /// Why nothing came of it.
     pub trouble: Option<String>,
@@ -532,11 +537,13 @@ pub fn read_runs(result: &Value) -> Vec<Run> {
             _ => return None,
         };
         let orders = v.list("orders");
-        let failed = orders.iter().filter(|o| o.text("status") == Some("FAILED"));
-        let failed = failed.filter_map(reason).next();
+        let is_failure = |o: &&Value| o.text("status") == Some("FAILED");
+        let failed = orders.iter().filter(is_failure).filter_map(reason).next();
+        let is_settled = |o: &Value| is_failure(&o) || o.text("orderId").is_some();
         Some(Run {
             date: v.date("runDate")?,
             is_triggered,
+            is_ordering: is_triggered && (orders.is_empty() || !orders.iter().all(is_settled)),
             orders: orders
                 .iter()
                 .filter_map(|o| o.text("orderId"))
@@ -808,7 +815,14 @@ mod tests {
         v["first"]["triggerPrice"] = json!("210");
         let trigger = read(&v).draft.unwrap().trigger;
         assert_eq!(trigger, Trigger::PriceAtLeast(dec!(210)));
-        v["status"] = json!("COMPLETED");
+        for (status, state) in [
+            ("ORDERING", RuleState::Watching),
+            ("ORDERED", RuleState::Watching),
+            ("COMPLETED", RuleState::Failed),
+        ] {
+            v["status"] = json!(status);
+            assert_eq!(read(&v).state, state, "{status} without an order");
+        }
         v["first"]["triggeredOrderId"] = json!("order-9");
         let listed = read(&v);
         assert_eq!(
@@ -885,5 +899,22 @@ mod tests {
         assert_eq!(runs[0].orders, ["o"]);
         assert!(runs[1].is_triggered && runs[1].trouble.as_deref() == Some("부족합니다."));
         assert!(!runs[2].is_triggered && runs[2].trouble.is_some());
+        assert!(!runs.iter().any(|r| r.is_ordering));
+    }
+
+    #[test]
+    fn an_order_without_an_id_is_still_being_made() {
+        let is_ordering = |orders: Value| {
+            let run = json!({"runDate": "2026-11-26", "status": "TRIGGERED", "orders": orders});
+            read_runs(&json!({"runs": [run]}))[0].is_ordering
+        };
+        let made = json!({"orderId": "o", "status": "ORDERED"});
+        let failed = json!({"orderId": null, "status": "FAILED"});
+        assert!(!is_ordering(json!([made, failed])));
+        for status in ["ORDERING", "SCHEDULED", "SOMETHING_NEW"] {
+            let waiting = json!({"orderId": null, "status": status});
+            assert!(is_ordering(json!([made, waiting])), "{status}");
+        }
+        assert!(is_ordering(json!([])));
     }
 }

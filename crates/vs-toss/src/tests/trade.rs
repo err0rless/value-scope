@@ -457,6 +457,69 @@ fn a_cancellation_that_comes_too_late_says_so() {
     screen.hear("없거나 이미 끝난 주문");
 }
 
+/// An open order whose next cancellation is taken, but nothing comes of it at first.
+fn stubborn(screen: &Screen) -> String {
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.hear("주문 접수");
+    let mut world = screen.server.world();
+    let id = world.orders[0].id.clone();
+    let path = format!("{ORDERS}/{id}/cancel");
+    let taken = json!({"result": {"orderId": "cancel-9"}});
+    world.trouble("POST", &path, Act::Say(200, taken), 1);
+    drop(world);
+    screen.wait("the id of the broker", |s| s.order(&id).is_some());
+    id
+}
+
+#[test]
+fn a_cancellation_that_the_exchange_refuses_later_is_told() {
+    let screen = Screen::live();
+    let id = stubborn(&screen);
+    let state = |s: &super::screen::Seen| s.order(&id).unwrap().state;
+    screen.send(Command::StopAll);
+    screen.hear("실거래 주문 1건의 취소를 요청했습니다");
+    screen.wait("the request", |s| state(s) == OrderState::Canceling);
+    // The refusal is a record of its own, and the order is as it was.
+    let mut world = screen.server.world();
+    let mut record = world.orders[0].clone();
+    record.id = "cancel-9".into();
+    record.client = None;
+    record.status = "CANCEL_REJECTED".into();
+    world.orders.push(record);
+    drop(world);
+    screen.hear(
+        "주문을 취소하지 못함: 종목 AAPL 매수 1주, 지정가 $190.00: 거래소가 취소를 받아들이지 \
+         않아",
+    );
+    screen.wait("the open order", |s| state(s) == OrderState::Pending);
+    assert!(screen.seen().order("cancel-9").is_none());
+    // It is told once, and can be tried again.
+    screen.rest();
+    let told = screen.seen().messages();
+    let told = told.iter().filter(|m| m.contains("받아들이지 않아"));
+    assert_eq!(told.count(), 1);
+    screen.send(Command::CancelOrder(id.clone()));
+    screen.hear("주문 취소: 종목 AAPL 매수 1주");
+    screen.wait("the end", |s| state(s) == OrderState::Canceled);
+}
+
+#[test]
+fn a_cancellation_may_take_its_time() {
+    let screen = Screen::live();
+    let id = stubborn(&screen);
+    screen.send(Command::CancelOrder(id.clone()));
+    screen.server.world().orders[0].status = "PENDING_CANCEL".into();
+    for _ in 0..3 {
+        screen.rest();
+    }
+    let seen = screen.seen();
+    assert_eq!(seen.order(&id).unwrap().state, OrderState::Canceling);
+    assert!(!seen.has_told("취소하지 못함"));
+    drop(seen);
+    screen.server.world().orders[0].status = "CANCELED".into();
+    screen.hear("주문 취소: 종목 AAPL 매수 1주");
+}
+
 #[test]
 fn stopping_everything_cancels_what_it_can_and_tells_the_rest() {
     let screen = Screen::live();
@@ -496,7 +559,7 @@ fn stopping_everything_cancels_what_it_can_and_tells_the_rest() {
         .into_iter()
         .find(|m| m.contains("일부를 중지하지 못함"))
         .unwrap();
-    assert!(text.contains("실거래 주문 1건을 취소"), "{text}");
+    assert!(text.contains("실거래 주문 1건의 취소를 요청"), "{text}");
     assert!(
         text.contains("종목 AAPL 매수 1주, 지정가 $190.00"),
         "{text}"
@@ -525,7 +588,7 @@ fn an_order_on_its_way_is_taken_back_when_everything_stops() {
         .server
         .wait("the order", |w| !w.calls("POST", ORDERS).is_empty());
     screen.send(Command::StopAll);
-    screen.hear("전체 중지 전에 보낸 주문을 취소했습니다");
+    screen.hear("전체 중지 전에 보낸 주문의 취소를 요청했습니다");
     let world = screen.server.world();
     assert_eq!(world.orders.len(), 1);
     assert_eq!(world.orders[0].status, "CANCELED");

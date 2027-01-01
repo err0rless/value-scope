@@ -1,7 +1,7 @@
 //! Orders: checked, confirmed once, sent once and followed until they are over. The journal
 //! knows what was sent, and the lists of the broker say what became of it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,6 +34,9 @@ const PAGES: usize = 10;
 const SHOWN: usize = 300;
 /// Seconds after the last attempt, when whatever is in no list surely never arrived.
 const ARRIVAL: u32 = 120;
+/// Seconds after which an order that is still open wasn't canceled, although the broker has
+/// taken the request.
+const CANCEL: u32 = 10;
 /// The id of an entry for an order that the broker has made because of a rule.
 const AUTO: &str = "auto-";
 
@@ -78,8 +81,9 @@ pub struct Real {
     /// Newest first, those of the last days.
     orders: Vec<Placed>,
     commissions: HashMap<Country, Decimal>,
-    /// Orders that the broker has been asked to cancel.
-    canceling: HashSet<String>,
+    /// Orders that the broker has been asked to cancel, and since when it has the request.
+    /// The exchange can still refuse it.
+    canceling: HashMap<String, Option<Time>>,
 }
 
 impl Real {
@@ -134,6 +138,15 @@ fn describe(name: &str, draft: &OrderDraft) -> String {
         OrderPrice::Market => "시장가".into(),
     };
     format!("{name} {} {size}, {price}", side_word(draft.side))
+}
+
+fn drafted(order: &Placed) -> OrderDraft {
+    OrderDraft {
+        symbol: order.symbol.clone(),
+        side: order.side,
+        price: order.price,
+        size: order.size,
+    }
 }
 
 fn order_call(draft: &OrderDraft, key: &str, is_large: bool, account: i64) -> Call {
@@ -576,24 +589,41 @@ impl Core {
             let why = format!("{text}: 토스증권 앱에서 직접 취소해 주세요.");
             return self.problem(NOT_CANCELED, &why);
         };
-        self.real.canceling.insert(id.into());
-        let id = id.to_owned();
-        let call = cancel_call(&id, account);
-        self.undo(client, call, move |core, undone| {
-            match undone {
-                Undone::Done => {
-                    let text = format!("{text}: 전체 중지 전에 보낸 주문을 취소했습니다.");
-                    core.inform("주문 취소", &text);
-                }
-                Undone::Over(failure) | Undone::Failed(failure) => {
-                    core.real.canceling.remove(&id);
-                    let why = format!(
-                        "{text}: {} 토스증권 앱에서 주문 내역을 확인해 주세요.",
-                        failure.text()
-                    );
-                    core.problem(NOT_CANCELED, &why);
-                }
+        self.take_back(client, id, account, move |core, undone| match undone {
+            Undone::Done => {
+                let text = format!("{text}: 전체 중지 전에 보낸 주문의 취소를 요청했습니다.");
+                core.inform("주문 취소 요청", &text);
             }
+            Undone::Over(failure) | Undone::Failed(failure) => {
+                let why = format!(
+                    "{text}: {} 토스증권 앱에서 주문 내역을 확인해 주세요.",
+                    failure.text()
+                );
+                core.problem(NOT_CANCELED, &why);
+            }
+        });
+    }
+
+    /// Asks the broker to cancel an order. `then` gets to know whether it has taken the
+    /// request. What came of it is in the next lists.
+    fn take_back(
+        &mut self,
+        client: Arc<Client>,
+        id: &str,
+        account: i64,
+        then: impl FnOnce(&mut Self, Undone) + Send + 'static,
+    ) {
+        self.real.canceling.insert(id.into(), None);
+        self.stale.orders = true;
+        let (call, id) = (cancel_call(id, account), id.to_owned());
+        self.undo(client, call, move |core, undone| {
+            if undone == Undone::Done {
+                let now = core.now();
+                core.real.canceling.insert(id, Some(now));
+            } else {
+                core.real.canceling.remove(&id);
+            }
+            then(core, undone);
             core.stale.orders = true;
             core.hurry(&[Task::Orders, Task::Cash]);
         });
@@ -642,17 +672,11 @@ impl Core {
             );
             return self.problem(NOT_CANCELED, &why);
         };
-        self.real.canceling.insert(id.into());
-        self.stale.orders = true;
-        let key = id.to_owned();
-        self.undo(client, cancel_call(id, account), move |core, undone| {
-            // That it is canceled is told once the broker has done so.
+        self.take_back(client, id, account, |core, undone| {
+            // That it is canceled is told once it is.
             if let Undone::Over(failure) | Undone::Failed(failure) = undone {
-                core.real.canceling.remove(&key);
                 core.problem(NOT_CANCELED, &failure.text());
             }
-            core.stale.orders = true;
-            core.hurry(&[Task::Orders, Task::Cash]);
         });
     }
 
@@ -731,11 +755,7 @@ impl Core {
     }
 
     fn stop_orders(&mut self, tally: &Shared, now: Time) {
-        let entries: Vec<Entry> = {
-            let all = self.journal.entries().iter();
-            let open = all.filter(|e| !e.is_over && e.order().is_some());
-            open.cloned().collect()
-        };
+        let entries: Vec<Entry> = self.journal.open_orders(now).cloned().collect();
         let client = self.connected_client();
         let mut lost = 0;
         for entry in entries {
@@ -751,11 +771,9 @@ impl Core {
                 whole(tally).failed.push(text);
                 continue;
             };
-            self.real.canceling.insert(id.clone());
             whole(tally).left += 1;
             let tally = tally.clone();
-            let call = cancel_call(&id, entry.account);
-            self.undo(client, call, move |core, undone| {
+            self.take_back(client, &id, entry.account, move |core, undone| {
                 core.count(&tally, |tally| match &undone {
                     Undone::Done => tally.orders += 1,
                     Undone::Over(failure) => {
@@ -765,11 +783,6 @@ impl Core {
                         tally.failed.push(format!("{text} ({})", failure.text()));
                     }
                 });
-                if undone != Undone::Done {
-                    core.real.canceling.remove(&id);
-                }
-                core.stale.orders = true;
-                core.hurry(&[Task::Orders, Task::Cash]);
             });
         }
         if lost > 0 {
@@ -799,7 +812,7 @@ impl Core {
         }
         let mut text = String::from("모의투자로 전환하고 규칙을 멈췄습니다.");
         if tally.orders > 0 {
-            text += &format!(" 실거래 주문 {}건을 취소했습니다.", tally.orders);
+            text += &format!(" 실거래 주문 {}건의 취소를 요청했습니다.", tally.orders);
         }
         if tally.rules > 0 {
             text += &format!(" 토스증권에 등록한 규칙 {}개를 해제했습니다.", tally.rules);
@@ -939,8 +952,7 @@ impl Core {
             }
         }
         all.sort_by_key(|o| std::cmp::Reverse(o.at));
-        let is_open = |id: &String| all.iter().any(|o| o.id == *id && o.state.is_open());
-        self.real.canceling.retain(is_open);
+        self.end_cancels(asked, &all);
         self.find_lost(asked, lists.is_whole, &all);
         let gone: Vec<&String> = {
             let single = lists.single.iter().filter(|(_, order)| order.is_none());
@@ -949,6 +961,34 @@ impl Core {
         self.end_orders(asked, &all, &gone);
         self.real.orders = all;
         self.stale.orders = true;
+    }
+
+    /// Learns what became of the requests to cancel something.
+    fn end_cancels(&mut self, asked: Time, all: &[Placed]) {
+        let limit = self.span(CANCEL);
+        let mut left = Vec::new();
+        self.real.canceling.retain(|id, since| {
+            let Some(since) = *since else {
+                return true;
+            };
+            let mut open = all.iter().filter(|o| o.state.is_open());
+            let Some(order) = open.find(|o| o.id == *id) else {
+                return false;
+            };
+            let is_refused = order.state != OrderState::Canceling && asked - since > limit;
+            if is_refused {
+                left.push(order);
+            }
+            !is_refused
+        });
+        for order in left {
+            let text = describe(&self.market.name(&order.symbol), &drafted(order));
+            let why = format!(
+                "{text}: 거래소가 취소를 받아들이지 않아 주문이 그대로 남아 있습니다. 다시 \
+                 취소하거나 토스증권 앱에서 확인해 주세요."
+            );
+            self.problem(NOT_CANCELED, &why);
+        }
     }
 
     /// Looks for orders whose answer was lost.
@@ -1099,7 +1139,7 @@ impl Core {
             is_unwanted,
             note: None,
         };
-        if self.journal.add(entry).is_err() {
+        if !self.journal.keep(entry) {
             let why = "규칙이 낸 주문을 기록하지 못했습니다. 디스크 공간을 확인해 주세요.";
             self.problem("저장하지 못함", why);
         }
@@ -1124,7 +1164,7 @@ impl Core {
             let (id, state, note) = match &entry.fate {
                 Fate::Accepted(id) if entry.is_over || is_listed(id) => continue,
                 // It isn't in the list yet.
-                Fate::Accepted(id) if self.real.canceling.contains(id) => {
+                Fate::Accepted(id) if self.real.canceling.contains_key(id) => {
                     (id, OrderState::Canceling, None)
                 }
                 Fate::Accepted(id) => (id, OrderState::Pending, None),
@@ -1165,7 +1205,7 @@ impl Core {
 
     fn listed(&self, order: &Placed) -> Order {
         let entry = self.journal.of(&order.id);
-        let is_leaving = order.state.is_open() && self.real.canceling.contains(&order.id);
+        let is_leaving = order.state.is_open() && self.real.canceling.contains_key(&order.id);
         Order {
             id: order.id.clone(),
             mode: TradeMode::Live,
