@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     Color32, Context, CornerRadius, Id, LayerId, PaintCallback, PaintCallbackInfo, Painter, Rect,
-    Shadow, Shape, Stroke, StrokeKind, TextureHandle, ViewportId, layers::ShapeIdx, lerp, pos2,
+    Shadow, Shape, Stroke, StrokeKind, ViewportId, layers::ShapeIdx, lerp,
 };
 use eframe::egui_glow::{self, CallbackFn, ShaderVersion};
 use eframe::glow::{self, HasContext};
@@ -45,39 +45,40 @@ struct Cast {
 }
 
 impl Look {
-    /// Bars and buttons that float above the page.
+    /// Bars that float above the page. Deeper than the canvas, as white text has to stay
+    /// readable on it whatever scrolls by.
     pub const BAR: Self = Self {
-        radius: 28.0,
+        radius: 22.0,
         tint: theme::GLASS,
-        cover: 0.52,
-        limit: 0.26,
+        cover: 0.40,
+        limit: 0.335,
         clear: 0.0,
-        bend: 14.0,
+        bend: 15.0,
         zoom: 1.0,
-        glow: 1.5,
+        glow: 1.55,
         rim: 1.0,
         shadow: Cast {
-            blur: 26.0,
-            offset: 8.0,
-            alpha: 0.42,
+            blur: 24.0,
+            offset: 7.0,
+            alpha: 0.30,
         },
     };
     /// Larger ones hold more text and cover more.
     pub const PANEL: Self = Self {
-        radius: 26.0,
-        cover: 0.6,
+        radius: 24.0,
+        tint: theme::GLASS_SHEET,
+        cover: 0.66,
         ..Self::BAR
     };
     /// Dialogs, menus and messages lie above everything else.
     pub const SHEET: Self = Self {
-        radius: 30.0,
+        radius: 28.0,
         tint: theme::GLASS_SHEET,
-        cover: 0.74,
-        limit: 0.24,
+        cover: 0.72,
         shadow: Cast {
-            blur: 46.0,
-            offset: 18.0,
-            alpha: 0.55,
+            blur: 48.0,
+            offset: 20.0,
+            alpha: 0.42,
         },
         ..Self::BAR
     };
@@ -86,7 +87,7 @@ impl Look {
         shadow: Cast {
             blur: 30.0,
             offset: 10.0,
-            alpha: 0.5,
+            alpha: 0.38,
         },
         ..Self::SHEET
     };
@@ -99,31 +100,25 @@ impl Look {
         clear: 1.0,
         bend: 7.0,
         zoom: 0.86,
-        glow: 1.5,
-        rim: 1.5,
+        glow: 1.35,
+        rim: 1.25,
         shadow: Cast {
             blur: 9.0,
             offset: 2.0,
-            alpha: 0.35,
+            alpha: 0.26,
         },
+    };
+
+    /// A ruler on a chart. What lies under it has to stay at its height, so only the edges
+    /// bend.
+    const RULER: Self = Self {
+        bend: 5.0,
+        zoom: 1.0,
+        ..Self::LENS
     };
 
     pub const fn radius(self, radius: f32) -> Self {
         Self { radius, ..self }
-    }
-
-    /// Lies lower than larger ones.
-    pub const fn small(self) -> Self {
-        let shadow = Cast {
-            blur: 14.0,
-            offset: 3.0,
-            alpha: 0.3,
-        };
-        Self {
-            bend: 9.0,
-            shadow,
-            ..self
-        }
     }
 
     /// A weak one is flat and leaves what lies below it as it is.
@@ -163,14 +158,6 @@ pub fn capture(painter: &Painter) {
     }
 }
 
-/// Lets the panels of a window show a picture instead of what the window has behind them.
-pub fn put_on(painter: &Painter, behind: &TextureHandle) {
-    let window = painter.ctx().content_rect();
-    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    painter.image(behind.id(), window, whole, Color32::WHITE);
-    capture(painter);
-}
-
 /// Paints a panel. Its content comes on top.
 pub fn panel(painter: &Painter, rect: Rect, look: Look) {
     let slot = painter.add(Shape::Noop);
@@ -196,18 +183,27 @@ pub fn fill(painter: &Painter, slot: ShapeIdx, rect: Rect, look: Look) {
 /// Bends what has been painted right below it. `strength` goes from 0 to 1. It is not an
 /// opacity, as then everything below would be seen twice while the lens rises.
 pub fn lens(painter: &Painter, rect: Rect, radius: f32, strength: f32) {
+    bend(painter, rect, Look::LENS.radius(radius), strength);
+}
+
+/// A lens that leaves everything at its place, for reading a chart.
+pub fn ruler(painter: &Painter, rect: Rect, radius: f32, strength: f32) {
+    bend(painter, rect, Look::RULER.radius(radius), strength);
+}
+
+fn bend(painter: &Painter, rect: Rect, look: Look, strength: f32) {
     if strength <= 0.01 {
         return;
     }
     match find(painter.ctx()) {
         Some(glass) => {
-            let look = Look::LENS.radius(radius).strength(strength);
+            let look = look.strength(strength);
             painter.add(glass.shape(rect, look, painter.opacity(), true));
         }
         None => {
             let mut painter = painter.clone();
             painter.multiply_opacity(strength);
-            let round = CornerRadius::from(radius);
+            let round = CornerRadius::from(look.radius);
             let edge = Stroke::new(1.0, theme::RIM);
             painter.rect(rect, round, theme::FILL_PRESSED, edge, StrokeKind::Inside);
         }
@@ -305,7 +301,7 @@ impl Glass {
         Id::new(("glass", window))
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub fn works(&self) -> bool {
         !self.is_broken.load(Ordering::Relaxed)
     }
@@ -424,8 +420,8 @@ impl Picture {
     }
 }
 
-/// Area of a lens in pixels, enough for a knob on a screen with a scale of 300 %.
-const LENS: [i32; 2] = [512, 256];
+/// The picture below a lens grows in steps of this many pixels.
+const STEP: i32 = 128;
 
 /// Everything on the graphics card.
 struct Parts {
@@ -545,19 +541,26 @@ impl Parts {
         around: Rect,
     ) -> Result<(), String> {
         let gl = painter.gl();
-        if self.close.is_none() {
-            self.close = Some(Picture::new(gl, LENS)?);
-        }
-        let Some(close) = &self.close else {
-            return Ok(());
-        };
         let [width, height] = info.screen_size_px.map(|length| length as i32);
         let [left, bottom, right, top] = pixels(around, info).map(|x| x.round() as i32);
         let (left, bottom) = (left.clamp(0, width), bottom.clamp(0, height));
         let size = [
-            (right.min(width) - left).clamp(0, LENS[0]),
-            (top.min(height) - bottom).clamp(0, LENS[1]),
+            (right.min(width) - left).max(0),
+            (top.min(height) - bottom).max(0),
         ];
+        let known = self.close.as_ref().map_or([0; 2], |close| close.size);
+        if known[0] < size[0] || known[1] < size[1] || known[0] == 0 {
+            let larger = [0, 1].map(|i| {
+                let needed = known[i].max(size[i]).max(1);
+                (needed + STEP - 1) / STEP * STEP
+            });
+            if let Some(close) = self.close.replace(Picture::new(gl, larger)?) {
+                close.destroy(gl);
+            }
+        }
+        let Some(close) = &self.close else {
+            return Ok(());
+        };
         self.close_at = [left, bottom];
         // SAFETY: the area lies inside of both pictures.
         unsafe {
@@ -815,7 +818,7 @@ void main() {
     far /= u_shadow.x;
     float shade = u_shadow.z * exp(-3.2 * far * far);
     float line = outside / (1.6 * point);
-    shade = max(shade, 0.8 * u_shadow.z * exp(-line * line));
+    shade = max(shade, 0.9 * u_shadow.z * exp(-line * line));
 
     // The direction in which the surface falls off, and how steep it is there.
     vec2 fall = q.x > 0.0 && q.y > 0.0 ? normalize(q)
@@ -825,27 +828,41 @@ void main() {
     float slope = clamp(1.0 - depth / min(16.0 * point, u_shape.x), 0.0, 1.0);
     float bend = 1.0 - sqrt(1.0 - slope * slope);
 
-    vec2 at = middle + p * u_optics.y - fall * bend * u_optics.x;
-    at = (at - u_source.xy) / u_source.zw;
-    vec3 behind = mix(
-        texture(u_blurred, at).rgb,
-        texture(u_sharp, at).rgb,
-        max(u_shape.z, 0.35 * slope)
-    );
+    // Glass bends blue more than red, which shows where it is steep.
+    vec2 flat_at = middle + p * u_optics.y;
+    vec2 way = fall * bend * u_optics.x;
+    float soft = 1.0 - max(u_shape.z, 0.4 * slope);
+    vec3 behind;
+    for (int i = 0; i < 3; i++) {
+        vec2 at = flat_at - way * (0.88 + 0.12 * float(i));
+        at = (at - u_source.xy) / u_source.zw;
+        behind[i] = mix(texture(u_sharp, at)[i], texture(u_blurred, at)[i], soft);
+    }
     float light = dot(behind, vec3(0.2126, 0.7152, 0.0722));
     behind = max(mix(vec3(light), behind, u_optics.w), 0.0);
+    // What is darker than the limit passes as it is, what is brighter comes close to it.
     float most = max(behind.r, max(behind.g, behind.b));
-    behind *= u_shape.y / (u_shape.y + most);
+    float knee = 0.75 * u_shape.y;
+    float room = u_shape.y - knee;
+    float least = most < knee ? most : knee + room * (1.0 - exp((knee - most) / room));
+    behind *= least / max(most, 1e-4);
     vec3 glass = mix(behind, u_tint.rgb, u_tint.a);
 
     // Light from the upper left runs along the edge and leaves it on the other side.
     float facing = dot(fall, vec2(-0.45, 0.893));
-    float rim = 1.0 - smoothstep(0.3 * point, 1.3 * point, depth);
-    float shine = 0.09 + 0.24 * pow(max(facing, 0.0), 1.6) + 0.12 * pow(max(-facing, 0.0), 2.0);
-    glass += u_shape.w * (rim * shine + 0.035 * slope * slope * max(facing, 0.0));
+    float rim = 1.0 - smoothstep(0.3 * point, 1.35 * point, depth);
+    float shine = 0.13 + 0.42 * pow(max(facing, 0.0), 1.5) + 0.22 * pow(max(-facing, 0.0), 2.0);
+    float sheen = 0.05 * slope * slope * max(facing, 0.0) - 0.03 * slope * max(-facing, 0.0);
+    glass += u_shape.w * (rim * shine + sheen);
     glass += noise(gl_FragCoord.xy) / 255.0;
 
+    // It gathers in the shadow, as below a drop of water.
+    float below = max(-dot(fall, vec2(-0.3, 0.954)), 0.0);
+    float ring = (outside - 4.5 * point) / (4.0 * point);
+    float leak = 0.055 * u_shape.w * below * below * exp(-ring * ring) * step(0.0, outside);
+
     float cover = inside + shade * (1.0 - inside);
-    color = vec4(glass * inside, cover) * u_window.w;
+    vec3 caught = leak * vec3(0.78, 1.0, 0.94);
+    color = vec4(glass * inside + caught * (1.0 - inside), cover) * u_window.w;
 }
 ";

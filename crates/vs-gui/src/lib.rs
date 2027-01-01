@@ -1,0 +1,124 @@
+//! The window of ValueScope.
+//!
+//! [`run`] opens it with an engine, which is any [`Service`](vs_core::Service).
+
+mod app;
+mod chart;
+mod format;
+pub mod logo;
+#[cfg(windows)]
+mod platform;
+mod theme;
+mod ui;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+pub use app::{App, Page};
+use eframe::egui::{Context, IconData, OpenUrl, ViewportBuilder};
+use vs_core::chrono::{FixedOffset, Utc};
+use vs_core::{APP_NAME, Service, Time};
+
+/// The size of the window at the start, and the smallest one in which everything fits.
+const SIZE: [f32; 2] = [1360.0, 860.0];
+pub const LEAST: [f32; 2] = [1080.0, 680.0];
+
+/// Opens the window and returns when it has been closed. `engine` gets the context, as it
+/// wakes the window with `request_repaint` when there are events.
+pub fn run(engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static) -> eframe::Result {
+    let icon = logo::paint(64);
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_app_id(vs_core::APP_ID)
+            .with_icon(IconData {
+                rgba: icon,
+                width: 64,
+                height: 64,
+            })
+            .with_inner_size(SIZE)
+            .with_min_inner_size(LEAST),
+        centered: true,
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(|cc| {
+            let service = engine(&cc.egui_ctx);
+            Ok(Box::new(App::new(cc, service)))
+        }),
+    );
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        platform::show_error(APP_NAME, &format!("창을 열지 못했습니다.\n{e}"));
+    }
+    result
+}
+
+/// Korean time, which everything on screen is in.
+fn now() -> Time {
+    const HOURS: i32 = 9 * 3600;
+    let zone = FixedOffset::east_opt(HOURS).expect("a valid offset");
+    Utc::now().with_timezone(&zone)
+}
+
+/// Opens an address in the browser, but only one of the web. Returns whether it is one.
+fn browse(ctx: &Context, address: &str) -> bool {
+    let is_web = is_web(address);
+    if is_web {
+        ctx.open_url(OpenUrl::new_tab(address));
+    }
+    is_web
+}
+
+/// Feeds come from outside. Nothing else than a page may be started with what they say.
+fn is_web(address: &str) -> bool {
+    let address = address.trim();
+    let rest = ["https://", "http://"].iter().find_map(|scheme| {
+        let start = address.get(..scheme.len())?;
+        start
+            .eq_ignore_ascii_case(scheme)
+            .then(|| &address[scheme.len()..])
+    });
+    rest.is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && !address.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+    })
+}
+
+/// Whether the user wants to see animations.
+fn has_animations() -> bool {
+    #[cfg(windows)]
+    return platform::has_animations();
+    #[cfg(not(windows))]
+    true
+}
+
+/// A thread that has panicked leaves nothing behind that would be worse than old.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pages_of_the_web_are_opened() {
+        assert!(is_web("https://www.sec.gov/a?b=c#d"));
+        assert!(is_web("HTTP://example.com"));
+        for address in [
+            "",
+            "file:///C:/Windows/System32/calc.exe",
+            "calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "https://",
+            "https:// example.com",
+            "https://example.com\" & calc",
+            "\\\\server\\share",
+        ] {
+            assert!(!is_web(address), "{address}");
+        }
+    }
+}

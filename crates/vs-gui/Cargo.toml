@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "vs_gui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "value-scope"
 path = "src/main.rs"
@@ -14,9 +18,18 @@ path = "src/main.rs"
 eframe = { version = "0.33", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 vs-core.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 egui_kittest = "0.33"
 png = "0.18"
+rust_decimal.workspace = true
 
 [lints]
 workspace = true

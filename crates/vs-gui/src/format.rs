@@ -1,0 +1,428 @@
+//! Numbers, money and times as Korean investors read them.
+
+use vs_core::chrono::{Datelike, NaiveDate, Timelike};
+use vs_core::rust_decimal::prelude::ToPrimitive;
+use vs_core::{Country, Currency, Decimal, OrderPrice, OrderSize, Side, Symbol, Time};
+
+/// Instead of a hyphen, which is too short for a sign.
+pub const MINUS: &str = "\u{2212}";
+/// Where a number is unknown.
+pub const UNKNOWN: &str = "–";
+
+/// For drawing only, never for money.
+pub fn float(value: Decimal) -> f64 {
+    value.to_f64().unwrap_or(0.0)
+}
+
+/// `1,234,567.8`, without a sign.
+fn grouped(value: Decimal, places: u32, keeps_zeros: bool) -> String {
+    let value = value.abs().round_dp(places);
+    let text = if keeps_zeros {
+        format!("{value:.0$}", places as usize)
+    } else {
+        value.normalize().to_string()
+    };
+    let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
+    let mut result = String::with_capacity(text.len() + whole.len() / 3);
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            result.push(',');
+        }
+        result.push(digit);
+    }
+    if !part.is_empty() {
+        result.push('.');
+        result.push_str(part);
+    }
+    result
+}
+
+/// Nothing below the last place counts as negative.
+fn sign(value: Decimal, places: u32) -> &'static str {
+    let value = value.round_dp(places);
+    if value.is_zero() || value.is_sign_positive() {
+        ""
+    } else {
+        MINUS
+    }
+}
+
+fn plus(value: Decimal, places: u32) -> &'static str {
+    let value = value.round_dp(places);
+    if value.is_zero() {
+        ""
+    } else if value.is_sign_positive() {
+        "+"
+    } else {
+        MINUS
+    }
+}
+
+/// How many places a price in dollars has. Very cheap stocks need more.
+fn cents(value: Decimal) -> u32 {
+    let value = value.abs();
+    if value.is_zero() || value >= Decimal::ONE {
+        2
+    } else if value >= Decimal::new(1, 2) {
+        4
+    } else {
+        6
+    }
+}
+
+fn places(currency: Currency, value: Decimal) -> u32 {
+    match currency {
+        Currency::Krw => 0,
+        Currency::Usd => cents(value),
+    }
+}
+
+fn unsigned(currency: Currency, value: Decimal) -> String {
+    let places = places(currency, value);
+    match currency {
+        Currency::Krw => format!("{}원", grouped(value, places, true)),
+        Currency::Usd => format!("${}", grouped(value, places, true)),
+    }
+}
+
+/// A price, `84,300원` or `$231.42`. Very low ones have more places.
+pub fn money(currency: Currency, value: Decimal) -> String {
+    let places = places(currency, value);
+    format!("{}{}", sign(value, places), unsigned(currency, value))
+}
+
+/// `+12,000원`. Zero has no sign.
+pub fn signed_money(currency: Currency, value: Decimal) -> String {
+    let places = places(currency, value);
+    format!("{}{}", plus(value, places), unsigned(currency, value))
+}
+
+/// The places of a sum, which never has parts of a cent.
+fn sum_places(currency: Currency) -> u32 {
+    match currency {
+        Currency::Krw => 0,
+        Currency::Usd => 2,
+    }
+}
+
+fn unsigned_sum(currency: Currency, value: Decimal) -> String {
+    let number = grouped(value, sum_places(currency), true);
+    match currency {
+        Currency::Krw => format!("{number}원"),
+        Currency::Usd => format!("${number}"),
+    }
+}
+
+/// A value, a fee or cash: `12,000원` or `$0.10`.
+pub fn sum(currency: Currency, value: Decimal) -> String {
+    let sign = sign(value, sum_places(currency));
+    format!("{sign}{}", unsigned_sum(currency, value))
+}
+
+/// The same for a profit. Zero has no sign.
+pub fn signed_sum(currency: Currency, value: Decimal) -> String {
+    let sign = plus(value, sum_places(currency));
+    format!("{sign}{}", unsigned_sum(currency, value))
+}
+
+/// The number of a price without its currency, for a column of them.
+pub fn price(currency: Currency, value: Decimal) -> String {
+    let places = places(currency, value);
+    format!("{}{}", sign(value, places), grouped(value, places, true))
+}
+
+/// What somebody typed. Commas, spaces and currencies are fine.
+pub fn parse(text: &str) -> Option<Decimal> {
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, ',' | ' ' | '원' | '$' | '주' | '%'))
+        .collect();
+    let value: Decimal = text.parse().ok()?;
+    (!value.is_sign_negative() || value.is_zero()).then_some(value.abs())
+}
+
+/// A large number with its unit: `499조`, `3,251억`, `12.4만`.
+fn with_unit(value: Decimal) -> String {
+    const UNITS: [(u128, &str); 4] = [
+        (10_000_000_000_000_000, "경"),
+        (1_000_000_000_000, "조"),
+        (100_000_000, "억"),
+        (10_000, "만"),
+    ];
+    let size = value.abs();
+    for (i, (unit, name)) in UNITS.into_iter().enumerate() {
+        let unit = Decimal::from(unit);
+        if size < unit {
+            continue;
+        }
+        let share = size / unit;
+        // About three digits say enough.
+        let places = match () {
+            _ if share >= Decimal::from(100) => 0,
+            _ if share >= Decimal::from(10) => 1,
+            _ => 2,
+        };
+        // 9,999.6억 is 1조.
+        if share.round_dp(places) >= Decimal::from(10_000) && i > 0 {
+            return format!("1{}", UNITS[i - 1].1);
+        }
+        return format!("{}{name}", grouped(share, places, false));
+    }
+    let places = if size >= Decimal::from(100) { 0 } else { 2 };
+    grouped(size, places, false)
+}
+
+/// A large sum: `499조원`, `$3.45조`.
+pub fn amount(currency: Currency, value: Decimal) -> String {
+    let minus = sign(value, 2);
+    match currency {
+        Currency::Krw => format!("{minus}{}원", with_unit(value)),
+        Currency::Usd => format!("{minus}${}", with_unit(value)),
+    }
+}
+
+/// The same for a profit: `+1,234만원`.
+pub fn signed_amount(currency: Currency, value: Decimal) -> String {
+    let sign = plus(value, 2);
+    let value = value.abs();
+    format!("{sign}{}", amount(currency, value))
+}
+
+/// A number of shares in a tight place: `1,234만`.
+pub fn count(value: Decimal) -> String {
+    format!("{}{}", sign(value, 2), with_unit(value))
+}
+
+pub fn signed_count(value: Decimal) -> String {
+    format!("{}{}", plus(value, 2), with_unit(value))
+}
+
+/// A number of shares without its unit: `1,234`, `1.2345`.
+pub fn quantity(value: Decimal) -> String {
+    format!("{}{}", sign(value, 6), grouped(value, 6, false))
+}
+
+/// `42주`, `1.2345주`.
+pub fn shares(value: Decimal) -> String {
+    quantity(value) + "주"
+}
+
+/// 0.0123 is `+1.23%`.
+pub fn signed_percent(rate: Decimal) -> String {
+    let percent = percent_of(rate);
+    let places = percent_places(percent);
+    format!(
+        "{}{}%",
+        plus(percent, places),
+        grouped(percent, places, true)
+    )
+}
+
+/// 0.123 is `12.3%`.
+pub fn percent(rate: Decimal) -> String {
+    let percent = percent_of(rate);
+    let places = percent_places(percent).min(1);
+    format!(
+        "{}{}%",
+        sign(percent, places),
+        grouped(percent, places, true)
+    )
+}
+
+/// 0.0123 is `1.23%`, for small ones.
+pub fn percent_fine(rate: Decimal) -> String {
+    let percent = percent_of(rate);
+    let places = percent_places(percent);
+    format!(
+        "{}{}%",
+        sign(percent, places),
+        grouped(percent, places, true)
+    )
+}
+
+fn percent_of(rate: Decimal) -> Decimal {
+    rate.checked_mul(Decimal::from(100)).unwrap_or(rate)
+}
+
+/// The places of 12,345.67 % say nothing any more.
+fn percent_places(percent: Decimal) -> u32 {
+    if percent.abs() >= Decimal::from(1000) {
+        0
+    } else {
+        2
+    }
+}
+
+/// How many times something is another: `12.3배`.
+pub fn times(value: Decimal) -> String {
+    let places = if value.abs() >= Decimal::from(100) {
+        0
+    } else {
+        2
+    };
+    format!("{}{}배", sign(value, places), grouped(value, places, false))
+}
+
+pub fn index(value: Decimal) -> String {
+    format!("{}{}", sign(value, 2), grouped(value, 2, true))
+}
+
+/// `3분 전`, `2시간 전`, `어제 14:20`, `12월 3일`.
+pub fn ago(now: Time, at: Time) -> String {
+    let now = now.with_timezone(at.offset());
+    let passed = now - at;
+    let days = (now.date_naive() - at.date_naive()).num_days();
+    match passed.num_minutes() {
+        ..0 => format!("{} {}", day(now.date_naive(), at.date_naive()), clock(at)),
+        0 => "방금".into(),
+        minutes @ 1..60 => format!("{minutes}분 전"),
+        minutes if days == 0 || minutes < 6 * 60 => format!("{}시간 전", minutes / 60),
+        _ if days == 1 => format!("어제 {}", clock(at)),
+        _ => day(now.date_naive(), at.date_naive()),
+    }
+}
+
+pub fn clock(at: Time) -> String {
+    format!("{:02}:{:02}", at.hour(), at.minute())
+}
+
+/// `오늘`, `어제`, `12월 3일`, `2025년 12월 3일`.
+pub fn day(today: NaiveDate, date: NaiveDate) -> String {
+    match (today - date).num_days() {
+        0 => "오늘".into(),
+        1 => "어제".into(),
+        _ if today.year() == date.year() || (0..180).contains(&(today - date).num_days()) => {
+            format!("{}월 {}일", date.month(), date.day())
+        }
+        _ => full_day(date),
+    }
+}
+
+pub fn full_day(date: NaiveDate) -> String {
+    format!("{}년 {}월 {}일", date.year(), date.month(), date.day())
+}
+
+/// `2026.12.31`
+pub fn short_day(date: NaiveDate) -> String {
+    format!("{}.{:02}.{:02}", date.year(), date.month(), date.day())
+}
+
+pub fn side(side: Side) -> &'static str {
+    match side {
+        Side::Buy => "매수",
+        Side::Sell => "매도",
+    }
+}
+
+pub fn order_price(currency: Currency, price: OrderPrice) -> String {
+    match price {
+        OrderPrice::Limit(price) => money(currency, price),
+        OrderPrice::Market => "시장가".into(),
+    }
+}
+
+pub fn order_size(size: OrderSize) -> String {
+    match size {
+        OrderSize::Shares(count) => shares(count),
+        OrderSize::Amount(dollars) => sum(Currency::Usd, dollars),
+    }
+}
+
+/// The step between two prices that the exchange accepts.
+pub fn tick(symbol: &Symbol, is_etf: bool, price: Decimal) -> Decimal {
+    match symbol.country() {
+        Country::Us if price < Decimal::ONE => Decimal::new(1, 4),
+        Country::Us => Decimal::new(1, 2),
+        Country::Kr => {
+            let steps: &[(i64, i64)] = if is_etf {
+                &[(2_000, 1)]
+            } else {
+                &[
+                    (2_000, 1),
+                    (5_000, 5),
+                    (20_000, 10),
+                    (50_000, 50),
+                    (200_000, 100),
+                    (500_000, 500),
+                ]
+            };
+            let last = if is_etf { 5 } else { 1_000 };
+            let step = steps.iter().find(|(below, _)| price < (*below).into());
+            step.map_or(last, |(_, step)| *step).into()
+        }
+    }
+}
+
+/// The closest price that the exchange accepts.
+pub fn on_tick(symbol: &Symbol, is_etf: bool, price: Decimal) -> Decimal {
+    let step = tick(symbol, is_etf, price);
+    (price / step).round() * step
+}
+
+/// `이`/`가`, `을`/`를` and so on, after a word. Words in Latin letters are read by their
+/// last letter.
+pub fn particle(word: &str, with_final: &'static str, without: &'static str) -> &'static str {
+    let last = word.chars().rfind(|c| c.is_alphanumeric());
+    let has_final = match last {
+        Some(c @ '가'..='힣') => (c as u32 - '가' as u32) % 28 != 0,
+        Some(c) if c.is_ascii_digit() => matches!(c, '0' | '1' | '3' | '6' | '7' | '8'),
+        Some(c) => matches!(c.to_ascii_lowercase(), 'l' | 'm' | 'n' | 'r'),
+        None => false,
+    };
+    if has_final { with_final } else { without }
+}
+
+#[cfg(test)]
+mod tests {
+    use vs_core::rust_decimal::dec;
+
+    use super::*;
+
+    #[test]
+    fn money_has_signs_and_commas() {
+        assert_eq!(money(Currency::Krw, dec!(84300)), "84,300원");
+        assert_eq!(money(Currency::Usd, dec!(-1231.4)), "−$1,231.40");
+        assert_eq!(money(Currency::Usd, dec!(0.000123)), "$0.000123");
+        assert_eq!(sum(Currency::Usd, dec!(0.1)), "$0.10");
+        assert_eq!(signed_sum(Currency::Usd, dec!(-0.004)), "$0.00");
+        assert_eq!(signed_money(Currency::Krw, dec!(0.2)), "0원");
+        assert_eq!(signed_money(Currency::Krw, dec!(1200)), "+1,200원");
+        assert_eq!(signed_percent(dec!(-0.01234)), "−1.23%");
+        assert_eq!(signed_percent(dec!(-0.000001)), "0.00%");
+    }
+
+    #[test]
+    fn large_numbers_have_korean_units() {
+        assert_eq!(amount(Currency::Krw, dec!(498971700000000)), "499조원");
+        assert_eq!(amount(Currency::Krw, dec!(325100000000)), "3,251억원");
+        assert_eq!(amount(Currency::Krw, dec!(999960000000)), "1조원");
+        assert_eq!(amount(Currency::Usd, dec!(3447158000000)), "$3.45조");
+        assert_eq!(amount(Currency::Krw, dec!(-123400)), "−12.3만원");
+        assert_eq!(count(Decimal::MAX), "7,922,816,251,426경");
+        assert_eq!(count(dec!(0)), "0");
+    }
+
+    #[test]
+    fn what_is_typed_is_understood() {
+        assert_eq!(parse(" 84,300원"), Some(dec!(84300)));
+        assert_eq!(parse("$1.50"), Some(dec!(1.50)));
+        assert_eq!(parse("-3"), None);
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("1.2.3"), None);
+    }
+
+    #[test]
+    fn prices_follow_the_steps_of_the_exchange() {
+        let samsung = Symbol::new("005930");
+        assert_eq!(on_tick(&samsung, false, dec!(84333)), dec!(84300));
+        assert_eq!(on_tick(&samsung, true, dec!(84333)), dec!(84335));
+        assert_eq!(tick(&Symbol::new("AAPL"), false, dec!(231)), dec!(0.01));
+    }
+
+    #[test]
+    fn particles_fit_the_word() {
+        assert_eq!(particle("삼성전자", "이", "가"), "가");
+        assert_eq!(particle("카카오뱅크", "을", "를"), "를");
+        assert_eq!(particle("애플", "이", "가"), "이");
+    }
+}

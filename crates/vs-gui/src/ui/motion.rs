@@ -28,11 +28,11 @@ pub struct Spring {
 
 impl Spring {
     /// Pages and curves.
-    pub const SMOOTH: Self = Self::new(0.36, 1.0);
+    pub const SMOOTH: Self = Self::new(0.34, 1.0);
     /// Selections and rows.
-    pub const SNAPPY: Self = Self::new(0.30, 0.84);
+    pub const SNAPPY: Self = Self::new(0.28, 0.82);
     /// Dialogs, messages and knobs that are let go.
-    pub const LIVELY: Self = Self::new(0.36, 0.76);
+    pub const LIVELY: Self = Self::new(0.34, 0.76);
     /// Answers to the pointer.
     pub const QUICK: Self = Self::new(0.16, 1.0);
 
@@ -85,6 +85,15 @@ pub struct Bob {
 impl Bob {
     pub fn at(place: f32) -> Self {
         Self { place, speed: 0.0 }
+    }
+
+    /// For something that keeps its place and speed in another unit.
+    pub fn moving(place: f32, speed: f32) -> Self {
+        Self { place, speed }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
     }
 
     pub fn follow(&mut self, step: Step) {
