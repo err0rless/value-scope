@@ -1,11 +1,9 @@
 //! Colors, fonts and the style of egui.
 //!
-//! The surfaces are graphite, lighter than most dark themes and without a tint. On grays from 90 to 148 no color of text
-//! reaches a contrast of 7:1, so the brightest surface stays right below that gap, and what
-//! has to be read lies in trays that are a little deeper.
-//!
-//! Everything is neutral unless a color tells something: where a price goes, buying and
-//! selling, the open page and the main action of a place, real money, or a failure.
+//! The ground is porcelain in soft light: brighter than gray, darker than paper, so it neither
+//! glares at night nor sinks in daylight. All text is ink on it, and everything else is ink that
+//! was thinned. The only colors are red and blue, for where a price goes and for buying and
+//! selling. Real money is told by words and by solid ink, never by a color of its own.
 
 use std::sync::Arc;
 
@@ -16,96 +14,89 @@ use eframe::egui::{
     vec2,
 };
 
-/// Behind everything, from the upper to the lower edge. Light falls in from above.
-pub const CANVAS_TOP: Color32 = Color32::from_rgb(0x41, 0x42, 0x45);
-pub const CANVAS: Color32 = Color32::from_rgb(0x3f, 0x40, 0x42);
-pub const CANVAS_LOW: Color32 = Color32::from_rgb(0x3d, 0x3d, 0x40);
-/// The title bar of Windows continues the canvas.
-#[cfg(windows)]
-pub const TITLE_BAR: Color32 = CANVAS_TOP;
-
-/// Trays are pressed into the canvas and hold what is read.
-pub const TRAY: Color32 = Color32::from_rgb(0x38, 0x39, 0x3b);
-/// Their upper edge lies in the shade, the lower one catches light.
-pub const TRAY_SHADE: Color32 = Color32::from_rgb(0x33, 0x34, 0x36);
-pub const TRAY_LIP: Color32 = Color32::from_rgb(0x4d, 0x4e, 0x51);
-/// What is written into is deeper still.
-pub const WELL: Color32 = black(0x30);
+/// Behind everything, from where the light falls in to the corner that is farthest from it.
+pub const CANVAS: [Color32; 3] = [
+    Color32::from_rgb(0xdd, 0xdc, 0xd9),
+    Color32::from_rgb(0xd0, 0xcf, 0xcc),
+    Color32::from_rgb(0xc1, 0xc0, 0xbe),
+];
+/// Its upper edge. The title bar of Windows goes on with it.
+pub const CANVAS_TOP: Color32 = Color32::from_rgb(0xd4, 0xd3, 0xd0);
 
 /// Glass takes the color of what is behind it, too.
-pub const GLASS: Color32 = Color32::from_rgb(0x3d, 0x3d, 0x40);
-pub const GLASS_SHEET: Color32 = Color32::from_rgb(0x34, 0x35, 0x37);
+pub const GLASS: Color32 = Color32::from_rgb(0xeb, 0xea, 0xe7);
+pub const GLASS_SHEET: Color32 = Color32::from_rgb(0xe2, 0xe1, 0xde);
 /// The edge of glass where the shaders do not work.
-pub const RIM: Color32 = white(0x30);
-
-/// Controls lighten what is below them, be it glass or a tray.
-pub const FILL: Color32 = white(0x13);
-pub const FILL_HOVER: Color32 = white(0x1f);
-pub const FILL_PRESSED: Color32 = white(0x2c);
-/// Rows of text sink a little under the pointer instead, as small text would be harder to
-/// read on something lighter.
-pub const SUNK: Color32 = black(0x22);
-pub const LINE: Color32 = white(0x12);
-pub const TRACK: Color32 = black(0x38);
-pub const KNOB: Color32 = Color32::from_rgb(0xf3, 0xf7, 0xf8);
-/// Behind a number on the scale of a chart.
-pub const CHIP: Color32 = Color32::from_rgb(0x29, 0x2a, 0x2b);
+pub const RIM: Color32 = white(0x90);
 
 /// Reads with 7:1 on everything.
-pub const TEXT: Color32 = Color32::from_rgb(0xfc, 0xfe, 0xfe);
+pub const TEXT: Color32 = Color32::from_rgb(INK[0], INK[1], INK[2]);
 /// Reads with 4.5:1 on everything.
-pub const MUTED: Color32 = Color32::from_rgb(0xd4, 0xd6, 0xdb);
-/// Reads with 4.5:1 in trays only.
-pub const QUIET: Color32 = Color32::from_rgb(0xc1, 0xc3, 0xc7);
-/// Too dark for text that somebody has to read.
-pub const FAINT: Color32 = Color32::from_rgb(0x93, 0x95, 0x98);
+pub const MUTED: Color32 = Color32::from_rgb(0x45, 0x46, 0x4a);
+/// Too pale for text that somebody has to read.
+pub const FAINT: Color32 = Color32::from_rgb(0x86, 0x87, 0x8b);
+/// On surfaces of solid ink.
+pub const ON_INK: Color32 = Color32::from_rgb(0xf4, 0xf3, 0xf0);
+
+/// Surfaces of solid ink: the main action of a place, and what stands for real money.
+pub const SOLID: Color32 = Color32::from_rgb(0x26, 0x26, 0x29);
+
+/// Controls on those surfaces.
+pub const INK_FILL: Color32 = white(0x20);
+pub const INK_FILL_HOVER: Color32 = white(0x34);
+
+/// What is written into, and the ground of a few choices.
+pub const WELL: Color32 = ink(0x11);
+/// Controls are a shade on what is below them, be it glass or the page.
+pub const FILL: Color32 = ink(0x13);
+pub const FILL_HOVER: Color32 = ink(0x1f);
+pub const FILL_PRESSED: Color32 = ink(0x2c);
+/// Rows of text get lighter under the pointer, as small text would be harder to read on
+/// something darker.
+pub const LIT: Color32 = white(0x3c);
+pub const LINE: Color32 = ink(0x1c);
+pub const TRACK: Color32 = ink(0x26);
+pub const KNOB: Color32 = Color32::from_rgb(0xf0, 0xef, 0xec);
 
 /// Bars, small lines and marks. They are as neutral as the text.
-pub const DATA: Color32 = Color32::from_rgb(0xc8, 0xc9, 0xce);
+pub const DATA: Color32 = Color32::from_rgb(0x66, 0x67, 0x6c);
 
-/// Sea glass: the open page, and the main action of a place. Nothing else.
-pub const ACCENT: Color32 = Color32::from_rgb(0xa8, 0xe8, 0xd8);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x10, 0x20, 0x1c);
-
-/// Where a price goes, and buying and selling, as everywhere in Korea. Text in trays and on
-/// glass.
-pub const UP: Color32 = Color32::from_rgb(0xff, 0xa8, 0x9f);
-pub const DOWN: Color32 = Color32::from_rgb(0x9f, 0xc6, 0xff);
+/// Where a price goes, and buying and selling, as everywhere in Korea. Text.
+pub const UP: Color32 = Color32::from_rgb(0x8f, 0x1e, 0x14);
+pub const DOWN: Color32 = Color32::from_rgb(0x16, 0x3f, 0x94);
 /// Candles and bars.
-pub const UP_MARK: Color32 = Color32::from_rgb(0xea, 0x7e, 0x75);
-pub const DOWN_MARK: Color32 = Color32::from_rgb(0x74, 0xa2, 0xe8);
-/// Surfaces with white text.
-pub const UP_FILL: Color32 = Color32::from_rgb(0xb5, 0x44, 0x3e);
-pub const DOWN_FILL: Color32 = Color32::from_rgb(0x37, 0x66, 0xb5);
+pub const UP_MARK: Color32 = Color32::from_rgb(0xc4, 0x3a, 0x2c);
+pub const DOWN_MARK: Color32 = Color32::from_rgb(0x2c, 0x5f, 0xc0);
+/// Surfaces with light text.
+pub const UP_FILL: Color32 = Color32::from_rgb(0xb0, 0x2f, 0x1f);
+pub const DOWN_FILL: Color32 = Color32::from_rgb(0x24, 0x52, 0xa8);
 
-/// Real money. Only the sign of the mode, the first line of the order panel and the slider
-/// that moves the money have it, so it is always noticed.
-pub const LIVE: Color32 = Color32::from_rgb(0xff, 0xb0, 0x4d);
-pub const ON_LIVE: Color32 = Color32::from_rgb(0x24, 0x15, 0x03);
-/// Something has failed or can't be done. An icon or a word, never a surface.
-pub const CAUTION: Color32 = Color32::from_rgb(0xf3, 0xdc, 0x86);
-
-/// Averages over 5, 20, 60 and 120 candles. Muted, so the candles stay what is seen first.
-/// The longer ones are thicker as well.
+/// Averages over 5, 20, 60 and 120 candles. The longer one is paler and thicker.
 pub const AVERAGES: [(Color32, f32); 4] = [
-    (Color32::from_rgb(0xd9, 0xd6, 0xc8), 1.2),
-    (Color32::from_rgb(0xc4, 0xb2, 0x8a), 1.5),
-    (Color32::from_rgb(0xa9, 0xa3, 0xc6), 1.8),
-    (Color32::from_rgb(0x8c, 0x9a, 0xa4), 2.1),
+    (ink(0xc0), 1.0),
+    (ink(0x8c), 1.3),
+    (ink(0x58), 1.7),
+    (ink(0x38), 2.2),
 ];
 
-pub const TRAY_RADIUS: f32 = 20.0;
 /// Of fields and rows. Buttons are round.
-pub const RADIUS: f32 = 11.0;
+pub const RADIUS: f32 = 12.0;
 pub const CONTROL_HEIGHT: f32 = 34.0;
 
-/// White that lets most of what is below through.
-const fn white(alpha: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+const INK: [u8; 3] = [0x1c, 0x1c, 0x1e];
+
+/// Ink that lets most of what is below through.
+pub const fn ink(alpha: u8) -> Color32 {
+    const fn part(channel: u8, alpha: u8) -> u8 {
+        (channel as u16 * alpha as u16 / 255) as u8
+    }
+    let [r, g, b] = INK;
+    Color32::from_rgba_premultiplied(part(r, alpha), part(g, alpha), part(b, alpha), alpha)
 }
 
-const fn black(alpha: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(0, 0, 0, alpha)
+/// Light on what is below.
+pub const fn white(alpha: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
 }
 
 pub fn regular(size: f32) -> FontId {
@@ -118,7 +109,7 @@ pub fn semibold(size: f32) -> FontId {
 
 pub fn apply(ctx: &Context) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(Theme::Dark);
+    ctx.set_theme(Theme::Light);
     ctx.all_styles_mut(|style| {
         style.visuals = visuals();
         style.text_styles = [
@@ -219,9 +210,9 @@ fn visuals() -> Visuals {
         fg_stroke: Stroke::new(1.0, text),
         expansion: 0.0,
     };
-    let mut v = Visuals::dark();
+    let mut v = Visuals::light();
     v.override_text_color = None;
-    v.panel_fill = CANVAS;
+    v.panel_fill = CANVAS[1];
     v.window_fill = GLASS_SHEET;
     v.hyperlink_color = TEXT;
     v.window_stroke = Stroke::new(1.0, RIM);
@@ -230,17 +221,17 @@ fn visuals() -> Visuals {
     v.window_shadow = Shadow::NONE;
     v.popup_shadow = Shadow {
         offset: [0, 6],
-        blur: 20,
+        blur: 22,
         spread: 0,
-        color: Color32::from_black_alpha(90),
+        color: ink(0x30),
     };
     v.extreme_bg_color = WELL;
     v.text_edit_bg_color = Some(WELL);
-    v.selection.bg_fill = white(0x34);
+    v.selection.bg_fill = ink(0x30);
     // For the selected letters only. What has the focus gets a ring.
     v.selection.stroke = Stroke::new(0.0, TEXT);
     v.text_cursor.stroke = Stroke::new(2.0, TEXT);
-    v.widgets.noninteractive = widget(TRAY, TEXT);
+    v.widgets.noninteractive = widget(GLASS_SHEET, TEXT);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     v.widgets.inactive = widget(FILL, TEXT);
     v.widgets.hovered = widget(FILL_HOVER, TEXT);

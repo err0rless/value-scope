@@ -3,23 +3,21 @@
 use eframe::egui::{
     Align2, Color32, CornerRadius, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{Currency, Decimal, Fundamentals, Origin, Symbol};
+use vs_core::{Currency, Decimal, Fundamentals, Symbol};
 
 use crate::chart::bars;
 use crate::format;
 use crate::theme;
 use crate::ui::icons::Icon;
 use crate::ui::menus;
-use crate::ui::page::{self, INSET};
+use crate::ui::page;
 use crate::ui::text;
-use crate::ui::widgets::{Touch, focus_ring, icon_button, skeleton};
+use crate::ui::widgets::{
+    Touch, Trend, focus_ring, icon_button, more, paint_fitted_change, skeleton,
+};
 
-const ROW: f32 = 38.0;
-const GROUP: f32 = 26.0;
-const END: f32 = 12.0;
-
-/// The tray always has this height, so what is next to it can line up.
-pub(super) const HEIGHT: f32 = page::HEADING + GROUP + 6.0 * ROW + END;
+/// A name with its value below.
+pub(super) const CELL: f32 = 54.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
@@ -63,6 +61,18 @@ const GROUPS: [(&str, [Kind; 6]); 3] = [
             Bps,
         ],
     ),
+];
+
+/// Those that are seen without asking for more.
+const FIRST: [Kind; 8] = [
+    Per,
+    Pbr,
+    EvEbitda,
+    Ebitda,
+    MarketCap,
+    OperatingMargin,
+    Roe,
+    Dividend,
 ];
 
 enum Value {
@@ -357,85 +367,129 @@ fn growth_of(f: &Fundamentals) -> String {
     format!("{} → {}", of(f, before), of(f, last))
 }
 
-/// The tray with all of them. `controls` stand at the end of its heading.
-pub(super) fn show(
+/// What is called something, in the same form as a figure.
+pub(super) struct Fact {
+    pub name: String,
+    pub value: String,
+}
+
+/// The most important ones in a column, and facts about the trade below them. Returns whether
+/// the user wants to see all of them.
+pub(super) fn overview(
     ui: &mut Ui,
     symbol: &Symbol,
     known: Option<&Result<Fundamentals, String>>,
-    controls: impl FnOnce(&mut Ui),
-) {
-    page::tray(ui, HEIGHT, |ui| {
-        let figures = known.and_then(|known| known.as_ref().ok());
-        let is_sample = figures.is_some_and(|f| f.origin == Origin::Sample);
-        page::heading(ui, "주요 지표", is_sample, |ui| {
-            controls(ui);
-            if let Some(f) = figures {
-                source(ui, f);
-            }
-        });
-        let room = HEIGHT - page::HEADING;
-        match known {
-            Some(Ok(f)) => table(ui, symbol, f),
-            Some(Err(why)) => {
-                page::empty(ui, room, Icon::Report, why, None);
-            }
-            None => waiting(ui, room),
+    facts: &[Fact],
+) -> bool {
+    let has_more = matches!(known, Some(Ok(_)));
+    let mut is_wanted = false;
+    page::section(ui, "주요 지표", |ui| {
+        is_wanted = has_more && more(ui, "모두 보기", "모든 지표 보기").clicked();
+    });
+    match known {
+        Some(Ok(f)) => pairs(ui, FIRST.len(), |ui, i, cell| {
+            figure(ui, symbol, f, FIRST[i], cell);
+        }),
+        Some(Err(why)) => {
+            page::empty(ui, why, None);
+            ui.add_space(20.0);
         }
-    });
-}
-
-/// Where the figures are from, and what there is to know about them.
-fn source(ui: &mut Ui, f: &Fundamentals) {
-    if !f.notes.is_empty() {
-        let response = icon_button(ui, Icon::Info, "지표 설명", true);
-        menus::explain(&response, 340.0, |ui| {
-            text::title(ui, "이 지표를 읽을 때");
-            for note in &f.notes {
-                text::paragraph(ui, &format!("· {note}"), 13.0, theme::MUTED);
-            }
-        });
+        None => pairs(ui, FIRST.len(), |ui, i, cell| {
+            let width = 52.0 + ((i * 17) % 30) as f32;
+            skeleton(ui, pos2(cell.left(), cell.top() + 9.0), width, 10.0);
+            skeleton(ui, pos2(cell.left(), cell.top() + 31.0), width + 24.0, 15.0);
+        }),
     }
-    let day = f.as_of.map_or(String::new(), |day| {
-        format!(" · {}까지", format::short_day(day))
+    pairs(ui, facts.len(), |ui, i, cell| {
+        fact(ui, cell, &facts[i], theme::TEXT)
     });
-    page::aside(ui, &format!("{}{day}", f.source));
+    is_wanted
 }
 
-fn places(ui: &mut Ui, room: f32) -> [Rect; 3] {
-    const GAP: f32 = 30.0;
-    let size = vec2(ui.available_width(), room);
+/// Cells two by two below each other.
+fn pairs(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize, Rect)) {
+    for first in (0..count).step_by(2) {
+        let cells = halves(ui);
+        for (i, cell) in cells.into_iter().enumerate() {
+            if first + i < count {
+                add(ui, first + i, cell);
+            }
+        }
+    }
+}
+
+/// Places for two cells next to each other.
+pub(super) fn halves(ui: &mut Ui) -> [Rect; 2] {
+    const GAP: f32 = 32.0;
+    let size = vec2(ui.available_width(), CELL);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let inner = rect.shrink2(vec2(INSET, 0.0));
-    let width = (inner.width() - 2.0 * GAP) / 3.0;
-    [0.0, 1.0, 2.0].map(|i| {
-        let left = inner.left() + i * (width + GAP);
-        Rect::from_min_size(pos2(left, inner.top()), vec2(width, inner.height()))
-    })
+    let width = (rect.width() - GAP) / 2.0;
+    [0.0, width + GAP]
+        .map(|x| Rect::from_min_size(pos2(rect.left() + x, rect.top()), vec2(width, CELL)))
 }
 
-fn table(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) {
-    let places = places(ui, HEIGHT - page::HEADING);
-    for ((title, kinds), place) in GROUPS.iter().zip(places) {
-        let at = pos2(place.left(), place.top() + 9.0);
-        let font = theme::semibold(12.5);
-        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::QUIET);
-        for (i, kind) in kinds.iter().enumerate() {
-            let top = place.top() + GROUP + i as f32 * ROW;
-            let cell = Rect::from_min_size(pos2(place.left(), top), vec2(place.width(), ROW));
-            self::cell(ui, symbol, f, *kind, cell);
-        }
-    }
+/// Something with its name above it.
+pub(super) fn fact(ui: &mut Ui, cell: Rect, fact: &Fact, color: Color32) {
+    let id = ui.id().with(("fact", &fact.name));
+    let response = ui.interact(cell, id, Sense::hover());
+    response.widget_info(|| {
+        let text = format!("{} {}", fact.name, fact.value);
+        WidgetInfo::labeled(WidgetType::Label, true, text)
+    });
+    paint(ui, cell, &fact.name, &fact.value, color);
 }
 
-fn cell(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals, kind: Kind, rect: Rect) {
+/// The same for what goes up and down.
+pub(super) fn change(ui: &mut Ui, cell: Rect, name: &str, text: &str, trend: Trend) {
+    let response = ui.interact(cell, ui.id().with(("fact", name)), Sense::hover());
+    response.widget_info(|| {
+        let sign = match trend {
+            Trend::Up => "+",
+            Trend::Down => format::MINUS,
+            Trend::Flat => "",
+        };
+        WidgetInfo::labeled(WidgetType::Label, true, format!("{name} {sign}{text}"))
+    });
+    paint(ui, cell, name, "", theme::TEXT);
+    let at = pos2(cell.left(), cell.top() + 31.0);
+    let left = Align2::LEFT_CENTER;
+    paint_fitted_change(ui, at, left, text, trend, [17.0, 10.0], cell.width());
+}
+
+/// The name is small above the value, whose unit is smaller than its digits.
+fn paint(ui: &Ui, cell: Rect, name: &str, value: &str, color: Color32) {
+    let at = pos2(cell.left(), cell.top() + 9.0);
+    let font = theme::regular(13.5);
+    text::paint_elided(ui, at, cell.width(), name, font, theme::MUTED);
+    let at = pos2(cell.left(), cell.top() + 31.0);
+    text::paint_with_unit(ui, at, value, [20.0, 14.0], cell.width(), color);
+}
+
+fn figure(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals, kind: Kind, cell: Rect) {
+    let lit = Rect::from_min_max(
+        cell.min - vec2(10.0, 4.0),
+        pos2(cell.right() + 4.0, cell.bottom() - 6.0),
+    );
+    let (text, color) = explained(ui, symbol, f, kind, lit);
+    paint(ui, cell, kind.name(), &text, color);
+}
+
+/// The place of a figure, which explains itself under the pointer. Returns what it says.
+fn explained(
+    ui: &mut Ui,
+    symbol: &Symbol,
+    f: &Fundamentals,
+    kind: Kind,
+    lit: Rect,
+) -> (String, Color32) {
     let id = ui.id().with(("figure", symbol, kind));
-    let response = ui.interact(rect, id, Sense::focusable_noninteractive() | Sense::hover());
+    let response = ui.interact(lit, id, Sense::focusable_noninteractive() | Sense::hover());
     let value = kind.value(f);
     // A loss is a word, or a number with a sign.
     let (text, color) = match &value {
         Value::Known(value) => (kind.text(f.currency, *value), theme::TEXT),
         Value::Loss(word) => ((*word).into(), theme::TEXT),
-        Value::Unknown => (format::UNKNOWN.into(), theme::QUIET),
+        Value::Unknown => (format::UNKNOWN.into(), theme::MUTED),
     };
     response.widget_info(|| {
         let text = match value {
@@ -445,53 +499,112 @@ fn cell(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals, kind: Kind, rect: Rect) 
         WidgetInfo::labeled(WidgetType::Label, true, format!("{} {text}", kind.name()))
     });
     let touch = Touch::of(ui, &response);
-    let lit = rect.expand2(vec2(8.0, -1.0));
-    let round = CornerRadius::from(9.0);
-    ui.painter().rect_filled(lit, round, touch.shade());
-    let y = rect.top() + 15.0;
-    let at = pos2(rect.left(), y);
-    let font = theme::regular(13.0);
-    let name = text::paint(ui, at, Align2::LEFT_CENTER, kind.name(), font, theme::MUTED);
-    let room = rect.right() - name.right() - 8.0;
-    let number = text::fitted_number(ui, &text, theme::semibold, 14.5, 10.0, room);
-    let at = pos2(rect.right(), y);
-    text::put(ui.painter(), at, Align2::RIGHT_CENTER, number, color);
-    let line = Rect::from_x_y_ranges(rect.x_range(), rect.top() + 28.0..=rect.top() + 31.0);
-    if let Some(ends) = kind.scale() {
-        let known = match value {
-            Value::Known(value) => Some(value),
-            _ => None,
-        };
-        scale(ui, line, kind, ends, known);
-    }
-    focus_ring(ui, &response, lit, 9.0);
+    let round = CornerRadius::from(theme::RADIUS);
+    ui.painter().rect_filled(lit, round, touch.light());
+    focus_ring(ui, &response, lit, theme::RADIUS);
     menus::explain(&response, 320.0, |ui| explain(ui, f, kind, &text, color));
+    (text, color)
 }
 
-/// Where the value is between the ends of the scale.
-fn scale(ui: &Ui, line: Rect, kind: Kind, [low, high]: [i64; 2], value: Option<Decimal>) {
-    let track = Color32::from_white_alpha(0x16);
-    let round = CornerRadius::from(1.5);
-    let Some(value) = value else {
-        ui.painter()
-            .rect_filled(line, round, track.gamma_multiply(0.6));
+/// Every figure, by what somebody wants to know. Returns whether the user has seen enough.
+pub(super) fn all(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) -> bool {
+    const ROW: f32 = 40.0;
+    const GAP: f32 = 48.0;
+    let day = f.as_of.map_or(String::new(), |day| {
+        format!(" · {}까지", format::short_day(day))
+    });
+    let about = format!("{}{day}", f.source);
+    let mut is_left = false;
+    page::section_about(ui, "모든 지표", &about, false, |ui| {
+        ui.add_space(-8.0);
+        is_left = icon_button(ui, Icon::Close, "지표 접기", true).clicked();
+    });
+    let size = vec2(ui.available_width(), 30.0 + 6.0 * ROW);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let width = (rect.width() - 2.0 * GAP) / 3.0;
+    for (column, (title, kinds)) in GROUPS.iter().enumerate() {
+        let left = rect.left() + column as f32 * (width + GAP);
+        let at = pos2(left, rect.top() + 12.0);
+        let font = theme::semibold(14.0);
+        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::TEXT);
+        for (i, kind) in kinds.iter().enumerate() {
+            let top = rect.top() + 30.0 + i as f32 * ROW;
+            let row = Rect::from_min_size(pos2(left, top), vec2(width, ROW));
+            let lit = row.expand2(vec2(12.0, -0.5));
+            let (value, color) = explained(ui, symbol, f, *kind, lit);
+            let font = theme::regular(14.5);
+            let left = Align2::LEFT_CENTER;
+            let name = kind.name();
+            let name = text::paint(ui, row.left_center(), left, name, font, theme::MUTED);
+            let room = row.right() - name.right() - 10.0;
+            let galley = text::fitted_number(ui, &value, theme::semibold, 15.0, 10.0, room);
+            let right = Align2::RIGHT_CENTER;
+            text::put(ui.painter(), row.right_center(), right, galley, color);
+        }
+    }
+    if !f.notes.is_empty() {
+        ui.add_space(22.0);
+        text::title(ui, "이 지표를 읽을 때");
+        ui.add_space(6.0);
+        for note in &f.notes {
+            text::paragraph(ui, note, 14.0, theme::MUTED);
+            ui.add_space(4.0);
+        }
+    }
+    is_left
+}
+
+/// Where a value is between the ends of a scale that is the same for all stocks.
+fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
+    let Some([low, high]) = kind.scale() else {
         return;
     };
+    let unit = match kind {
+        _ if kind.is_percent() => "%",
+        Peg => "",
+        _ => "배",
+    };
+    let end = |value: i64| {
+        let sign = if value < 0 { format::MINUS } else { "" };
+        format!("{sign}{}{unit}", value.abs())
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let font = || theme::regular(12.5);
+    let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
+    let start = text::paint(
+        ui,
+        rect.left_center(),
+        left,
+        &end(low),
+        font(),
+        theme::MUTED,
+    );
+    let stop = text::paint(
+        ui,
+        rect.right_center(),
+        right,
+        &end(high),
+        font(),
+        theme::MUTED,
+    );
+    let y = rect.center().y;
+    let line = Rect::from_x_y_ranges(start.right() + 10.0..=stop.left() - 10.0, y - 2.0..=y + 2.0);
+    let round = CornerRadius::from(2.0);
     let value = format::float(value) * if kind.is_percent() { 100.0 } else { 1.0 };
     let share = ((value - low as f64) / (high - low) as f64) as f32;
-    if low < 0 {
-        // From the middle to either side.
-        ui.painter().rect_filled(line, round, track);
-        let middle = line.center().x;
-        let x = line.left() + line.width() * share.clamp(0.0, 1.0);
-        let bar = Rect::from_x_y_ranges(middle.min(x)..=middle.max(x), line.y_range());
-        ui.painter()
-            .rect_filled(bar, round, theme::DATA.gamma_multiply(0.8));
-        let zero = Rect::from_center_size(pos2(middle, line.center().y), vec2(1.5, 7.0));
-        ui.painter().rect_filled(zero, 0.0, theme::FAINT);
+    if low >= 0 {
+        bars::place_on_scale(ui, line, share);
         return;
     }
-    bars::place_on_scale(ui, line, share);
+    // From the middle to either side.
+    let painter = ui.painter();
+    painter.rect_filled(line, round, theme::TRACK);
+    let middle = line.center().x;
+    let x = line.left() + line.width() * share.clamp(0.0, 1.0);
+    let bar = Rect::from_x_y_ranges(middle.min(x)..=middle.max(x), line.y_range());
+    painter.rect_filled(bar, round, theme::DATA);
+    let zero = Rect::from_center_size(pos2(middle, y), vec2(1.5, 9.0));
+    painter.rect_filled(zero, 0.0, theme::DATA);
 }
 
 fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color32) {
@@ -517,24 +630,10 @@ fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color3
             let why = why_unknown(f, &about);
             text::paragraph(ui, &why, 13.0, theme::TEXT);
         }
-        Value::Known(_) => {}
+        Value::Known(value) => scale(ui, kind, value),
     }
     text::paragraph(ui, &about.from, 13.0, theme::MUTED);
     text::paragraph(ui, about.how, 13.0, theme::MUTED);
-    if let Some([low, high]) = kind.scale() {
-        let unit = match kind {
-            _ if kind.is_percent() => "%",
-            Peg => "",
-            _ => "배",
-        };
-        let low = if low < 0 {
-            format!("{}{}", format::MINUS, -low)
-        } else {
-            low.to_string()
-        };
-        let text = format!("막대는 {low}{unit}에서 {high}{unit} 사이의 위치입니다.");
-        text::paragraph(ui, &text, 12.5, theme::MUTED);
-    }
 }
 
 /// The notes that are about this figure, or what can be said without one.
@@ -545,19 +644,6 @@ fn why_unknown(f: &Fundamentals, about: &About) -> String {
         "공시된 재무제표에서 이 값을 찾지 못했습니다.".into()
     } else {
         notes.join(" ")
-    }
-}
-
-/// Places of figures that are still on their way.
-fn waiting(ui: &mut Ui, room: f32) {
-    for (column, place) in places(ui, room).into_iter().enumerate() {
-        for i in 0..6 {
-            let y = place.top() + GROUP + (i as f32 + 0.5) * ROW - 4.0;
-            let width = 48.0 + ((i * 17 + column * 11) % 30) as f32;
-            skeleton(ui, pos2(place.left(), y), width, 10.0);
-            let end = 40.0 + ((i * 23 + column * 7) % 26) as f32;
-            skeleton(ui, pos2(place.right() - end, y), end, 10.0);
-        }
     }
 }
 

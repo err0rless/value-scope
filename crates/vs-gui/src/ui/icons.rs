@@ -13,6 +13,8 @@ pub enum Icon {
     Stock,
     /// One arrow there, one back.
     Trade,
+    /// A globe.
+    Market,
     News,
     Gear,
     Search,
@@ -42,15 +44,8 @@ pub enum Icon {
     Clock,
     Expand,
     Shrink,
-    /// The kinds of filings.
+    /// A page with lines on it.
     Report,
-    Earnings,
-    Contract,
-    Capital,
-    Dividend,
-    Owner,
-    Notice,
-    Other,
     /// What an assistant has made or can make.
     Sparkle,
     /// Sends what was written.
@@ -214,6 +209,20 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(13.8, 11.0), (2.6, 11.0)]);
             pen.line(&[(5.6, 8.2), (2.4, 11.0), (5.6, 14.0)]);
         }
+        Icon::Market => {
+            pen.circle(8.0, 8.0, 6.3);
+            pen.line(&[(1.8, 8.0), (14.2, 8.0)]);
+            // The meridians on both sides of the middle.
+            let side = |way: f32| {
+                let points = (0..=12).map(|i| {
+                    let a = (i as f32 / 12.0 - 0.5) * std::f32::consts::PI;
+                    (8.0 + way * 2.8 * a.cos(), 8.0 + 6.3 * a.sin())
+                });
+                points.collect::<Vec<_>>()
+            };
+            pen.line(&side(-1.0));
+            pen.line(&side(1.0));
+        }
         Icon::News => {
             pen.frame([2.0, 2.6, 14.0, 13.4], 2.0);
             pen.line(&[(4.8, 5.8), (11.2, 5.8)]);
@@ -344,52 +353,6 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(5.8, 8.6), (10.2, 8.6)]);
             pen.line(&[(5.8, 11.2), (10.2, 11.2)]);
         }
-        Icon::Earnings => {
-            pen.block([2.4, 8.8, 5.2, 13.6], 0.8);
-            pen.block([6.6, 5.6, 9.4, 13.6], 0.8);
-            pen.block([10.8, 2.4, 13.6, 13.6], 0.8);
-        }
-        Icon::Contract => {
-            pen.line(&[(2.0, 11.6), (5.0, 11.6)]);
-            pen.line(&[(5.0, 11.6), (13.4, 3.2)]);
-            pen.line(&[(11.4, 1.8), (14.2, 4.6), (7.2, 11.8), (3.6, 12.6)]);
-            pen.line(&[(2.0, 14.2), (13.8, 14.2)]);
-        }
-        Icon::Capital => {
-            pen.closed(&[(8.0, 2.0), (14.0, 5.2), (8.0, 8.4), (2.0, 5.2)]);
-            pen.line(&[(2.2, 8.2), (8.0, 11.2), (13.8, 8.2)]);
-            pen.line(&[(2.2, 11.2), (8.0, 14.2), (13.8, 11.2)]);
-        }
-        Icon::Dividend => {
-            pen.circle(8.0, 8.0, 6.0);
-            pen.line(&[
-                (4.8, 5.6),
-                (6.2, 10.6),
-                (8.0, 6.2),
-                (9.8, 10.6),
-                (11.2, 5.6),
-            ]);
-        }
-        Icon::Owner => {
-            pen.circle(8.0, 5.0, 2.8);
-            pen.arc((8.0, 14.6), 5.4, 190.0, 350.0);
-        }
-        Icon::Notice => {
-            pen.line(&[
-                (3.0, 6.2),
-                (3.0, 9.4),
-                (5.6, 9.4),
-                (12.4, 13.0),
-                (12.4, 2.6),
-            ]);
-            pen.line(&[(12.4, 2.6), (5.6, 6.2), (3.0, 6.2)]);
-            pen.line(&[(5.4, 9.8), (6.4, 13.4)]);
-        }
-        Icon::Other => {
-            for x in [3.4, 8.0, 12.6] {
-                pen.dot(x, 8.0, 1.35);
-            }
-        }
         Icon::Sparkle => {
             pen.sparkle((6.6, 9.0), 6.2);
             pen.sparkle((12.9, 3.4), 2.9);
@@ -419,15 +382,12 @@ pub fn paint_arrow(painter: &Painter, center: Pos2, size: f32, is_up: bool, colo
 }
 
 /// A line that runs out before both ends of its strokes, for what is not real.
-pub fn paint_hatching(painter: &Painter, rect: Rect, color: Color32, step: f32) {
-    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    let mut x = rect.left() - rect.height();
-    while x < rect.right() {
-        let ends = [
-            pos2(x, rect.bottom()),
-            pos2(x, rect.bottom()) + Vec2::new(rect.height(), -rect.height()),
-        ];
-        painter.line_segment(ends, Stroke::new(1.0, color));
-        x += step;
+pub fn paint_hatching(painter: &Painter, center: Pos2, radius: f32, line: Stroke) {
+    let along = Vec2::angled(-std::f32::consts::FRAC_PI_4);
+    for share in [-0.58, 0.0, 0.58] {
+        let away = share * radius;
+        let half = (radius * radius - away * away).sqrt();
+        let middle = center + along.rot90() * away;
+        painter.line_segment([middle - along * half, middle + along * half], line);
     }
 }

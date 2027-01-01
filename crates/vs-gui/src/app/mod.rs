@@ -4,6 +4,7 @@ mod ai;
 mod ask;
 mod figures;
 mod home;
+mod market;
 mod news;
 mod notices;
 mod order;
@@ -45,14 +46,16 @@ pub enum Page {
     Home,
     Stock,
     Trade,
+    Market,
     News,
     Settings,
 }
 
-const PAGES: [(Page, Icon, &str); 5] = [
+const PAGES: [(Page, Icon, &str); 6] = [
     (Page::Home, Icon::Home, "홈"),
     (Page::Stock, Icon::Stock, "종목"),
     (Page::Trade, Icon::Trade, "매매"),
+    (Page::Market, Icon::Market, "시장"),
     (Page::News, Icon::News, "뉴스"),
     (Page::Settings, Icon::Gear, "설정"),
 ];
@@ -116,6 +119,11 @@ impl Cx<'_> {
     }
 }
 
+/// Nothing of the broker is on its way any more.
+fn is_cut_off(store: &Store) -> bool {
+    matches!(store.link(Source::Toss), Link::Failed(_))
+}
+
 pub struct App {
     service: Box<dyn Service>,
     store: Store,
@@ -130,6 +138,7 @@ pub struct App {
     stock: stock::State,
     order: order::State,
     trade: trade::State,
+    market: market::State,
     news: news::State,
     settings: settings::State,
     search: Option<search::State>,
@@ -184,6 +193,7 @@ impl App {
             stock: stock::State::default(),
             order: order::State::default(),
             trade: trade::State::default(),
+            market: market::State::default(),
             news: news::State::default(),
             settings: settings::State::default(),
             search: None,
@@ -453,7 +463,14 @@ impl App {
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
     /// the previous one. Ctrl+K finds a stock, and Ctrl+J next to it asks a question.
     fn keys(&mut self, ctx: &Context) {
-        const NUMBERS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+        const NUMBERS: [Key; PAGES.len()] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ];
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
         if self.store.has_live() && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
             self.stop_all();
@@ -516,7 +533,7 @@ impl App {
         self.keys(ctx);
         let wanted = std::mem::replace(&mut self.page, before);
         let acts = CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::CANVAS))
+            .frame(Frame::NONE)
             .show(ctx, |ui| self.show_page(ui, wanted))
             .inner;
         for act in acts {
@@ -604,6 +621,7 @@ impl App {
                     window,
                 );
             }
+            Page::Market => market::show(ui, &mut cx, &mut self.market, window),
             Page::News => news::show(ui, &mut cx, &mut self.news, window),
             Page::Settings => settings::show(ui, &mut cx, &mut self.settings, window),
         });
@@ -611,23 +629,26 @@ impl App {
     }
 
     fn bar(&mut self, ui: &mut Ui, window: Rect, page: &mut Page) {
-        let [mode, tabs, search] = chrome::places(window, PAGES.len());
-        chrome::tab_bar(ui, tabs, page, &PAGES);
-        self.mode(ui, mode);
-        self.search_place = search;
-        let response = chrome::search_end(ui, search);
-        if response.clicked() {
-            self.open_search();
-        }
-        if ai::is_on(&self.store) {
-            self.question_place = chrome::question_place(search);
+        let asking = ai::is_on(&self.store).then(|| {
             let mut jobs = self.store.ai_jobs.iter();
             let working = jobs.rfind(|job| job.state == AiState::Working);
-            let asking = chrome::Asking {
+            chrome::Asking {
                 seconds: working.map(|job| ai::seconds(ui.ctx(), crate::now(), job)),
                 is_unread: !self.unread.is_empty(),
-            };
-            if chrome::question_end(ui, self.question_place, &asking).clicked() {
+            }
+        });
+        let count = 1 + usize::from(asking.is_some());
+        let [mode, tabs, tools] = chrome::places(window, PAGES.len(), count);
+        chrome::tab_bar(ui, tabs, page, &PAGES);
+        self.mode(ui, mode);
+        let tools = chrome::tool_bar(ui, tools, asking.as_ref());
+        self.search_place = tools.search.rect;
+        if tools.search.clicked() {
+            self.open_search();
+        }
+        if let Some(question) = tools.question {
+            self.question_place = question.rect;
+            if question.clicked() {
                 self.open_question();
             }
         }
@@ -638,7 +659,7 @@ impl App {
         let (state, is_broken) = self.connection();
         let mode = Mode {
             is_live,
-            state: &state,
+            state: [&state[0], &state[1]],
             is_broken,
             can_stop: self.store.has_live(),
         };
@@ -652,29 +673,30 @@ impl App {
         }
     }
 
-    /// The account and whether it can be reached, in a few words.
-    fn connection(&self) -> (String, bool) {
+    /// The account or what is wrong with the connection, in a few words and in even fewer.
+    fn connection(&self) -> ([String; 2], bool) {
         let store = &self.store;
         let account = store
             .accounts
             .iter()
             .find(|account| Some(account.id) == store.account);
+        let broker = |state: &str| [format!("토스증권 {state}"), state.into()];
         match store.link(Source::Toss) {
             Link::Missing => {
                 let is_sample = |q: &vs_core::Quote| q.origin == Origin::Sample;
-                let text = if store.quotes.values().any(is_sample) {
-                    "예시 시세 · 연결 전"
+                let state = if store.quotes.values().any(is_sample) {
+                    ["예시 시세 · 연결 전".into(), "예시 시세".into()]
                 } else {
-                    "토스증권 연결 전"
+                    broker("연결 전")
                 };
-                (text.into(), false)
+                (state, false)
             }
-            Link::Connecting => ("토스증권 연결 중".into(), false),
+            Link::Connecting => (broker("연결 중"), false),
             Link::Connected => match account {
-                Some(account) => (format!("토스증권 {}", account.label), false),
-                None => ("토스증권 연결됨".into(), false),
+                Some(account) => (broker(&account.label), false),
+                None => (broker("연결됨"), false),
             },
-            Link::Failed(_) => ("토스증권 연결 안 됨".into(), true),
+            Link::Failed(_) => (broker("연결 안 됨"), true),
         }
     }
 
@@ -690,7 +712,10 @@ impl App {
             .sense(Sense::hover())
             .fixed_pos(place.min)
             .fade_in(false)
-            .show(ctx, |ui| chrome::stop_above(ui).clicked());
+            .show(ctx, |ui| {
+                let is_live = self.store.mode == TradeMode::Live;
+                chrome::stop_above(ui, is_live).clicked()
+            });
         if shown.inner {
             self.stop_all();
             sheet::closed(ctx);

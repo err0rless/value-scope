@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, CursorIcon, Id, Key, Layout, Pos2, Rect, RectAlign,
-    Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, Context, Id, Key, Layout, Pos2, Rect, RectAlign, Sense, Shape, Stroke,
+    Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{
@@ -13,7 +13,6 @@ use vs_core::{
     RuleTicket, Side, Store, Symbol, TradeMode, Trigger,
 };
 
-use super::ticket::{Note, head, note};
 use super::{Act, Cx, ai, order_name};
 use crate::format::{self, particle};
 use crate::theme;
@@ -21,13 +20,10 @@ use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
 use crate::ui::menus;
-use crate::ui::motion::{self, Spring};
-use crate::ui::page;
+use crate::ui::page::{self, Note, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{
-    Button, Choice, Emphasis, Field, Touch, focus_ring, segmented, slide_to_confirm,
-};
+use crate::ui::widgets::{Button, Choice, Emphasis, Field, slide_to_confirm, words};
 
 /// Seconds after which an answer doesn't come any more.
 const PATIENCE: f64 = 10.0;
@@ -512,7 +508,7 @@ pub(super) fn edit(
     let shown = sheet::show(ctx, "rule", sheet, |ui| {
         let is_confirming = editor.confirming.is_some();
         sheet::scroll(ui, is_confirming, sheet::room(ctx), |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
             match editor.confirming.take() {
                 Some(proposal) => confirm(ui, cx, editor, proposal),
                 None => form(ui, cx, editor),
@@ -526,32 +522,35 @@ pub(super) fn edit(
     stays
 }
 
-fn form(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
-    let store = cx.store;
-    let is_live = store.mode == TradeMode::Live;
-    let stays = !head(ui, "새 자동매매 규칙");
-    let about = if is_live {
-        "실제 돈으로 주문하고, 앱을 꺼도 계속 작동합니다"
-    } else {
-        "실제 주문이 아니며, 앱이 켜져 있는 동안만 작동합니다"
+/// Whose money a rule moves, and how long it works.
+fn mode_line(ui: &mut Ui, is_live: bool) {
+    let about = match is_live {
+        true => "실제 돈으로 주문하고, 앱을 꺼도 계속 작동합니다",
+        false => "실제 주문이 아니며, 앱이 켜져 있는 동안만 작동합니다",
     };
     chrome::mode_line(ui, is_live, about);
+}
+
+fn form(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
+    /// The width of the list of templates.
+    const TEMPLATES: f32 = 256.0;
+    const BETWEEN: f32 = 44.0;
+    let stays = !sheet::head(ui, "새 자동매매 규칙");
+    mode_line(ui, cx.store.mode == TradeMode::Live);
+    ui.add_space(6.0);
     // What to wait for on the left, its values and the button on the right.
     let whole = ui.available_rect_before_wrap();
-    let id = ui.id().with("height");
-    let known: Option<f32> = ui.ctx().data(|data| data.get_temp(id));
-    let left = Rect::from_min_size(whole.min, vec2(TEMPLATES, known.unwrap_or(0.0)));
-    templates(ui, left, editor);
-    let right = whole.with_min_x(left.right() + 24.0);
+    let left = whole.with_max_x(whole.left() + TEMPLATES);
+    let list = inside(ui, "templates", left, Layout::default(), |ui| {
+        templates(ui, editor);
+        ui.min_rect().height()
+    });
+    let right = whole.with_min_x(left.right() + BETWEEN);
     let (height, is_made) = inside(ui, "values", right, Layout::default(), |ui| {
         let is_made = fields(ui, cx, editor);
         (ui.min_rect().height(), is_made)
     });
-    if known.is_none_or(|known| (known - height).abs() > 0.5) {
-        ui.ctx().data_mut(|data| data.insert_temp(id, height));
-        ui.ctx().request_repaint();
-    }
-    ui.allocate_exact_size(vec2(whole.width(), height), Sense::hover());
+    ui.allocate_exact_size(vec2(whole.width(), height.max(list)), Sense::hover());
     stays && !is_made
 }
 
@@ -593,7 +592,7 @@ fn fields(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
 fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     const BUTTON: f32 = 104.0;
     let store = cx.store;
-    let size = vec2(ui.available_width(), 38.0);
+    let size = vec2(ui.available_width(), FIELD);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let job = editor.wish.asked.as_ref();
     let job = job.and_then(|task| ai::find(store, task));
@@ -605,7 +604,7 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
             Currency::Krw => "말로 적기: 7만원까지 떨어지면 10주 매수",
         },
         unit: passed.as_deref().unwrap_or_default(),
-        inset: [38.0, 12.0],
+        inset: [40.0, 14.0],
         ..Field::new("규칙을 말로 적기", place.width())
     };
     let response = field.put(ui, Id::new("rule wish"), place, &mut editor.wish.text);
@@ -619,13 +618,12 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     let text = editor.wish.text.trim().to_owned();
     let is_ready = job.is_some() || !text.is_empty();
     let place = rect.with_min_x(rect.right() - BUTTON);
-    let place = Align2::CENTER_CENTER.align_size_within_rect(vec2(BUTTON, 34.0), place);
     let is_clicked = inside(ui, "fill in", place, Layout::default(), |ui| {
         let (text, name) = match job {
             Some(_) => ("취소", "양식 채우기 취소"),
             None => ("양식 채우기", "AI로 양식 채우기"),
         };
-        let button = Button::new(text).named(name).width(BUTTON);
+        let button = Button::new(text).named(name).width(BUTTON).height(FIELD);
         button.enabled(is_ready).show(ui).clicked()
     });
     match job {
@@ -654,9 +652,10 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
 
 /// What a rule for real money means, and the slide that creates it.
 fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal) -> bool {
-    let stays = !head(ui, "실거래 규칙 확인");
+    let stays = !sheet::head(ui, "실거래 규칙 확인");
+    mode_line(ui, true);
     let draft = &proposal.draft;
-    well(ui, &sentence(draft, cx.store.name(&draft.symbol)), 17.0);
+    said(ui, &sentence(draft, cx.store.name(&draft.symbol)), 20.0);
     amounts(ui, cx.store, &proposal);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
@@ -722,9 +721,10 @@ pub(super) fn resume(
     let shown = sheet::show(ctx, "resume", sheet, |ui| {
         sheet::scroll(ui, "contents", sheet::room(ctx), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
-            let stays = !head(ui, "실거래 규칙을 다시 시작할까요?");
+            let stays = !sheet::head(ui, "실거래 규칙을 다시 시작할까요?");
+            chrome::order_line(ui, true);
             let draft = &proposal.draft;
-            well(ui, &sentence(draft, cx.store.name(&draft.symbol)), 15.0);
+            said(ui, &sentence(draft, cx.store.name(&draft.symbol)), 18.0);
             amounts(ui, cx.store, proposal);
             let about =
                 "앱을 닫아도 계속 실행되고, 조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.";
@@ -758,8 +758,8 @@ fn amounts(ui: &mut Ui, store: &Store, proposal: &Proposal) {
         let ticket = proposal.ticket.as_ref();
         match ticket.map(|ticket| text(ticket, amount(ticket))) {
             Some(Some(text)) => page::fact(ui, label, &text, theme::TEXT),
-            Some(None) => page::fact(ui, label, "알 수 없음", theme::QUIET),
-            None => page::fact(ui, label, "확인하는 중", theme::QUIET),
+            Some(None) => page::fact(ui, label, "알 수 없음", theme::MUTED),
+            None => page::fact(ui, label, "확인하는 중", theme::MUTED),
         };
     };
     ui.scope(|ui| {
@@ -813,65 +813,45 @@ fn start(ui: &mut Ui, cx: &mut Cx, proposal: &mut Proposal, text: &str) -> bool 
     slide.inner
 }
 
-/// A line of an explanation.
-pub(super) fn point(ui: &mut Ui, icon: Icon, text: &str) {
+/// A sentence in letters that stand out.
+fn said(ui: &mut Ui, text: &str, size: f32) {
     let width = ui.available_width();
-    let galley = text::wrapped(ui, text, theme::regular(14.0), width - 30.0, 6);
-    let size = vec2(width, galley.size().y);
+    let galley = text::wrapped(ui, text, theme::semibold(size), width, 8);
+    let size = vec2(width, galley.size().y + 6.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    let at = pos2(rect.left() + 9.0, rect.top() + 9.0);
-    paint_icon(ui.painter(), at, 16.0, icon, theme::MUTED);
-    let at = pos2(rect.left() + 30.0, rect.top());
-    ui.painter().galley(at, galley, theme::TEXT);
+    ui.painter()
+        .galley(rect.min + vec2(0.0, 3.0), galley, theme::TEXT);
 }
 
-/// A sentence that stands out.
-pub(super) fn well(ui: &mut Ui, text: &str, size: f32) -> Rect {
-    let width = ui.available_width();
-    let galley = text::wrapped(ui, text, theme::semibold(size), width - 32.0, 6);
-    let size = vec2(width, galley.size().y + 26.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    let round = CornerRadius::from(14.0);
-    ui.painter().rect_filled(rect, round, theme::WELL);
-    let at = rect.min + vec2(16.0, 13.0);
-    ui.painter().galley(at, galley, theme::TEXT);
-    rect
-}
+/// The first line of both halves of the form.
+const HEAD: f32 = 40.0;
 
 /// Which stock the rule is about. Only those that the user has to do with are offered, as
 /// any other one can be chosen on the page below.
 fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
-    let size = vec2(ui.available_width(), 42.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let name = store.name(&editor.symbol);
-    response.widget_info(|| {
-        let text = format!("규칙의 종목: {name}");
-        WidgetInfo::labeled(WidgetType::Button, true, text)
+    let label = format!("규칙의 종목: {name}");
+    let response = page::row(ui, "stock", HEAD, &label, |ui, rect, _| {
+        let left = Align2::LEFT_CENTER;
+        let mut right = rect.right();
+        if let Some(quote) = store.quotes.get(&editor.symbol) {
+            let price = format::money(editor.currency(), quote.price);
+            let text = format!("지금 {price}");
+            let galley = text::number(ui, &text, theme::regular(14.5));
+            let at = rect.right_center();
+            let end = Align2::RIGHT_CENTER;
+            right = text::put(ui.painter(), at, end, galley, theme::MUTED).left();
+        }
+        let symbol = text::line(ui, editor.symbol.as_str(), theme::regular(14.0));
+        let room = right - rect.left() - symbol.size().x - 48.0;
+        let font = theme::semibold(20.0);
+        let (end, _) = text::paint_elided(ui, rect.left_center(), room, name, font, theme::TEXT);
+        let at = pos2(end.right() + 8.0, rect.center().y);
+        let end = text::put(ui.painter(), at, left, symbol, theme::MUTED);
+        let at = pos2(end.right() + 13.0, rect.center().y);
+        paint_icon(ui.painter(), at, 12.0, Icon::Choose, theme::MUTED);
     });
-    let touch = Touch::of(ui, &response);
-    let round = CornerRadius::from(theme::RADIUS + 1.0);
-    ui.painter().rect_filled(rect, round, touch.fill());
-    let inner = rect.shrink2(vec2(14.0, 0.0));
-    let left = Align2::LEFT_CENTER;
-    let at = inner.left_center();
-    let galley = text::elided(ui, name, theme::semibold(15.0), inner.width() * 0.5);
-    let end = text::put(ui.painter(), at, left, galley, theme::TEXT);
-    let at = pos2(end.right() + 8.0, rect.center().y);
-    let font = theme::regular(13.0);
-    text::paint(ui, at, left, editor.symbol.as_str(), font, theme::MUTED);
-    let at = pos2(inner.right() - 4.0, rect.center().y);
-    paint_icon(ui.painter(), at, 11.0, Icon::Choose, theme::MUTED);
-    if let Some(quote) = store.quotes.get(&editor.symbol) {
-        let price = format::money(editor.currency(), quote.price);
-        let text = format!("지금 {price}");
-        let at = pos2(inner.right() - 20.0, rect.center().y);
-        let font = theme::semibold(14.0);
-        text::paint_number(ui, at, Align2::RIGHT_CENTER, &text, font, theme::TEXT);
-    }
-    focus_ring(ui, &response, rect, theme::RADIUS);
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let held = store.portfolio_of(store.mode);
     let held = held.into_iter().flat_map(|p| &p.holdings);
     let mut all: Vec<(&Symbol, &str)> = held.map(|h| (&h.symbol, "보유")).collect();
@@ -881,77 +861,66 @@ fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
         }
     }
     all.sort_by_key(|(symbol, _)| symbol.country() == Country::Kr);
-    menus::menu(&response, RectAlign::BOTTOM_START, |ui| {
-        for (symbol, note) in all {
-            let is_chosen = *symbol == editor.symbol;
-            if menus::choice(ui, store.name(symbol), note, is_chosen).clicked() && !is_chosen {
-                let template = editor.template;
-                let text = std::mem::take(&mut editor.wish.text);
-                *editor = Editor::new(store, symbol);
-                editor.choose(template);
-                editor.wish.text = text;
+    menus::menu(
+        &response,
+        "종목 고르기",
+        RectAlign::BOTTOM_START,
+        |ui| {
+            for (symbol, note) in all {
+                let is_chosen = *symbol == editor.symbol;
+                if menus::choice(ui, store.name(symbol), note, is_chosen).clicked() && !is_chosen {
+                    let template = editor.template;
+                    let text = std::mem::take(&mut editor.wish.text);
+                    *editor = Editor::new(store, symbol);
+                    editor.choose(template);
+                    editor.wish.text = text;
+                }
             }
-        }
-    });
+        },
+    );
 }
 
-/// The width of the list of templates.
-const TEMPLATES: f32 = 268.0;
-
 /// Those that follow the price, and below them those that are checked once a day.
-fn templates(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
-    const SPACE: f32 = 6.0;
-    const BETWEEN: f32 = 14.0;
-    let count = (BY_PRICE.len() + DAILY.len()) as f32;
-    let height = (rect.height() - (count - 2.0) * SPACE - BETWEEN) / count;
-    let mut top = rect.top();
-    for list in [&BY_PRICE[..], &DAILY[..]] {
+fn templates(ui: &mut Ui, editor: &mut Editor) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (when, list) in [
+        ("장이 열려 있는 동안 계속 확인", &BY_PRICE[..]),
+        ("하루 한 번, 장 마감 전에 확인", &DAILY[..]),
+    ] {
+        // As high as the line with the stock beside the first one.
+        let size = vec2(ui.available_width(), HEAD);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, when));
+        let (at, font) = (rect.left_center(), theme::regular(13.0));
+        text::paint(ui, at, Align2::LEFT_CENTER, when, font, theme::MUTED);
         for template in list {
-            let size = vec2(rect.width(), height.max(1.0));
-            let place = Rect::from_min_size(pos2(rect.left(), top), size);
-            if card(ui, place, *template, editor.template == *template) {
+            if template_row(ui, *template, editor.template == *template) {
                 editor.choose(*template);
             }
-            top += height + SPACE;
         }
-        top += BETWEEN - SPACE;
     }
 }
 
-fn card(ui: &mut Ui, rect: Rect, template: Template, is_chosen: bool) -> bool {
-    let id = ui.id().with(("template", template));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| {
-        let name = format!("{}: {}", template.title(), template.about());
-        WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name)
+fn template_row(ui: &mut Ui, template: Template, is_chosen: bool) -> bool {
+    const HEIGHT: f32 = 50.0;
+    let name = format!("{}: {}", template.title(), template.about());
+    let id = ("template", template);
+    let response = page::choice_row(ui, id, HEIGHT, &name, is_chosen, |ui, rect, _| {
+        let place = Align2::LEFT_CENTER.anchor_size(rect.left_center(), vec2(44.0, 26.0));
+        let (color, font) = match is_chosen {
+            true => (theme::TEXT, theme::semibold(14.5)),
+            false => (theme::DATA, theme::regular(14.5)),
+        };
+        sketch(ui, place, template, color);
+        let left = place.right() + 16.0;
+        let room = rect.right() - left;
+        let at = pos2(left, rect.center().y - 9.5);
+        text::paint_elided(ui, at, room, template.title(), font, theme::TEXT);
+        let at = pos2(left, rect.center().y + 10.0);
+        let font = theme::regular(13.0);
+        text::paint_elided(ui, at, room, template.about(), font, theme::MUTED);
     });
-    let touch = Touch::of(ui, &response);
-    let on = motion::on(ui.ctx(), id.with("on"), is_chosen, Spring::QUICK);
-    let round = CornerRadius::from(14.0);
-    let painter = ui.painter();
-    // The chosen one is pressed in and stays there.
-    let on = on.clamp(0.0, 1.0);
-    let fill = touch.fill().lerp_to_gamma(theme::WELL, on);
-    painter.rect_filled(rect, round, fill);
-    let at = rect.left_center() + vec2(14.0, 0.0);
-    let sketch = Align2::LEFT_CENTER.anchor_size(at, vec2(46.0, 27.0));
-    let color = theme::QUIET.lerp_to_gamma(theme::TEXT, on);
-    self::sketch(ui, sketch, template, color);
-    let at = pos2(rect.right() - 20.0, rect.center().y);
-    let color = theme::TEXT.gamma_multiply(on);
-    paint_icon(ui.painter(), at, 14.0, Icon::Check, color);
-    let left = sketch.right() + 14.0;
-    let room = at.x - 14.0 - left;
-    let at = pos2(left, rect.center().y - 9.0);
-    let font = theme::semibold(13.5);
-    text::paint_elided(ui, at, room, template.title(), font, theme::TEXT);
-    let at = pos2(left, rect.center().y + 9.5);
-    let font = theme::regular(12.5);
-    text::paint_elided(ui, at, room, template.about(), font, theme::MUTED);
-    focus_ring(ui, &response, rect, 14.0);
-    let is_clicked = response.clicked();
-    response.on_hover_cursor(CursorIcon::PointingHand);
-    is_clicked
+    response.clicked()
 }
 
 /// A small drawing of what the rule waits for. Shares of the place, from the lower left.
@@ -972,7 +941,7 @@ fn sketch(ui: &Ui, rect: Rect, template: Template, color: Color32) {
     };
     let level = |y: f32| {
         let ends = [at([0.0, y]), at([1.0, y])];
-        let line = Stroke::new(1.0, theme::MUTED.gamma_multiply(0.8));
+        let line = Stroke::new(1.0, theme::DATA);
         painter.extend(Shape::dashed_line(&ends, line, 3.0, 3.0));
     };
     let dot = |place: [f32; 2]| {
@@ -1066,11 +1035,11 @@ fn sketch(ui: &Ui, rect: Rect, template: Template, color: Color32) {
 }
 
 const LABEL: f32 = 22.0;
-const FIELD: f32 = 38.0;
+const FIELD: f32 = 40.0;
 
 /// Fields next to each other with their names above. `widths` are shares of the room.
 fn labeled(ui: &mut Ui, names: &[&str], widths: &[f32], mut add: impl FnMut(&mut Ui, usize, Rect)) {
-    const SPACE: f32 = 12.0;
+    const SPACE: f32 = 16.0;
     let size = vec2(ui.available_width(), LABEL + FIELD);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let whole: f32 = widths.iter().sum();
@@ -1078,8 +1047,8 @@ fn labeled(ui: &mut Ui, names: &[&str], widths: &[f32], mut add: impl FnMut(&mut
     let mut left = rect.left();
     for (i, (name, width)) in names.iter().zip(widths).enumerate() {
         let width = room * width / whole;
-        let at = pos2(left + 2.0, rect.top() + 8.0);
-        let font = theme::regular(12.5);
+        let at = pos2(left, rect.top() + 8.0);
+        let font = theme::regular(13.0);
         text::paint_elided(ui, at, width, name, font, theme::MUTED);
         let place = Rect::from_min_size(pos2(left, rect.top() + LABEL), vec2(width, FIELD));
         add(ui, i, place);
@@ -1087,16 +1056,10 @@ fn labeled(ui: &mut Ui, names: &[&str], widths: &[f32], mut add: impl FnMut(&mut
     }
 }
 
-fn put_segmented<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    rect: Rect,
-    value: &mut T,
-    choices: &[Choice<T>],
-) {
-    let salt = ("segments", rect.left() as i32, rect.top() as i32);
-    inside(ui, salt, rect, Layout::default(), |ui| {
-        segmented(ui, value, choices, FIELD, Some(rect.width()));
-    });
+/// A few choices at the place of a field.
+fn put_words<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, value: &mut T, choices: &[Choice<T>]) {
+    let salt = ("words", rect.left() as i32, rect.top() as i32);
+    words(ui, salt, (rect, Align::Min), value, choices);
 }
 
 /// How far a price is from the present one.
@@ -1132,18 +1095,10 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
     match editor.template {
         Fall | Rise => {
             let name = format!("기준 가격{}", distance(store, editor, &editor.price));
-            labeled(
-                ui,
-                &[&name, "언제 확인하나"],
-                &[1.0, 1.0],
-                |ui, i, rect| match i {
-                    0 => {
-                        let field = money_field("기준 가격", currency, rect.width());
-                        field.put(ui, id.with("price"), rect, &mut editor.price);
-                    }
-                    _ => still(ui, rect, "장이 열려 있는 동안 계속"),
-                },
-            );
+            labeled(ui, &[&name], &[1.0], |ui, _, rect| {
+                let field = money_field("기준 가격", currency, rect.width());
+                field.put(ui, id.with("price"), rect, &mut editor.price);
+            });
         }
         Bracket => {
             let stop = format!("손절 가격{}", distance(store, editor, &editor.stop));
@@ -1161,8 +1116,8 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
         }
         Golden | Dead => averages(ui, editor),
         RsiLow | RsiHigh => {
-            let names = ["RSI 기준값 (0~100)", "RSI 기간", "언제 확인하나"];
-            labeled(ui, &names, &[0.8, 1.2, 1.2], |ui, i, rect| match i {
+            let names = ["RSI 기준값 (0~100)", "RSI 기간"];
+            labeled(ui, &names, &[1.0, 1.0], |ui, i, rect| match i {
                 0 => {
                     let field = Field {
                         is_number: true,
@@ -1170,7 +1125,7 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
                     };
                     field.put(ui, id.with("rsi"), rect, &mut editor.rsi);
                 }
-                1 => {
+                _ => {
                     let mut choices = vec![
                         Choice::new(9, "9일"),
                         Choice::new(14, "14일"),
@@ -1180,9 +1135,8 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
                     if choices.iter().all(|c| c.value != editor.period) {
                         choices.push(Choice::new(editor.period, &other));
                     }
-                    put_segmented(ui, rect, &mut editor.period, &choices);
+                    put_words(ui, rect, &mut editor.period, &choices);
                 }
-                _ => still(ui, rect, "하루 한 번, 장 마감 전"),
             });
         }
     }
@@ -1194,9 +1148,11 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
 }
 
 fn averages(ui: &mut Ui, editor: &mut Editor) {
-    let names = ["짧은 평균선과 긴 평균선", "언제 확인하나"];
-    labeled(ui, &names, &[1.7, 1.0], |ui, i, rect| match i {
-        0 => {
+    labeled(
+        ui,
+        &["짧은 평균선과 긴 평균선"],
+        &[1.0],
+        |ui, _, rect| {
             let mut choices = vec![
                 Choice::new((5, 20), "5일·20일"),
                 Choice::new((20, 60), "20일·60일"),
@@ -1207,20 +1163,15 @@ fn averages(ui: &mut Ui, editor: &mut Editor) {
             if choices.iter().all(|c| c.value != editor.averages) {
                 choices.push(Choice::new(editor.averages, &other));
             }
-            put_segmented(ui, rect, &mut editor.averages, &choices);
-        }
-        _ => still(ui, rect, "하루 한 번, 장 마감 전"),
-    });
+            put_words(ui, rect, &mut editor.averages, &choices);
+        },
+    );
 }
 
 /// What can't be chosen, at the place where a field would be.
 fn still(ui: &Ui, rect: Rect, text: &str) {
-    let round = CornerRadius::from(theme::RADIUS);
-    ui.painter()
-        .rect_filled(rect, round, theme::SUNK.gamma_multiply(0.5));
-    let at = rect.left_center() + vec2(12.0, 0.0);
-    let font = theme::regular(13.5);
-    text::paint_elided(ui, at, rect.width() - 20.0, text, font, theme::MUTED);
+    let (at, font) = (rect.left_center(), theme::regular(14.0));
+    text::paint_elided(ui, at, rect.width(), text, font, theme::TEXT);
 }
 
 fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
@@ -1230,10 +1181,10 @@ fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
         0 if editor.template == Bracket => still(ui, rect, "매도"),
         0 => {
             let sides = [
-                Choice::new(Side::Buy, "매수").fill(theme::UP_FILL),
-                Choice::new(Side::Sell, "매도").fill(theme::DOWN_FILL),
+                Choice::new(Side::Buy, "매수").color(theme::UP),
+                Choice::new(Side::Sell, "매도").color(theme::DOWN),
             ];
-            put_segmented(ui, rect, &mut editor.side, &sides);
+            put_words(ui, rect, &mut editor.side, &sides);
         }
         1 => shares(ui, rect, editor),
         2 => kind(ui, rect, editor),
@@ -1257,7 +1208,7 @@ fn shares(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
 
 fn kind(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
     let kinds = [Choice::new(true, "시장가"), Choice::new(false, "지정가")];
-    put_segmented(ui, rect, &mut editor.is_market, &kinds);
+    put_words(ui, rect, &mut editor.is_market, &kinds);
 }
 
 /// The two orders of a bracket, each with a price of its own. That both sell is in its name.
@@ -1307,16 +1258,14 @@ fn ending(ui: &mut Ui, editor: &mut Editor, today: NaiveDate) {
                 text = format!("{}.{}까지", day.month(), day.day());
                 choices.push(Choice::new(editor.until, &text));
             }
-            put_segmented(ui, rect, &mut editor.until, &choices);
+            put_words(ui, rect, &mut editor.until, &choices);
         },
     );
 }
 
 fn preview(ui: &mut Ui, store: &Store, editor: &Editor, draft: Result<&RuleDraft, &'static str>) {
     match draft {
-        Ok(draft) => {
-            well(ui, &sentence(draft, store.name(&editor.symbol)), 14.5);
-        }
+        Ok(draft) => said(ui, &sentence(draft, store.name(&editor.symbol)), 16.0),
         Err(missing) => note(ui, missing, Note::Hint),
     }
 }

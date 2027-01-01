@@ -1,24 +1,26 @@
 //! Orders and the rules that trade by themselves, next to the panel that makes orders.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Id, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Id, Layout, Rect, Sense, Ui, WidgetInfo, WidgetType,
+    pos2, vec2,
 };
 use vs_core::{
     Command, Country, Currency, Decimal, Holding, Order, OrderSize, OrderState, Origin, Rule,
     RuleState, Side, Store, Symbol, TradeMode, Trigger,
 };
 
-use super::stock::Places;
-use super::{Act, Cx, Dialog, order, rules, stock};
+use super::{Act, Cx, Dialog, is_cut_off, order, rules};
 use crate::format;
 use crate::theme;
-use crate::ui::icons::Icon;
+use crate::ui::chrome;
+use crate::ui::glass;
+use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::motion::{self, Spring};
-use crate::ui::page::{self, GAP, INSET};
+use crate::ui::page::{self, Grid, Hero, SECTION};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Emphasis, Trend, icon_button, named_value, paint_change, put_tag, sample_tag,
-    segmented, tag, tag_width, whole_on_hover,
+    Button, Choice, Trend, icon_button, more, named_value, paint_fitted_change, put_tag, tag_width,
+    whole_on_hover, words,
 };
 use crate::ui::{inside, within};
 
@@ -41,35 +43,28 @@ pub(super) fn show(
     symbol: Option<&Symbol>,
     window: Rect,
 ) {
-    const WIDE: f32 = 860.0;
-    let Places {
-        area,
-        column,
-        panel,
-    } = stock::places(window);
-    page::scroll(ui, "trade", area, column, |ui| {
-        let width = ui.available_width();
-        header(ui, cx);
+    page::scroll(ui, "trade", window, 0..2, |ui, grid| {
+        cash(ui, cx, grid, symbol);
         others(ui, cx, state);
+        ui.add_space(SECTION);
         let mode = shown_mode(cx.store, state);
-        if width >= WIDE {
-            let half = ((width - GAP) / 2.0).floor();
-            page::columns(ui, &[half, width - GAP - half], |columns| {
-                let [left, right] = columns else { return };
+        page::columns(ui, grid, [1, 1], |[left, right]| {
+            open_orders(left, cx, mode);
+            left.add_space(SECTION);
+            if mode == cx.store.mode {
                 automatic(left, cx, state, symbol, mode);
-                past_orders(left, cx, state, mode);
-                // Next to the panel is what it is about.
-                open_orders(right, cx, mode);
-                stocks(right, cx, state, order, symbol, mode);
-            });
-        } else {
-            open_orders(ui, cx, mode);
-            stocks(ui, cx, state, order, symbol, mode);
-            automatic(ui, cx, state, symbol, mode);
-            past_orders(ui, cx, state, mode);
-        }
+                left.add_space(SECTION);
+                // Next to the panel that it goes to.
+                stocks(right, cx, state, order, symbol);
+            } else {
+                // The panel only trades with the money of the present mode.
+                automatic(right, cx, state, symbol, mode);
+            }
+            past_orders(left, cx, state, mode);
+        });
     });
-    order::panel(ui, cx, order, symbol, panel, true);
+    glass::capture(ui.painter());
+    order::panel(ui, cx, order, symbol, window, true);
 }
 
 fn shown_mode(store: &Store, state: &State) -> TradeMode {
@@ -79,38 +74,60 @@ fn shown_mode(store: &Store, state: &State) -> TradeMode {
     }
 }
 
-/// What the orders of this mode work with.
-fn header(ui: &mut Ui, cx: &mut Cx) {
-    const HEIGHT: f32 = 46.0;
+/// What the orders of this mode work with: large the money that the chosen stock costs, and
+/// the other one below it. They are never added up.
+fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
+    const LABEL: &str = "주문 가능";
     let store = cx.store;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    let at = pos2(rect.left() + 4.0, rect.center().y);
-    let font = theme::semibold(26.0);
-    let title = text::paint(ui, at, Align2::LEFT_CENTER, "매매", font, theme::TEXT);
-    let place = Rect::from_min_max(pos2(title.right() + 14.0, rect.top()), rect.max);
-    let layout = eframe::egui::Layout::left_to_right(eframe::egui::Align::Center);
-    inside(ui, "trade header", place, layout, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let Some(portfolio) = store.portfolio_of(store.mode) else {
-            return;
-        };
-        let name = match store.mode {
-            TradeMode::Paper => "모의 계좌 · 주문 가능",
-            TradeMode::Live => "실제 계좌 · 주문 가능",
-        };
-        let cash = portfolio.cash.map_or("알 수 없음".into(), |cash| {
-            let dollars = format::sum(Currency::Usd, cash.usd);
-            format!("{dollars} · {}", format::sum(Currency::Krw, cash.krw))
-        });
-        named_value(ui, name, &cash, None);
-        if portfolio.origin == Origin::Sample {
-            sample_tag(ui);
+    let about = match store.mode {
+        TradeMode::Paper => "모의 계좌",
+        TradeMode::Live => "실제 계좌",
+    };
+    let Some(portfolio) = store.portfolio_of(store.mode) else {
+        if is_cut_off(store) {
+            let hero = Hero {
+                label: LABEL,
+                about,
+                is_sample: false,
+                number: format::UNKNOWN,
+                taken: 0.0,
+            };
+            let around = page::hero(ui, grid, &hero);
+            let (at, room) = (around.below.left_center(), around.below.width());
+            let text = "토스증권에 연결하지 못했습니다.";
+            text::paint_elided(ui, at, room, text, theme::regular(16.0), theme::MUTED);
+        } else {
+            page::waiting(ui, grid, LABEL, about, 0.0);
         }
-    });
+        return;
+    };
+    let currency = symbol.map_or(Currency::Usd, |s| s.country().currency());
+    let (other, name) = match currency {
+        Currency::Usd => (Currency::Krw, "원화"),
+        Currency::Krw => (Currency::Usd, "달러"),
+    };
+    let sum = |currency| match portfolio.cash {
+        Some(cash) => format::sum(currency, cash.of(currency)),
+        None => "알 수 없음".into(),
+    };
+    let hero = Hero {
+        label: LABEL,
+        about,
+        is_sample: portfolio.origin == Origin::Sample,
+        number: &sum(currency),
+        taken: 0.0,
+    };
+    let around = page::hero(ui, grid, &hero);
+    if portfolio.cash.is_some() {
+        let layout = Layout::left_to_right(Align::Center);
+        inside(ui, "other cash", around.below, layout, |ui| {
+            named_value(ui, name, &sum(other), None);
+        });
+    }
 }
 
 /// Orders and rules of the other kind of money go on while this one is used.
-fn others(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+fn others(ui: &mut Ui, cx: &Cx, state: &mut State) {
     let store = cx.store;
     let other = match store.mode {
         TradeMode::Paper => TradeMode::Live,
@@ -126,10 +143,7 @@ fn others(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         return;
     }
     let is_live = other == TradeMode::Live;
-    let size = vec2(ui.available_width(), 44.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().add(page::tray_shape(rect));
-    let name = if is_live { "실거래" } else { "모의투자" };
+    let name = chrome::mode_name(is_live);
     let text = match (orders, rules) {
         (0, rules) if is_live => {
             format!("실거래 규칙 {rules}개가 토스증권에 등록돼 있습니다.")
@@ -145,22 +159,30 @@ fn others(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             format!("{name} 미체결 주문 {orders}건과 {what} 규칙 {rules}개가 있습니다.")
         }
     };
+    ui.add_space(20.0);
+    let size = vec2(ui.available_width(), 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
-    let at = pos2(rect.left() + 18.0, rect.center().y);
-    let font = theme::semibold(13.5);
-    text::paint_elided(ui, at, rect.width() - 150.0, &text, font, theme::TEXT);
-    let label = if state.is_other {
-        "돌아가기"
+    let y = rect.center().y;
+    chrome::paint_sign(ui.painter(), pos2(rect.left() + 10.0, y), 20.0, is_live);
+    let (action, name) = if state.is_other {
+        ("돌아가기", "지금 거래 방식의 주문과 규칙 보기")
     } else {
-        "보기"
+        ("보기", "다른 거래 방식의 주문과 규칙 보기")
     };
-    let end = rect.right_center() - vec2(8.0, 0.0);
-    let id = Id::new("other mode");
-    page::at_end(ui, id, end, 110.0, |ui| {
-        if Button::new(label).small().show(ui).clicked() {
-            state.is_other = !state.is_other;
-        }
+    let at = pos2(rect.left() + 30.0, y);
+    let room = rect.width() - 130.0;
+    let font = theme::semibold(15.0);
+    let (end, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::TEXT);
+    whole_on_hover(response, is_cut, &text);
+    let place = rect.with_min_x(end.right() + 16.0);
+    let layout = Layout::left_to_right(Align::Center);
+    let is_clicked = inside(ui, "other mode", place, layout, |ui| {
+        more(ui, action, name).clicked()
     });
+    if is_clicked {
+        state.is_other = !state.is_other;
+    }
 }
 
 // --- Orders -------------------------------------------------------------------
@@ -171,21 +193,39 @@ fn is_sample(store: &Store, mode: TradeMode) -> bool {
     mode == TradeMode::Paper && portfolio.is_some_and(|p| p.origin == Origin::Sample)
 }
 
+/// The name of a list, with how many there are and of which kind of money. Only the account of
+/// the present one is at the top of the page, with its mark.
+fn heading(
+    ui: &mut Ui,
+    store: &Store,
+    name: &str,
+    count: String,
+    mode: TradeMode,
+    add: impl FnOnce(&mut Ui),
+) {
+    let is_present = mode == store.mode;
+    let is_live = mode == TradeMode::Live;
+    let count = if is_live || !is_present {
+        format!("{} {count}", chrome::mode_name(is_live))
+    } else {
+        count
+    };
+    let is_sample = !is_present && is_sample(store, mode);
+    page::section_about(ui, name, &count, is_sample, add);
+}
+
 fn open_orders(ui: &mut Ui, cx: &mut Cx, mode: TradeMode) {
     let store = cx.store;
     let of_mode = store.orders.iter().filter(|o| o.mode == mode);
     let open: Vec<&Order> = of_mode.filter(|o| o.state.is_open()).collect();
-    page::tray(ui, 150.0, |ui| {
-        let title = format!("미체결 주문 {}", open.len());
-        page::heading(ui, &title, is_sample(store, mode), |ui| mode_mark(ui, mode));
-        if open.is_empty() {
-            let text = "체결을 기다리는 주문이 없습니다.";
-            page::empty(ui, 92.0, Icon::Check, text, None);
-            return;
-        }
-        page::rows(ui, open.len(), ORDER, |ui, i| order_row(ui, cx, open[i]));
-        ui.add_space(8.0);
-    });
+    let count = format!("{}건", open.len());
+    heading(ui, store, "미체결 주문", count, mode, |_| {});
+    if open.is_empty() {
+        page::empty(ui, "체결을 기다리는 주문이 없습니다.", None);
+    }
+    for order in open {
+        order_row(ui, cx, order);
+    }
 }
 
 fn past_orders(ui: &mut Ui, cx: &mut Cx, state: &mut State, mode: TradeMode) {
@@ -193,32 +233,27 @@ fn past_orders(ui: &mut Ui, cx: &mut Cx, state: &mut State, mode: TradeMode) {
     let store = cx.store;
     let of_mode = store.orders.iter().filter(|o| o.mode == mode);
     let past: Vec<&Order> = of_mode.filter(|o| !o.state.is_open()).collect();
-    page::tray(ui, 150.0, |ui| {
-        let title = format!("지난 주문 {}", past.len());
-        page::heading(ui, &title, is_sample(store, mode), |ui| mode_mark(ui, mode));
-        if past.is_empty() {
-            let text = "지난 주문이 없습니다.";
-            page::empty(ui, 92.0, Icon::Clock, text, None);
-            return;
+    let count = format!("{}건", past.len());
+    heading(ui, store, "지난 주문", count, mode, |_| {});
+    if past.is_empty() {
+        page::empty(ui, "지난 주문이 없습니다.", None);
+        return;
+    }
+    let shown = if state.shows_all {
+        past.len()
+    } else {
+        past.len().min(FEW)
+    };
+    for order in &past[..shown] {
+        order_row(ui, cx, order);
+    }
+    if shown < past.len() {
+        let text = format!("{}건 더 보기", past.len() - shown);
+        ui.add_space(4.0);
+        if more(ui, &text, &text).clicked() {
+            state.shows_all = true;
         }
-        let shown = if state.shows_all {
-            past.len()
-        } else {
-            past.len().min(FEW)
-        };
-        page::rows(ui, shown, ORDER, |ui, i| order_row(ui, cx, past[i]));
-        if shown < past.len() {
-            let text = format!("{}건 더 보기", past.len() - shown);
-            ui.add_space(4.0);
-            ui.vertical_centered(|ui| {
-                let more = Button::new(&text).emphasis(Emphasis::Quiet).small();
-                if more.show(ui).clicked() {
-                    state.shows_all = true;
-                }
-            });
-        }
-        ui.add_space(8.0);
-    });
+    }
 }
 
 /// Brings a stock into the panel with one click, and with a side as well.
@@ -228,14 +263,8 @@ fn stocks(
     state: &mut State,
     order: &mut order::State,
     chosen: Option<&Symbol>,
-    mode: TradeMode,
 ) {
-    const ROW: f32 = 50.0;
-    let store = cx.store;
-    // The panel only trades with the money of the present mode.
-    if mode != store.mode {
-        return;
-    }
+    let (store, mode) = (cx.store, cx.store.mode);
     let held = store.portfolio_of(mode).map_or(&[][..], |p| &p.holdings);
     let mut list: Vec<&Symbol> = if state.lists_watched {
         store.watched.iter().collect()
@@ -243,148 +272,166 @@ fn stocks(
         held.iter().map(|h| &h.symbol).collect()
     };
     list.sort_by_key(|s| s.country() == Country::Kr);
-    page::tray(ui, 150.0, |ui| {
-        page::heading(ui, "주문할 종목", is_sample(store, mode), |ui| {
-            let names = [
-                format!("보유 {}", held.len()),
-                format!("관심 {}", store.watched.len()),
-            ];
-            let choices = [
-                Choice::new(false, &names[0]).named("보유 종목에서 고르기"),
-                Choice::new(true, &names[1]).named("관심 종목에서 고르기"),
-            ];
-            segmented(ui, &mut state.lists_watched, &choices, 30.0, None);
-        });
-        if list.is_empty() {
-            let text = if state.lists_watched {
-                "관심 종목이 없습니다. 종목의 별을 누르면 여기에 나옵니다."
-            } else {
-                "보유한 종목이 없습니다."
-            };
-            page::empty(ui, 92.0, Icon::Stock, text, None);
-            return;
-        }
-        page::rows(ui, list.len(), ROW, |ui, i| {
-            let symbol = list[i];
-            let is_chosen = chosen == Some(symbol);
-            let held = held.iter().find(|h| h.symbol == *symbol);
-            if let Some(side) = stock_row(ui, store, symbol, held, is_chosen, ROW) {
-                if let Some(side) = side {
-                    order.turn_to(side);
-                }
-                cx.act(Act::Choose(symbol.clone()));
+    page::section(ui, "주문할 종목", |ui| {
+        let names = [
+            format!("보유 {}", held.len()),
+            format!("관심 {}", store.watched.len()),
+        ];
+        let choices = [
+            Choice::new(false, &names[0]).named("보유 종목에서 고르기"),
+            Choice::new(true, &names[1]).named("관심 종목에서 고르기"),
+        ];
+        let place = (ui.max_rect(), Align::Max);
+        words(ui, "stocks", place, &mut state.lists_watched, &choices);
+    });
+    if list.is_empty() {
+        let text = if state.lists_watched {
+            "관심 종목이 없습니다. 종목의 별을 누르면 여기에 나옵니다."
+        } else {
+            "보유한 종목이 없습니다."
+        };
+        page::empty(ui, text, None);
+        return;
+    }
+    page::rows(ui, list.len(), ROW, |ui, i| {
+        let symbol = list[i];
+        let is_chosen = chosen == Some(symbol);
+        let held = held.iter().find(|h| h.symbol == *symbol);
+        if let Some(side) = stock_row(ui, store, symbol, held, is_chosen) {
+            if let Some(side) = side {
+                order.turn_to(side);
             }
-        });
-        ui.add_space(8.0);
+            cx.act(Act::Choose(symbol.clone()));
+        }
     });
 }
 
-/// Returns whether the stock was clicked, and the side if it was one of the buttons.
+/// Returns whether the stock was clicked, and the side if it was one of the buttons. They show
+/// up on the row that the user is at.
 fn stock_row(
     ui: &mut Ui,
     store: &Store,
     symbol: &Symbol,
     held: Option<&Holding>,
     is_chosen: bool,
-    height: f32,
 ) -> Option<Option<Side>> {
-    const BUTTONS: f32 = 104.0;
+    const BUTTON: f32 = 48.0;
+    const BUTTONS: f32 = 2.0 * BUTTON + 4.0;
     let name = store.name(symbol);
     let label = format!("{name} 주문하기");
     let mut side = None;
-    let response = page::row(ui, symbol, height, &label, |ui, rect, _| {
-        let (first, second) = (rect.center().y - 9.5, rect.center().y + 9.5);
-        if is_chosen {
-            let mark =
-                Rect::from_center_size(pos2(rect.left() - 9.0, rect.center().y), vec2(3.0, 24.0));
-            ui.painter().rect_filled(mark, 1.5, theme::TEXT);
-        }
-        let small = || theme::regular(12.5);
-        let end = rect.right() - BUTTONS - 14.0;
+    let response = page::choice_row(ui, symbol, ROW, &label, is_chosen, |ui, rect, _| {
+        let (first, second) = (rect.center().y - 10.0, rect.center().y + 10.0);
+        let end = rect.right();
         let currency = symbol.country().currency();
         let quote = store.quotes.get(symbol);
         let price = quote.map_or(format::UNKNOWN.into(), |q| format::money(currency, q.price));
-        let room = rect.width() * 0.28;
-        let galley = text::fitted_number(ui, &price, theme::semibold, 14.0, 10.0, room);
+        let room = rect.width() * 0.3;
+        let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, room);
         let right = Align2::RIGHT_CENTER;
         let place = text::put(ui.painter(), pos2(end, first), right, galley, theme::TEXT);
         if let Some(rate) = quote.and_then(|q| q.change_rate()) {
-            let text = format::signed_percent(rate);
-            let trend = Trend::of(rate.round_dp(4));
-            paint_change(ui, pos2(end, second), right, &text, trend, 12.5);
+            let text = format::percent_fine(rate.abs());
+            let (at, trend) = (pos2(end, second), Trend::of(rate.round_dp(4)));
+            paint_fitted_change(ui, at, right, &text, trend, [13.5, 10.0], room);
         }
-        let room = place.left().min(end - 74.0) - rect.left() - 12.0;
-        let font = theme::semibold(14.0);
+        let buttons = place.left().min(end - 76.0) - 14.0;
+        let id = Id::new(("order sides", symbol));
+        let shown = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+        let shown = motion::on(ui.ctx(), id.with("shown"), shown, Spring::QUICK);
+        let free = if shown > 0.01 { BUTTONS + 12.0 } else { 0.0 };
+        let room = buttons - free - rect.left();
+        let font = theme::semibold(15.0);
         text::paint_elided(ui, pos2(rect.left(), first), room, name, font, theme::TEXT);
         let about = match held {
             Some(held) => format!("{symbol} · {}", format::shares(held.quantity)),
             None => symbol.to_string(),
         };
         let at = pos2(rect.left(), second);
-        text::paint_elided(ui, at, room, &about, small(), theme::QUIET);
-        let id = Id::new(("order sides", symbol));
-        let end = rect.right_center();
-        page::at_end(ui, id, end, BUTTONS, |ui| {
+        text::paint_elided(ui, at, room, &about, theme::regular(13.5), theme::MUTED);
+        let middle = pos2(buttons, rect.center().y);
+        let has_focus = page::at_end(ui, id, middle, BUTTONS, |ui| {
+            ui.multiply_opacity(shown.clamp(0.0, 1.0));
+            let mut has_focus = false;
             for (way, can) in [(Side::Sell, held.is_some()), (Side::Buy, true)] {
                 let word = format::side(way);
                 let label = format!("{name} {word} 준비");
                 let button = Button::new(word).named(&label).small().enabled(can);
-                if button.width(50.0).show(ui).clicked() {
+                let response = button.width(BUTTON).show(ui);
+                if response.clicked() {
                     side = Some(way);
                 }
+                has_focus |= response.has_focus();
             }
+            has_focus
         });
+        let is_here = ui.rect_contains_pointer(rect.expand2(vec2(12.0, 0.0)));
+        ui.data_mut(|d| d.insert_temp(id, is_chosen || is_here || has_focus));
     });
+    if response.has_focus() {
+        let id = Id::new(("order sides", symbol));
+        ui.data_mut(|d| d.insert_temp(id, true));
+    }
     if side.is_some() {
         return Some(side);
     }
     response.clicked().then_some(None)
 }
 
-/// Lists of real orders and rules say so.
-fn mode_mark(ui: &mut Ui, mode: TradeMode) {
-    if mode == TradeMode::Live {
-        tag(ui, "실거래", theme::TEXT);
-    }
-}
+/// A stock or an order, in two lines.
+const ROW: f32 = 54.0;
 
-const ORDER: f32 = 58.0;
-
-fn order_state(order: &Order) -> (String, Color32) {
+/// What has become of an order, and whether somebody has to look after it.
+fn order_state(order: &Order) -> (&'static str, bool) {
     match order.state {
-        OrderState::Pending => ("대기 중".into(), theme::MUTED),
-        OrderState::Partial => ("일부 체결".into(), theme::TEXT),
-        OrderState::Filled => ("체결됨".into(), theme::TEXT),
-        OrderState::Canceling => ("취소하는 중".into(), theme::MUTED),
-        OrderState::Canceled => ("취소됨".into(), theme::QUIET),
-        OrderState::Replacing => ("정정하는 중".into(), theme::MUTED),
-        OrderState::Replaced => ("정정됨".into(), theme::QUIET),
-        OrderState::Rejected => ("거절됨".into(), theme::CAUTION),
-        OrderState::Unknown => ("접수 확인 필요".into(), theme::CAUTION),
+        OrderState::Pending => ("대기 중", false),
+        OrderState::Partial => ("일부 체결", false),
+        OrderState::Filled => ("체결됨", false),
+        OrderState::Canceling => ("취소하는 중", false),
+        OrderState::Canceled => ("취소됨", false),
+        OrderState::Replacing => ("정정하는 중", false),
+        OrderState::Replaced => ("정정됨", false),
+        OrderState::Rejected => ("거절됨", true),
+        OrderState::Unknown => ("접수 확인 필요", true),
     }
 }
 
 fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
+    const CANCEL: f32 = 66.0;
+    let (state, is_problem) = order_state(order);
+    let about = about_order(cx, order);
+    // What is wrong is never cut off.
+    let words = is_problem.then(|| {
+        let font = theme::regular(13.5);
+        text::wrapped(ui, &about, font, ui.available_width(), 6)
+    });
+    let height = words.as_ref().map_or(ROW, |words| 36.0 + words.size().y);
+    if !page::is_near(ui, height) {
+        ui.add_space(height);
+        return;
+    }
     let name = format!("{} {} 주문", order.name, format::side(order.side));
     let can_cancel = matches!(order.state, OrderState::Pending | OrderState::Partial);
     let mut is_canceled = false;
     let mut is_cut = false;
-    let mut about = String::new();
-    let response = page::row(ui, &order.id, ORDER, &name, |ui, rect, _| {
-        let (first, second) = (rect.center().y - 10.5, rect.center().y + 10.5);
-        side_tag(ui, pos2(rect.left(), rect.center().y), order.side);
-        let left = rect.left() + 50.0;
-        let end = rect.right() - if can_cancel { 70.0 } else { 0.0 };
-        let (state, color) = order_state(order);
+    let response = page::row(ui, &order.id, height, &name, |ui, rect, _| {
+        let (first, second) = (rect.top() + 17.0, rect.top() + 37.0);
+        let end = rect.right() - if can_cancel { CANCEL } else { 0.0 };
         let right = Align2::RIGHT_CENTER;
-        let font = theme::semibold(13.0);
-        let place = text::paint(ui, pos2(end, first), right, &state, font, color);
-        let fill = filled(order);
-        let font = theme::regular(12.5);
-        let at = pos2(end, second);
-        let filled = text::paint_number(ui, at, right, &fill, font, theme::QUIET);
-
-        let font = theme::semibold(14.0);
+        let (font, color) = if is_problem {
+            (theme::semibold(14.0), theme::TEXT)
+        } else {
+            (theme::regular(14.0), theme::MUTED)
+        };
+        let mut place = text::paint(ui, pos2(end, first), right, state, font, color);
+        if is_problem {
+            let at = pos2(place.left() - 12.0, first);
+            paint_icon(ui.painter(), at, 14.0, Icon::Warning, theme::TEXT);
+            place = place.with_min_x(at.x - 7.0);
+        }
+        let font = theme::semibold(15.0);
+        let side = format::side(order.side);
+        let left = rect.left();
         let room = place.left() - left - 12.0;
         let (title, _) =
             text::paint_elided(ui, pos2(left, first), room, &order.name, font, theme::TEXT);
@@ -394,17 +441,32 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
                 put_tag(ui, at, "자동");
             }
         }
-        about = about_order(cx, order);
-        let color = match order.state {
-            OrderState::Rejected | OrderState::Unknown => theme::TEXT,
-            _ => theme::QUIET,
-        };
-        let font = theme::regular(12.5);
-        let room = filled.left() - left - 12.0;
-        (_, is_cut) = text::paint_elided(ui, pos2(left, second), room, &about, font, color);
+        if let Some(words) = words {
+            let at = pos2(left, rect.top() + 28.0);
+            ui.painter().galley(at, words, theme::TEXT);
+            return;
+        }
+        let at = pos2(end, second);
+        let font = theme::regular(13.5);
+        let room = 0.45 * rect.width();
+        let galley = text::fitted_number(ui, &filled(order), theme::regular, 13.5, 10.0, room);
+        let filled = text::put(ui.painter(), at, right, galley, theme::MUTED);
+        let at = pos2(left, second);
+        let bold = theme::semibold(13.5);
+        let word = text::paint(
+            ui,
+            at,
+            Align2::LEFT_CENTER,
+            side,
+            bold,
+            side_color(order.side),
+        );
+        let at = pos2(word.right() + 6.0, second);
+        let room = filled.left() - at.x - 10.0;
+        (_, is_cut) = text::paint_elided(ui, at, room, &about, font, theme::MUTED);
         if can_cancel {
             let id = Id::new(("cancel", &order.id));
-            page::at_end(ui, id, rect.right_center(), 62.0, |ui| {
+            page::at_end(ui, id, rect.right_center(), CANCEL - 8.0, |ui| {
                 let label = format!("{name} 취소");
                 let button = Button::new("취소").named(&label).small();
                 is_canceled = button.show(ui).clicked();
@@ -466,17 +528,7 @@ fn filled(order: &Order) -> String {
     }
 }
 
-fn side_tag(ui: &Ui, left: eframe::egui::Pos2, side: Side) {
-    let rect = Align2::LEFT_CENTER.anchor_size(left, vec2(38.0, 24.0));
-    ui.painter()
-        .rect_filled(rect, CornerRadius::from(8.0), theme::SUNK);
-    let font = theme::semibold(12.5);
-    let center = Align2::CENTER_CENTER;
-    let text = format::side(side);
-    text::paint(ui, rect.center(), center, text, font, side_color(side));
-}
-
-/// Buying and selling have the colors of the market, in text on trays and sheets.
+/// Buying and selling have the colors of the market.
 pub(super) fn side_color(side: Side) -> Color32 {
     match side {
         Side::Buy => theme::UP,
@@ -495,35 +547,23 @@ fn automatic(
 ) {
     let store = cx.store;
     let list: Vec<&Rule> = store.rules.iter().filter(|r| r.mode == mode).collect();
-    // Without any it is as high as the two empty trays next to it.
-    let least = if list.is_empty() { 314.0 } else { 150.0 };
-    page::tray(ui, least, |ui| {
-        let title = format!("자동매매 {}", list.len());
-        page::heading(ui, &title, is_sample(store, mode), |ui| {
-            if mode == store.mode {
-                let button = Button::new("규칙 만들기")
-                    .icon(Icon::Plus)
-                    .emphasis(Emphasis::Primary)
-                    .small();
-                if button.show(ui).clicked() {
-                    make_rule(cx, symbol);
-                }
-            }
-            mode_mark(ui, mode);
-        });
-        if list.is_empty() {
-            let text = "정한 가격이나 지표에 닿으면 대신 주문하는 규칙을 만들 수 있습니다.";
-            page::empty(ui, 250.0, Icon::Bolt, text, None);
-            return;
+    let count = format!("{}개", list.len());
+    heading(ui, store, "자동매매", count, mode, |ui| {
+        if mode == store.mode && more(ui, "규칙 만들기", "규칙 만들기").clicked() {
+            make_rule(cx, symbol);
         }
-        for (i, rule) in list.into_iter().enumerate() {
-            if i > 0 {
-                page::separator(ui);
-            }
-            self::rule(ui, cx, state, rule);
-        }
-        ui.add_space(6.0);
     });
+    if list.is_empty() {
+        let text = "정한 가격이나 지표에 닿으면 대신 주문하는 규칙을 만들 수 있습니다.";
+        page::empty(ui, text, None);
+        return;
+    }
+    for (i, rule) in list.into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(18.0);
+        }
+        self::rule(ui, cx, state, rule);
+    }
 }
 
 fn make_rule(cx: &mut Cx, symbol: Option<&Symbol>) {
@@ -536,58 +576,72 @@ fn make_rule(cx: &mut Cx, symbol: Option<&Symbol>) {
     }
 }
 
-fn rule_state(state: RuleState) -> (&'static str, Color32) {
+/// What a rule is doing, and whether somebody has to look after it.
+fn rule_state(state: RuleState) -> (&'static str, bool) {
     match state {
-        RuleState::Watching => ("감시 중", theme::TEXT),
-        RuleState::Paused => ("일시 정지", theme::MUTED),
-        RuleState::Done => ("실행됨", theme::TEXT),
-        RuleState::Expired => ("기간 끝남", theme::QUIET),
-        RuleState::Failed => ("실패", theme::CAUTION),
+        RuleState::Watching => ("감시 중", false),
+        RuleState::Paused => ("일시 정지", false),
+        RuleState::Done => ("실행됨", false),
+        RuleState::Expired => ("기간 끝남", false),
+        RuleState::Failed => ("실패", true),
     }
 }
+
+/// The line with the name of a rule, and the one with its controls.
+const RULE_NAME: f32 = 30.0;
+const RULE_END: f32 = 34.0;
 
 fn rule(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule) {
     let store = cx.store;
     let is_open = state.opened.as_deref() == Some(&rule.id);
-    let width = ui.available_width() - 2.0 * INSET;
+    let width = ui.available_width();
     let sentence = rules::sentence(&rule.draft, store.name(&rule.draft.symbol));
-    let words = text::wrapped(ui, &sentence, theme::regular(13.0), width, 3);
+    let words = text::wrapped(ui, &sentence, theme::regular(14.0), width, 4);
     let gauge = match rule.draft.trigger {
-        Trigger::PriceAtMost(_) | Trigger::PriceAtLeast(_) | Trigger::Bracket { .. } => 44.0,
-        _ => 0.0,
+        Trigger::PriceAtMost(_) | Trigger::PriceAtLeast(_) | Trigger::Bracket { .. } => 48.0,
+        _ => 6.0,
     };
-    let height = 44.0 + words.size().y + gauge + 42.0;
-    let size = vec2(ui.available_width(), height);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let height = RULE_NAME + words.size().y + gauge + RULE_END;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     response.widget_info(|| {
         let text = format!("규칙 {}", rule.draft.name);
         WidgetInfo::labeled(WidgetType::Label, true, text)
     });
-    let inner = rect.shrink2(vec2(INSET, 0.0));
-    let first = rect.top() + 24.0;
-    let (word, color) = rule_state(rule.state);
-    // The dot breathes as little as anything else: it only says that it is on.
-    let font = theme::semibold(12.5);
-    let at = pos2(inner.right(), first);
+    let y = rect.top() + 14.0;
+    let (word, is_problem) = rule_state(rule.state);
+    let is_on = rule.state == RuleState::Watching;
+    let (font, color) = if is_problem || is_on {
+        (theme::semibold(14.0), theme::TEXT)
+    } else {
+        (theme::regular(14.0), theme::MUTED)
+    };
+    let at = pos2(rect.right(), y);
     let end = text::paint(ui, at, Align2::RIGHT_CENTER, word, font, color);
-    if rule.state == RuleState::Watching {
-        let at = pos2(end.left() - 9.0, first);
-        ui.painter()
-            .circle_filled(at, 5.5, theme::TEXT.gamma_multiply(0.22));
-        ui.painter().circle_filled(at, 3.0, theme::TEXT);
+    let at = pos2(end.left() - 11.0, y);
+    if is_on {
+        let painter = ui.painter();
+        painter.circle_filled(at, 3.5, theme::TEXT);
+    } else if is_problem {
+        paint_icon(ui.painter(), at, 14.0, Icon::Warning, theme::TEXT);
     }
-    let font = theme::semibold(14.5);
-    let room = end.left() - 26.0 - inner.left();
-    let at = pos2(inner.left(), first);
+    let room = end.left() - 26.0 - rect.left();
+    let at = pos2(rect.left(), y);
+    let font = theme::semibold(15.0);
     text::paint_elided(ui, at, room, &rule.draft.name, font, theme::TEXT);
-    let at = pos2(inner.left(), rect.top() + 40.0);
+    let at = pos2(rect.left(), rect.top() + RULE_NAME);
     let below = at.y + words.size().y;
     ui.painter().galley(at, words, theme::MUTED);
-    if gauge > 0.0 {
-        let place = Rect::from_x_y_ranges(inner.x_range(), below..=below + gauge);
+    if gauge > 20.0 {
+        let place = Rect::from_x_y_ranges(rect.x_range(), below + 4.0..=below + gauge);
         self::gauge(ui, store, rule, place);
     }
-    controls(ui, cx, state, rule, inner.with_min_y(rect.bottom() - 42.0));
+    controls(
+        ui,
+        cx,
+        state,
+        rule,
+        rect.with_min_y(rect.bottom() - RULE_END),
+    );
     if is_open {
         history(ui, cx, rule);
     }
@@ -639,10 +693,10 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
         let tick = Rect::from_center_size(pos2(at, line.center().y), vec2(2.0, 12.0));
         painter.rect_filled(tick, 1.0, if is_on { theme::DATA } else { theme::FAINT });
     }
-    let y = rect.top() + 33.0;
+    let y = rect.top() + 34.0;
     let mut taken: Vec<Rect> = Vec::new();
     let mut label = |text: &str, at: f32, color: Color32| {
-        let galley = text::number(ui, text, theme::regular(12.0));
+        let galley = text::number(ui, text, theme::regular(13.0));
         let half = galley.size().x / 2.0;
         let at = within(at, line.left() + half, line.right() - half);
         let place = Align2::CENTER_CENTER.anchor_size(pos2(at, y), galley.size());
@@ -653,7 +707,7 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
     };
     if let Some(now) = now {
         let at = x(now);
-        painter.circle_filled(pos2(at, line.center().y), 6.5, theme::TRAY);
+        painter.circle_filled(pos2(at, line.center().y), 7.0, theme::CANVAS[1]);
         painter.circle_filled(pos2(at, line.center().y), 5.0, theme::TEXT);
         let text = format!("지금 {}", format::price(currency, now));
         label(&text, at, theme::TEXT);
@@ -671,7 +725,8 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
         Some(entry) => format!("{} {}", format::ago(now, entry.at), entry.text),
         None => format!("{}에 만듦", format::ago(now, rule.created)),
     };
-    let until = format!("{}까지", format::short_day(rule.draft.until));
+    let until = format::day(now.date_naive(), rule.draft.until);
+    let until = format!("{until}까지");
     let text = match rule.state {
         // It may order until the broker has forgotten it.
         state if rule.is_registered && state != RuleState::Watching => {
@@ -680,15 +735,16 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
         RuleState::Watching | RuleState::Paused => format!("{until} · {about}"),
         _ => about,
     };
-    let y = rect.top() + 17.0;
-    let font = theme::regular(12.5);
+    let y = rect.center().y;
+    let font = theme::regular(13.5);
     let at = pos2(rect.left(), y);
-    let room = rect.width() - 116.0;
-    let (place, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::QUIET);
+    let room = rect.width() - 110.0;
+    let (place, is_cut) = text::paint_elided(ui, at, room, &text, font, theme::MUTED);
     let id = ui.id().with(("about", &rule.id));
     let response = ui.interact(place.expand(4.0), id, Sense::hover());
     whole_on_hover(response, is_cut, &text);
     let id = Id::new(("rule controls", &rule.id));
+    // The icons are as far from the edge as the text, and their grounds go beyond it.
     let end = pos2(rect.right() + 8.0, y);
     page::at_end(ui, id, end, 112.0, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -738,25 +794,24 @@ fn resume(cx: &mut Cx, rule: &Rule) {
 
 fn history(ui: &mut Ui, cx: &Cx, rule: &Rule) {
     const MOST: usize = 20;
-    let t = motion::appear(
-        ui.ctx(),
-        ui.id().with(("history", &rule.id)),
-        Spring::SMOOTH,
-    );
+    /// The column with the time.
+    const WHEN: f32 = 92.0;
+    let id = ui.id().with(("history", &rule.id));
+    let t = motion::appear(ui.ctx(), id, Spring::SMOOTH);
     ui.scope(|ui| {
         ui.multiply_opacity(t);
-        let width = ui.available_width() - 2.0 * INSET - 92.0;
+        let width = ui.available_width() - WHEN;
+        ui.add_space(4.0);
         for entry in rule.history.iter().take(MOST) {
-            let words = text::wrapped(ui, &entry.text, theme::regular(12.5), width, 3);
+            let font = theme::regular(13.5);
+            let words = text::wrapped(ui, &entry.text, font.clone(), width, 3);
             let size = vec2(ui.available_width(), words.size().y + 8.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let at = pos2(rect.left() + INSET, rect.top() + 4.0 + 8.0);
+            let at = pos2(rect.left(), rect.top() + 4.0 + 8.5);
             let when = format::ago(cx.now, entry.at);
-            let font = theme::regular(12.5);
-            text::paint_number(ui, at, Align2::LEFT_CENTER, &when, font, theme::QUIET);
-            let at = pos2(rect.left() + INSET + 92.0, rect.top() + 4.0);
-            ui.painter().galley(at, words, theme::MUTED);
+            text::paint_number(ui, at, Align2::LEFT_CENTER, &when, font, theme::MUTED);
+            let at = pos2(rect.left() + WHEN, rect.top() + 4.0);
+            ui.painter().galley(at, words, theme::TEXT);
         }
-        ui.add_space(10.0);
     });
 }

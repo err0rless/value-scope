@@ -10,10 +10,10 @@ use eframe::egui::{
 use vs_core::chrono::{Datelike, NaiveDate, Timelike};
 use vs_core::{Candle, Currency, Decimal, Interval, Symbol, Time};
 
-use super::step;
+use super::{Scale, dashed, step};
 use crate::format;
 use crate::theme;
-use crate::ui::motion::{self, Bob, Spring};
+use crate::ui::motion::{self, Spring};
 use crate::ui::text;
 use crate::ui::widgets::{Trend, arrows, focus_ring, paint_change};
 use crate::ui::{glass, within};
@@ -35,6 +35,45 @@ pub struct Mark {
     pub is_critical: bool,
 }
 
+/// How much of the past can be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Range {
+    /// Minutes of the newest day.
+    Day,
+    Month,
+    Quarter,
+    Half,
+    Year,
+}
+
+impl Range {
+    pub fn interval(self) -> Interval {
+        match self {
+            Self::Day => Interval::Minute,
+            _ => Interval::Day,
+        }
+    }
+
+    /// How many candles it has.
+    fn count(self, candles: &[Candle]) -> usize {
+        match self {
+            Self::Day => {
+                let day = |c: &Candle| c.at.date_naive();
+                let last = candles.last().map(day);
+                candles
+                    .iter()
+                    .rev()
+                    .take_while(|c| Some(day(c)) == last)
+                    .count()
+            }
+            Self::Month => 21,
+            Self::Quarter => 63,
+            Self::Half => 126,
+            Self::Year => 252,
+        }
+    }
+}
+
 /// What the chart is about.
 pub struct Subject<'a> {
     pub symbol: &'a Symbol,
@@ -42,6 +81,10 @@ pub struct Subject<'a> {
     pub candles: &'a [Candle],
     pub lines: &'a [Line],
     pub marks: &'a [Mark],
+    /// Whether the volume stands below the candles.
+    pub has_volume: bool,
+    /// What something else takes at the end of the line of dates.
+    pub taken: f32,
 }
 
 /// What a series was made from. Another one has to be made when it changes.
@@ -103,38 +146,11 @@ impl Series {
     }
 }
 
-/// Which prices are at the lower and the upper edge, on its way to what fits.
-#[derive(Clone, Copy)]
-struct Scale {
-    ends: [f64; 2],
-    speed: [f64; 2],
-}
-
-impl Scale {
-    /// The range is the unit, as prices can be of any size.
-    fn follow(&mut self, ui: &Ui, wanted: [f64; 2]) {
-        let range = (wanted[1] - wanted[0]).max(f64::MIN_POSITIVE);
-        let step = Spring::SNAPPY.step(ui.ctx());
-        let is_still = motion::is_still(ui.ctx());
-        let ends = self.ends.iter_mut().zip(&mut self.speed);
-        for ((end, speed), wanted) in ends.zip(wanted) {
-            let place = ((*end - wanted) / range) as f32;
-            let mut bob = Bob::moving(place, (*speed / range) as f32);
-            bob.follow(step);
-            if is_still || !place.is_finite() || bob.is_at_rest(0.0008) {
-                bob = Bob::default();
-            } else {
-                ui.ctx().request_repaint();
-            }
-            *end = wanted + f64::from(bob.place) * range;
-            *speed = f64::from(bob.speed()) * range;
-        }
-    }
-}
-
 /// What the user has made of the chart. Lengths are numbers of candles.
 pub struct Chart {
-    pub interval: Interval,
+    /// What was chosen last, and whether the chart has been moved or zoomed since then.
+    range: Range,
+    is_moved: bool,
     pub averages: [bool; 4],
     /// How many candles are visible.
     span: f32,
@@ -149,8 +165,9 @@ pub struct Chart {
 impl Default for Chart {
     fn default() -> Self {
         Self {
-            interval: Interval::Day,
-            averages: [true, true, true, false],
+            range: Range::Half,
+            is_moved: false,
+            averages: [false, true, true, false],
             span: 0.0,
             right: 0.0,
             series: None,
@@ -160,20 +177,43 @@ impl Default for Chart {
     }
 }
 
-const AXIS: f32 = 66.0;
-const DATES: f32 = 24.0;
-const LEGEND: f32 = 24.0;
+const AXIS: f32 = 60.0;
+pub const DATES: f32 = 28.0;
+/// Above the candles, for the numbers of the one at the pointer.
+pub const LEGEND: f32 = 20.0;
 /// Share of the height for the volume.
 const VOLUME: f32 = 0.17;
+const SMALL: f32 = 13.0;
 /// Shares of a candle move in steps this small.
 const FINE: f32 = 16.0;
 
 impl Chart {
+    pub fn interval(&self) -> Interval {
+        self.range.interval()
+    }
+
+    /// What can be seen, if it is exactly one of them.
+    pub fn range(&self) -> Option<Range> {
+        (!self.is_moved).then_some(self.range)
+    }
+
+    pub fn choose(&mut self, range: Range) {
+        self.range = range;
+        self.is_moved = false;
+        if let Some(series) = &self.series
+            && series.key.interval == range.interval()
+        {
+            // The others are not there yet.
+            self.span = 0.0;
+        }
+    }
+
     /// Starts over with the latest candles.
-    fn reset(&mut self, count: usize) {
-        let count = count as f32;
-        self.span = count.clamp(30.0, 110.0);
-        self.right = count + self.span * 0.03;
+    fn reset(&mut self, candles: &[Candle]) {
+        let count = candles.len() as f32;
+        self.span = (self.range.count(candles) as f32).min(count).max(12.0);
+        self.right = count + self.span * 0.008;
+        self.is_moved = false;
     }
 
     fn limits(&self, count: usize) -> (f32, f32) {
@@ -184,7 +224,7 @@ impl Chart {
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, subject: &Subject) {
         let key = Content {
             symbol: subject.symbol.clone(),
-            interval: self.interval,
+            interval: self.interval(),
             count: subject.candles.len(),
             first: subject.candles.first().map(|c| c.at),
             last: subject.candles.last().cloned(),
@@ -197,12 +237,15 @@ impl Chart {
             // New candles move the view along if it shows the latest ones.
             let more = known.map_or(0, |k| key.count as i64 - k.count as i64);
             if is_other {
-                self.reset(key.count);
+                self.reset(subject.candles);
                 self.scale = None;
             } else if more != 0 {
                 self.right = (self.right + more as f32).max(1.0);
             }
             self.series = Some(Series::new(key, subject.candles));
+        }
+        if self.span == 0.0 {
+            self.reset(subject.candles);
         }
         let plot = Rect::from_min_max(
             pos2(rect.left(), rect.top() + LEGEND),
@@ -216,7 +259,7 @@ impl Chart {
         });
         let count = subject.candles.len();
         if count > 0 {
-            self.control(ui, &response, plot, count);
+            self.control(ui, &response, plot, subject.candles);
         }
         let Some(series) = &self.series else {
             return;
@@ -226,7 +269,7 @@ impl Chart {
         }
         let is_held = self.grabbed.is_some();
         let glide = |name: &str, target: f32| {
-            let id = id.with((name, subject.symbol, self.interval));
+            let id = id.with((name, subject.symbol, self.interval()));
             motion::glide(ui.ctx(), id, target * FINE, is_held, Spring::SNAPPY) / FINE
         };
         let view = View {
@@ -236,10 +279,7 @@ impl Chart {
         };
         let seen = view.seen(series.bars.len());
         let wanted = fitting(&series.bars[seen.clone()]);
-        let scale = self.scale.get_or_insert(Scale {
-            ends: wanted,
-            speed: [0.0; 2],
-        });
+        let scale = self.scale.get_or_insert(Scale::at(wanted));
         scale.follow(ui, wanted);
         let drawing = Drawing {
             ui,
@@ -248,7 +288,7 @@ impl Chart {
             seen,
             ends: scale.ends,
             subject,
-            interval: self.interval,
+            interval: self.range.interval(),
         };
         drawing.grid(drawing.pointer_price(&response, is_held));
         let pointed = drawing.pointed(&response).filter(|_| !is_held);
@@ -260,17 +300,19 @@ impl Chart {
         let pointed = drawing.pointer(&response, is_held);
         drawing.marks(&response, pointed);
         drawing.legend(rect, pointed);
-        focus_ring(ui, &response, plot, 6.0);
+        focus_ring(ui, &response, plot.expand(2.0), 8.0);
     }
 
     /// The wheel zooms around the pointer, dragging moves.
-    fn control(&mut self, ui: &Ui, response: &Response, plot: Rect, count: usize) {
+    fn control(&mut self, ui: &Ui, response: &Response, plot: Rect, candles: &[Candle]) {
+        let count = candles.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let width = |chart: &Self| plot.width() / chart.span.max(1.0);
         if response.drag_started()
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
         {
             self.grabbed = Some((at.x, self.right));
+            self.is_moved = true;
         }
         let (least, most) = self.limits(count);
         if let (Some((start, right)), Some(at)) = (self.grabbed, pointer) {
@@ -302,9 +344,10 @@ impl Chart {
         if notches != 0.0 || way != 0.0 {
             let (least, most) = self.limits(count);
             self.right = (self.right + way).clamp(least, most);
+            self.is_moved = true;
         }
         if response.double_clicked() {
-            self.reset(count);
+            self.reset(candles);
         }
     }
 }
@@ -394,10 +437,19 @@ struct Drawing<'a> {
 }
 
 impl Drawing<'_> {
+    /// The height that the volume takes.
+    fn volume(&self) -> f32 {
+        if self.subject.has_volume {
+            self.view.plot.height() * VOLUME
+        } else {
+            0.0
+        }
+    }
+
     /// Where prices are, above the volume.
     fn prices(&self) -> Rect {
         let plot = self.view.plot;
-        plot.with_max_y(plot.bottom() - plot.height() * VOLUME)
+        plot.with_max_y(plot.bottom() - self.volume())
     }
 
     fn y(&self, price: f64) -> f32 {
@@ -447,12 +499,17 @@ impl Drawing<'_> {
             Interval::Day => format::short_day(time.date_naive()),
             Interval::Minute => format!("{}.{} {}", time.month(), time.day(), format::clock(time)),
         };
-        let galley = text::number(self.ui, &text, theme::semibold(12.0));
-        let size = vec2(galley.size().x + 14.0, 20.0);
+        let galley = text::number(self.ui, &text, theme::semibold(SMALL));
+        let size = vec2(galley.size().x + 18.0, 24.0);
         let room = plot.x_range().shrink(size.x / 2.0);
         let middle = within(self.view.x(index), room.min, room.max);
-        let at = pos2(middle, plot.bottom() + DATES / 2.0 + 2.0);
+        let at = pos2(middle, self.foot());
         (Rect::from_center_size(at, size), galley)
+    }
+
+    /// The middle of the line of dates.
+    fn foot(&self) -> f32 {
+        self.view.plot.bottom() + DATES - 8.0
     }
 
     fn grid(&self, pointer: Option<f32>) {
@@ -466,7 +523,7 @@ impl Drawing<'_> {
                 .flatten()
                 .any(|other| (other - y).abs() < 17.0)
         };
-        let wanted = f64::from(area.height() / 58.0).clamp(2.0, 7.0);
+        let wanted = f64::from(area.height() / 76.0).clamp(2.0, 7.0);
         let step = step(self.ends[1] - self.ends[0], wanted);
         let mut price = (self.ends[0] / step).ceil() * step;
         let line = Stroke::new(1.0, theme::LINE);
@@ -477,11 +534,16 @@ impl Drawing<'_> {
             let y = self.y(price);
             let y_line = painter.round_to_pixel_center(y);
             painter.hline(plot.x_range(), y_line, line);
-            let at = pos2(plot.right() + AXIS - 2.0, y);
-            let text = self.label(price);
-            let font = theme::regular(12.0);
+            let at = pos2(plot.right() + AXIS, y);
             if y > plot.top() + 6.0 && !is_covered(y) {
-                text::paint_number(self.ui, at, Align2::RIGHT_CENTER, &text, font, theme::QUIET);
+                // Whole steps need no places.
+                let text = match step >= 1.0 {
+                    true => format::number(Decimal::from_f64_retain(price).unwrap_or_default(), 0),
+                    false => self.label(price),
+                };
+                let (size, room) = (SMALL, AXIS - 8.0);
+                let galley = text::fitted_number(self.ui, &text, theme::regular, size, 10.0, room);
+                text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::MUTED);
             }
             price += step;
         }
@@ -493,7 +555,8 @@ impl Drawing<'_> {
         let (painter, plot) = (self.ui.painter(), self.view.plot);
         let bars = &self.series.bars;
         let mut last = f32::NEG_INFINITY;
-        let y = plot.bottom() + DATES / 2.0 + 2.0;
+        let y = self.foot();
+        let end = (plot.right() + AXIS - self.subject.taken).min(plot.right() + 8.0);
         for i in self.seen.clone() {
             let at = bars[i].at;
             let before = i.checked_sub(1).map(|i| bars[i].at);
@@ -501,20 +564,17 @@ impl Drawing<'_> {
                 continue;
             };
             let x = self.view.x(i);
-            let galley = text::number(self.ui, &text, theme::regular(12.0));
+            let galley = text::number(self.ui, &text, theme::regular(SMALL));
             let half = galley.size().x / 2.0;
-            if x - half < last + 14.0 || x - half < plot.left() || x + half > plot.right() + 8.0 {
+            if x - half < last + 22.0 || x - half < plot.left() || x + half > end {
                 continue;
             }
             last = x + half;
-            let line = Stroke::new(1.0, theme::LINE.gamma_multiply(0.7));
-            let x_line = painter.round_to_pixel_center(x);
-            painter.vline(x_line, plot.y_range(), line);
             let is_covered =
                 |label: Rect| (label.center().x - x).abs() < label.width() / 2.0 + half;
             if !pointer.is_some_and(is_covered) {
                 let at = pos2(x, y);
-                text::put(painter, at, Align2::CENTER_CENTER, galley, theme::QUIET);
+                text::put(painter, at, Align2::CENTER_CENTER, galley, theme::MUTED);
             }
         }
     }
@@ -555,17 +615,18 @@ impl Drawing<'_> {
     fn candles(&self) {
         let (plot, width) = (self.view.plot, self.view.width());
         let painter = self.painter();
+        let has_volume = self.subject.has_volume;
         let bars = &self.series.bars[self.seen.clone()];
         let loudest = bars.iter().fold(0.0, |most: f64, b| most.max(b.volume));
         let pixel = 1.0 / self.ui.pixels_per_point();
-        let body = (width * 0.7).clamp(pixel, 26.0);
+        let body = (width * 0.62).clamp(pixel, 24.0);
         let wick = pixel.max((width * 0.1).min(1.5));
         let mut mesh = Mesh::default();
         mesh.reserve_triangles(bars.len() * 6);
         mesh.reserve_vertices(bars.len() * 12);
         let scale = self.ui.pixels_per_point();
         let round = |v: f32| v.round_to_pixels(scale);
-        let room = plot.height() * VOLUME - 8.0;
+        let room = self.volume() - 8.0;
         for (i, bar) in self.seen.clone().zip(bars) {
             let x = self.view.x(i);
             let is_up = bar.close >= bar.open;
@@ -576,14 +637,14 @@ impl Drawing<'_> {
             };
             let left = round(x - body / 2.0);
             let right = round(x + body / 2.0).max(left + pixel);
-            if loudest > 0.0 {
+            if has_volume && loudest > 0.0 {
                 let height = ((bar.volume / loudest) as f32 * room).max(pixel);
                 let place = Rect::from_x_y_ranges(
                     left..=right,
                     round(plot.bottom() - height)..=plot.bottom(),
                 );
                 // The candle above it says which way the price went.
-                mesh.add_colored_rect(place, theme::DATA.gamma_multiply(0.3));
+                mesh.add_colored_rect(place, theme::ink(0x2c));
             }
             let middle = (left + right) / 2.0;
             let thin = Rect::from_x_y_ranges(
@@ -635,11 +696,11 @@ impl Drawing<'_> {
         // All of them first, so none goes through the name of another one.
         for (line, y) in &lines {
             let color = line.color.gamma_multiply(0.75);
-            dashed(&painter, plot.x_range().into(), *y, color);
+            dashed(&painter, plot.x_range().into(), *y, Stroke::new(1.0, color));
         }
         if let Some((_, y)) = now {
-            let color = theme::TEXT.gamma_multiply(0.55);
-            dashed(&painter, plot.x_range().into(), y, color);
+            let color = theme::TEXT.gamma_multiply(0.6);
+            dashed(&painter, plot.x_range().into(), y, Stroke::new(1.2, color));
         }
         // Names that would cover each other stand side by side.
         let mut taken: Vec<Rect> = Vec::new();
@@ -649,8 +710,8 @@ impl Drawing<'_> {
                 line.name,
                 format::price(self.subject.currency, line.price)
             );
-            let galley = text::number(self.ui, &text, theme::semibold(12.0));
-            let size = galley.size() + vec2(12.0, 3.0);
+            let galley = text::number(self.ui, &text, theme::semibold(12.5));
+            let size = galley.size() + vec2(14.0, 5.0);
             let close = taken.iter().filter(|o| (o.center().y - y).abs() < size.y);
             let left = close.map(|o| o.right()).fold(plot.left(), f32::max);
             let place = Align2::LEFT_CENTER.anchor_size(pos2(left + 4.0, y), size);
@@ -658,7 +719,7 @@ impl Drawing<'_> {
                 continue;
             }
             taken.push(place);
-            painter.rect_filled(place, CornerRadius::from(6.0), theme::TRAY);
+            painter.rect_filled(place, CornerRadius::from(7.0), theme::KNOB);
             text::put(
                 &painter,
                 place.center(),
@@ -669,21 +730,24 @@ impl Drawing<'_> {
         }
         if let Some((price, y)) = now {
             let text = format::price(self.subject.currency, price);
-            self.axis_label(y, &text, theme::CHIP, theme::TEXT);
+            self.axis_label(y, &text, None);
         }
     }
 
-    /// A price on the scale.
-    fn axis_label(&self, y: f32, text: &str, fill: Color32, color: Color32) {
+    /// A price on the scale, on a surface of its own if it covers others.
+    fn axis_label(&self, y: f32, text: &str, fill: Option<Color32>) {
         let plot = self.view.plot;
-        let width = AXIS + 2.0;
-        let galley = text::fitted_number(self.ui, text, theme::semibold, 12.0, 9.0, width - 6.0);
-        let place =
-            Rect::from_center_size(pos2(plot.right() + width / 2.0 + 2.0, y), vec2(width, 20.0));
+        let end = plot.right() + AXIS;
+        let room = AXIS - 4.0;
+        let galley = text::fitted_number(self.ui, text, theme::semibold, SMALL + 0.5, 9.0, room);
         let painter = self.ui.painter();
-        painter.rect_filled(place, CornerRadius::from(7.0), fill);
-        let at = pos2(place.right() - 4.0, y);
-        text::put(painter, at, Align2::RIGHT_CENTER, galley, color);
+        if let Some(fill) = fill {
+            let size = vec2(galley.size().x + 16.0, 24.0);
+            let place = Align2::RIGHT_CENTER.anchor_size(pos2(end + 8.0, y), size);
+            painter.rect_filled(place, CornerRadius::from(size.y / 2.0), fill);
+        }
+        let at = pos2(end, y);
+        text::put(painter, at, Align2::RIGHT_CENTER, galley, theme::TEXT);
     }
 
     /// A ruler of glass over the candle at the pointer. Returns its index.
@@ -717,20 +781,20 @@ impl Drawing<'_> {
             return Some(index);
         }
         if let Some(y) = self.pointer_price(response, is_held) {
-            let line = theme::MUTED.gamma_multiply(0.7);
+            let line = Stroke::new(1.0, theme::MUTED.gamma_multiply(0.7));
             dashed(&self.painter(), plot.x_range().into(), y, line);
             let text = self.label(self.price(y));
-            self.axis_label(y, &text, theme::KNOB, theme::ON_ACCENT);
+            self.axis_label(y, &text, Some(theme::KNOB));
         }
         let (place, galley) = self.date_label(index);
         let painter = ui.painter();
-        painter.rect_filled(place, CornerRadius::from(7.0), theme::KNOB);
+        painter.rect_filled(place, CornerRadius::from(place.height() / 2.0), theme::KNOB);
         text::put(
             painter,
             place.center(),
             Align2::CENTER_CENTER,
             galley,
-            theme::ON_ACCENT,
+            theme::TEXT,
         );
         response.clone().on_hover_cursor(CursorIcon::Crosshair);
         Some(index)
@@ -743,7 +807,7 @@ impl Drawing<'_> {
         }
         let bars = &self.series.bars;
         let painter = self.painter();
-        let y = self.prices().bottom() - 2.0;
+        let y = self.prices().bottom() - 4.5;
         let mut texts: Vec<&str> = Vec::new();
         for mark in self.subject.marks {
             let after = bars.partition_point(|b| b.at.date_naive() <= mark.date);
@@ -755,11 +819,10 @@ impl Drawing<'_> {
             }
             let at = pos2(self.view.x(index), y);
             let (size, color) = if mark.is_critical {
-                (4.0, theme::KNOB)
+                (3.6, theme::TEXT)
             } else {
-                (2.4, theme::FAINT)
+                (2.0, theme::FAINT)
             };
-            painter.circle_filled(at, size + 1.5, theme::TRAY);
             painter.circle_filled(at, size, color);
             if pointed == Some(index) {
                 texts.push(&mark.text);
@@ -775,23 +838,17 @@ impl Drawing<'_> {
             .on_hover_text_at_pointer(format!("공시·공지\n{text}"));
     }
 
-    /// The numbers of a candle above the chart.
+    /// The numbers of the candle at the pointer, above the chart.
     fn legend(&self, rect: Rect, pointed: Option<usize>) {
         let bars = &self.series.bars;
-        let Some(index) = pointed.or(bars.len().checked_sub(1)) else {
+        let Some(index) = pointed else {
             return;
         };
         let (ui, bar) = (self.ui, &bars[index]);
-        let y = rect.top() + 9.0;
+        let y = rect.top() + 5.0;
         let mut x = rect.left();
-        let when = match self.interval {
-            Interval::Day => format::short_day(bar.at.date_naive()),
-            Interval::Minute => format::clock(bar.at),
-        };
-        let quiet = theme::QUIET;
-        let small = || theme::regular(12.5);
-        let end = text::paint_number(ui, pos2(x, y), Align2::LEFT_CENTER, &when, small(), quiet);
-        x = end.right() + 12.0;
+        let quiet = theme::MUTED;
+        let small = || theme::regular(SMALL);
         for (name, value) in [
             ("시", bar.open),
             ("고", bar.high),
@@ -801,19 +858,20 @@ impl Drawing<'_> {
             let end = text::paint(ui, pos2(x, y), Align2::LEFT_CENTER, name, small(), quiet);
             let at = pos2(end.right() + 4.0, y);
             let text = self.label(value);
-            let font = theme::semibold(12.5);
+            let font = theme::semibold(SMALL);
             let end = text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::TEXT);
-            x = end.right() + 10.0;
+            x = end.right() + 12.0;
         }
         if let Some(before) = index.checked_sub(1).map(|i| bars[i].close)
             && before > 0.0
         {
             let rate = Decimal::from_f64_retain(bar.close / before - 1.0).unwrap_or_default();
-            let text = format::signed_percent(rate);
+            // The arrow says which way it went.
+            let text = format::percent_fine(rate.abs());
             let trend = Trend::of(rate.round_dp(4));
             let at = pos2(x, y);
-            let end = paint_change(ui, at, Align2::LEFT_CENTER, &text, trend, 12.5);
-            x = end.right() + 12.0;
+            let end = paint_change(ui, at, Align2::LEFT_CENTER, &text, trend, SMALL);
+            x = end.right() + 14.0;
         }
         let volume = Decimal::from_f64_retain(bar.volume).unwrap_or_default();
         let text = format!("거래량 {}", format::count(volume));
@@ -823,13 +881,6 @@ impl Drawing<'_> {
     }
 }
 
-fn dashed(painter: &Painter, x: std::ops::RangeInclusive<f32>, y: f32, color: Color32) {
-    let y = painter.round_to_pixel_center(y);
-    let ends = [pos2(*x.start(), y), pos2(*x.end(), y)];
-    painter.extend(Shape::dashed_line(&ends, Stroke::new(1.0, color), 4.0, 4.0));
-}
-
-/// Used by tests and by the page to know where the chart is.
 #[cfg(test)]
 mod tests {
     use vs_core::sample;

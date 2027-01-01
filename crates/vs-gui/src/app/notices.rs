@@ -176,14 +176,15 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
         WidgetInfo::labeled(WidgetType::Button, true, text.trim_end())
     });
     let touch = Touch::of(ui, &response);
-    let (color, icon) = match notice.tone {
-        Tone::Done => (theme::TEXT, Icon::Check),
-        Tone::Info => (theme::TEXT, Icon::Info),
-        Tone::Problem => (theme::CAUTION, Icon::Warning),
-    };
     let painter = ui.painter();
     let center = pos2(rect.left() + 10.0 + ICON / 2.0, rect.center().y);
-    painter.circle_filled(center, ICON / 2.0, theme::WELL);
+    // What hasn't worked stands on solid ink, so nobody takes it for a good message.
+    let (ground, color, icon) = match notice.tone {
+        Tone::Done => (theme::WELL, theme::TEXT, Icon::Check),
+        Tone::Info => (theme::WELL, theme::TEXT, Icon::Info),
+        Tone::Problem => (theme::SOLID, theme::ON_INK, Icon::Warning),
+    };
+    painter.circle_filled(center, ICON / 2.0, ground);
     paint_icon(painter, center, 17.0, icon, color);
     let at = pos2(rect.left() + left, rect.center().y - words.y / 2.0);
     let next = at + vec2(0.0, title.size().y + 2.0);

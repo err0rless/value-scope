@@ -140,18 +140,18 @@ impl Hand {
         }
     }
 
+    /// Of something with that name, or else with one that contains it.
     fn focus(&mut self, label: &str) {
-        self.harness.get_by_label(label).focus();
+        match self.harness.query_all_by_label(label).next() {
+            Some(node) => node.focus(),
+            None => self.harness.get_by_label_contains(label).focus(),
+        }
         self.steps(2);
     }
 
     /// How long the app sleeps after the last frame.
     pub fn pause(&self) -> Duration {
         self.harness.output().viewport_output[&ViewportId::ROOT].repaint_delay
-    }
-
-    pub fn has_painted(&self, color: Color32) -> bool {
-        self.painted().iter().any(|(_, painted)| *painted == color)
     }
 
     /// Everything that was painted in the last frame.

@@ -1,11 +1,12 @@
 //! Controls shared by all pages.
 
+use std::hash::Hash;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, EventFilter, Galley, Id, Key, Layout, Pos2,
-    Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType,
-    emath::GuiRounding, lerp, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Galley, Id, Key,
+    Layout, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    WidgetInfo, WidgetType, emath::GuiRounding, lerp, pos2, vec2,
 };
 use vs_core::Decimal;
 
@@ -40,12 +41,12 @@ impl Touch {
         hovered.lerp_to_gamma(theme::FILL_PRESSED, self.press)
     }
 
-    /// The shade of a row of text, which is deeper than the tray around it.
-    pub fn shade(self) -> Color32 {
-        theme::SUNK.gamma_multiply(self.hover.max(self.press) * (1.0 + 0.7 * self.press))
+    /// The light on a row of text.
+    pub fn light(self) -> Color32 {
+        theme::LIT.gamma_multiply(self.hover.max(self.press) * (1.0 - 0.4 * self.press))
     }
 
-    /// The same for one that is only visible under the pointer.
+    /// The shade of one that is only visible under the pointer.
     pub fn veil(self) -> Color32 {
         self.fill().gamma_multiply(self.hover.max(self.press))
     }
@@ -124,7 +125,7 @@ impl Trend {
 
 /// An arrow and what has changed, for what isn't a price. It has no color.
 pub fn paint_step(ui: &Ui, at: Pos2, anchor: Align2, text: &str, trend: Trend, size: f32) -> Rect {
-    let galley = text::number(ui, text, theme::semibold(size));
+    let galley = text::number(ui, text, theme::regular(size));
     put_change(ui, at, anchor, galley, (trend, theme::MUTED), size)
 }
 
@@ -137,7 +138,7 @@ pub fn paint_change(
     trend: Trend,
     size: f32,
 ) -> Rect {
-    let galley = text::number(ui, text, theme::semibold(size));
+    let galley = text::number(ui, text, theme::regular(size));
     put_change(ui, at, anchor, galley, (trend, trend.text()), size)
 }
 
@@ -152,13 +153,30 @@ pub fn paint_fitted_change(
     width: f32,
 ) -> Rect {
     let room = width - size * (ARROW + ARROW_GAP);
-    let galley = text::fitted_number(ui, text, theme::semibold, size, least, room);
+    let galley = text::fitted_number(ui, text, theme::regular, size, least, room);
     put_change(ui, at, anchor, galley, (trend, trend.text()), size)
 }
 
+/// The change below the one big number of a page.
+pub fn strong_change(ui: &mut Ui, left: Pos2, text: &str, trend: Trend) -> Rect {
+    let galley = text::number(ui, text, theme::semibold(NAMED));
+    let look = (trend, trend.text());
+    let rect = put_change(ui, left, Align2::LEFT_CENTER, galley, look, NAMED);
+    let response = ui.interact(rect, ui.id().with("change"), Sense::hover());
+    response.widget_info(|| {
+        let way = match trend {
+            Trend::Up => "상승",
+            Trend::Down => "하락",
+            Trend::Flat => "변동 없음",
+        };
+        WidgetInfo::labeled(WidgetType::Label, true, format!("{way} {text}"))
+    });
+    rect
+}
+
 /// The size of the arrow, and the space behind it, as parts of the size of the text.
-const ARROW: f32 = 0.62;
-const ARROW_GAP: f32 = 0.28;
+const ARROW: f32 = 0.6;
+const ARROW_GAP: f32 = 0.34;
 
 fn put_change(
     ui: &Ui,
@@ -206,8 +224,8 @@ pub fn named_value(ui: &mut Ui, name: &str, text: &str, trend: Option<Trend>) ->
     response
 }
 
-const NAMED: f32 = 13.5;
-const NAMED_GAP: f32 = 7.0;
+const NAMED: f32 = 16.0;
+const NAMED_GAP: f32 = 8.0;
 
 /// The room that both take.
 pub fn named_width(ui: &Ui, name: &str, text: &str, trend: Option<Trend>) -> f32 {
@@ -231,6 +249,8 @@ pub enum Emphasis {
     /// Buying and selling have the colors of the market.
     Buy,
     Sell,
+    /// An ordinary one on a surface of solid ink.
+    OnInk,
 }
 
 pub struct Button<'a> {
@@ -240,7 +260,7 @@ pub struct Button<'a> {
     emphasis: Emphasis,
     enabled: bool,
     least: Vec2,
-    size: f32,
+    font: FontId,
 }
 
 impl<'a> Button<'a> {
@@ -252,7 +272,7 @@ impl<'a> Button<'a> {
             emphasis: Emphasis::Normal,
             enabled: true,
             least: vec2(0.0, theme::CONTROL_HEIGHT),
-            size: 13.0,
+            font: theme::semibold(14.0),
         }
     }
 
@@ -286,38 +306,45 @@ impl<'a> Button<'a> {
         }
     }
 
+    pub fn height(self, height: f32) -> Self {
+        Self {
+            least: vec2(self.least.x, height),
+            ..self
+        }
+    }
+
     /// For the end of a form or a dialog.
     pub fn large(self) -> Self {
         Self {
-            least: vec2(self.least.x, 44.0),
-            size: 15.0,
+            least: vec2(self.least.x, 50.0),
+            font: theme::semibold(16.0),
             ..self
         }
     }
 
+    /// One of several, or at the end of a row.
     pub fn small(self) -> Self {
         Self {
-            least: vec2(self.least.x, 28.0),
-            size: 12.5,
+            least: vec2(self.least.x, 30.0),
+            font: theme::regular(14.0),
             ..self
         }
     }
 
-    const PADDING: f32 = 15.0;
+    const PADDING: f32 = 16.0;
 
     /// How wide it will be.
     pub fn wanted(&self, ui: &Ui) -> f32 {
-        let text = text::line(ui, self.text, theme::semibold(self.size));
+        let text = text::line(ui, self.text, self.font.clone());
         let front = if self.icon.is_some() { 21.0 } else { 0.0 };
         (text.size().x + front + 2.0 * Self::PADDING).max(self.least.x)
     }
 
     pub fn show(self, ui: &mut Ui) -> Response {
-        let font = theme::semibold(self.size);
         let front = if self.icon.is_some() { 21.0 } else { 0.0 };
         let size = vec2(self.wanted(ui), self.least.y);
         let room = size.x - front - 2.0 * Self::PADDING + 1.0;
-        let galley = text::elided(ui, self.text, font, room);
+        let galley = text::elided(ui, self.text, self.font.clone(), room);
         let (rect, response) = ui.allocate_exact_size(size, sense(self.enabled));
         let name = self.name.unwrap_or(self.text);
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, self.enabled, name));
@@ -327,9 +354,8 @@ impl<'a> Button<'a> {
         }
         let touch = Touch::of(ui, &response);
         let color = match self.emphasis {
-            _ if !self.enabled => theme::QUIET,
-            Emphasis::Primary => theme::ON_ACCENT,
-            Emphasis::Buy | Emphasis::Sell => Color32::WHITE,
+            _ if !self.enabled => theme::MUTED,
+            Emphasis::Primary | Emphasis::Buy | Emphasis::Sell | Emphasis::OnInk => theme::ON_INK,
             Emphasis::Quiet => theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover),
             Emphasis::Normal => theme::TEXT,
         };
@@ -353,34 +379,31 @@ impl<'a> Button<'a> {
     fn backdrop(&self, ui: &Ui, rect: Rect, touch: Touch) {
         let round = CornerRadius::from(rect.height() / 2.0);
         let solid = match self.emphasis {
-            Emphasis::Primary => Some(theme::ACCENT),
+            Emphasis::Primary => Some(theme::SOLID),
             Emphasis::Buy => Some(theme::UP_FILL),
             Emphasis::Sell => Some(theme::DOWN_FILL),
-            Emphasis::Normal | Emphasis::Quiet => None,
+            Emphasis::Normal | Emphasis::Quiet | Emphasis::OnInk => None,
         };
         let painter = ui.painter();
         if !self.enabled {
-            // Pressed in, as only what can be clicked is raised. Its text may say what is
-            // missing, so it has to be readable.
-            painter.rect_filled(rect, round, theme::SUNK);
+            // Its text may say what is missing, so it has to be readable.
+            painter.rect_filled(rect, round, theme::WELL);
             return;
         }
         let Some(color) = solid else {
             let fill = match self.emphasis {
                 Emphasis::Quiet => touch.veil(),
+                Emphasis::OnInk => {
+                    theme::INK_FILL.lerp_to_gamma(theme::INK_FILL_HOVER, touch.hover)
+                }
                 _ => touch.fill(),
             };
             painter.rect_filled(rect, round, fill);
             return;
         };
         let lit = color.lerp_to_gamma(Color32::WHITE, 0.10 * touch.hover);
-        let fill = lit.lerp_to_gamma(Color32::BLACK, 0.12 * touch.press);
-        // Light on the upper edge and shade below, as on a pebble.
-        let shade = color.lerp_to_gamma(Color32::BLACK, 0.28);
-        let shine = color.lerp_to_gamma(Color32::WHITE, 0.32);
-        painter.rect_filled(rect.translate(vec2(0.0, 1.0)), round, shade);
-        painter.rect_filled(rect, round, shine);
-        painter.rect_filled(rect.with_min_y(rect.top() + 1.0), round, fill);
+        let fill = lit.lerp_to_gamma(Color32::BLACK, 0.16 * touch.press);
+        painter.rect_filled(rect, round, fill);
     }
 }
 
@@ -404,7 +427,7 @@ pub fn tinted_icon_button(
         let color = if enabled {
             color.lerp_to_gamma(theme::TEXT, 0.6 * touch.hover)
         } else {
-            theme::FAINT.gamma_multiply(0.7)
+            theme::FAINT
         };
         motion::scaled(ui, rect.center(), 1.0 - 0.08 * touch.press, |ui| {
             let painter = ui.painter();
@@ -444,11 +467,11 @@ fn knob(ui: &Ui, rect: Rect, held: f32, color: Color32) {
     let radius = rect.height() / 2.0;
     let painter = ui.painter();
     if held < 1.0 {
-        let shadow = egui::Shadow {
+        let shadow = Shadow {
             offset: [0, 1],
             blur: 5,
             spread: 0,
-            color: Color32::from_black_alpha(80),
+            color: theme::ink(0x48),
         };
         let mut painter = painter.clone();
         painter.multiply_opacity(1.0 - held);
@@ -471,15 +494,13 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, label));
     let touch = Touch::of(ui, &response);
     let t = motion::on(ui.ctx(), response.id, *on, Spring::SNAPPY);
-    let track = theme::TRACK.lerp_to_gamma(theme::DATA, t.clamp(0.0, 1.0));
+    let track = theme::TRACK.lerp_to_gamma(theme::SOLID, t.clamp(0.0, 1.0));
     ui.painter()
         .rect_filled(rect, CornerRadius::from(SIZE.y / 2.0), track);
     let edge = (SIZE.y - KNOB.y) / 2.0 + KNOB.x / 2.0;
     let x = lerp(rect.left() + edge..=rect.right() - edge, t);
     let place = Rect::from_center_size(pos2(x, rect.center().y), KNOB);
-    // Light on the dark track and dark on the light one.
-    let color = theme::KNOB.lerp_to_gamma(theme::TRAY_SHADE, t.clamp(0.0, 1.0));
-    knob(ui, place, touch.press, color);
+    knob(ui, place, touch.press, theme::KNOB);
     focus_ring(ui, &response, rect, SIZE.y / 2.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -508,8 +529,8 @@ pub struct Choice<'a, T> {
     pub text: &'a str,
     /// What screen readers say.
     pub name: &'a str,
-    /// Of the surface when it is chosen, with white text on it.
-    pub fill: Option<Color32>,
+    /// Of the text when it is chosen.
+    pub color: Color32,
 }
 
 impl<'a, T> Choice<'a, T> {
@@ -518,7 +539,7 @@ impl<'a, T> Choice<'a, T> {
             value,
             text,
             name: text,
-            fill: None,
+            color: theme::TEXT,
         }
     }
 
@@ -526,45 +547,131 @@ impl<'a, T> Choice<'a, T> {
         Self { name, ..self }
     }
 
-    pub fn fill(self, fill: Color32) -> Self {
-        Self {
-            fill: Some(fill),
-            ..self
-        }
+    pub fn color(self, color: Color32) -> Self {
+        Self { color, ..self }
     }
 }
 
-/// Exclusive choices next to each other, in a well. `width` spreads them evenly.
+/// Between two of the plain words.
+const BETWEEN_WORDS: f32 = 20.0;
+const WORD: f32 = 14.0;
+
+/// How wide such choices are.
+pub fn words_width<T>(ui: &Ui, choices: &[Choice<T>]) -> f32 {
+    let widths = choices.iter().map(|choice| word_width(ui, choice.text));
+    widths.sum::<f32>() + BETWEEN_WORDS * (choices.len().max(1) - 1) as f32
+}
+
+/// Each keeps the room of its wider form, so nothing moves.
+fn word_width(ui: &Ui, text: &str) -> f32 {
+    text::line(ui, text, theme::semibold(WORD)).size().x.ceil()
+}
+
+/// Exclusive choices as plain words, at the left or the right end of the place. The chosen
+/// one is ink. Returns whether another one was chosen.
+pub fn words<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    salt: impl Hash,
+    (place, align): (Rect, Align),
+    current: &mut T,
+    choices: &[Choice<T>],
+) -> bool {
+    let id = ui.id().with(salt);
+    let mut is_changed = false;
+    let mut left = match align {
+        Align::Max => place.right() - words_width(ui, choices),
+        _ => place.left(),
+    };
+    for (i, choice) in choices.iter().enumerate() {
+        let width = word_width(ui, choice.text);
+        let word = Rect::from_x_y_ranges(left..=left + width, place.y_range());
+        left += width + BETWEEN_WORDS;
+        let area = Rect::from_center_size(word.center(), vec2(width + BETWEEN_WORDS, 32.0));
+        let response = ui.interact(area, id.with(i), Sense::click());
+        if response.clicked() && *current != choice.value {
+            *current = choice.value;
+            is_changed = true;
+        }
+        let is_chosen = *current == choice.value;
+        response.widget_info(|| {
+            let kind = WidgetType::RadioButton;
+            WidgetInfo::selected(kind, ui.is_enabled(), is_chosen, choice.name)
+        });
+        let touch = Touch::of(ui, &response);
+        let color = if is_chosen {
+            choice.color
+        } else {
+            theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover)
+        };
+        let font = if is_chosen {
+            theme::semibold(WORD)
+        } else {
+            theme::regular(WORD)
+        };
+        let galley = text::line(ui, choice.text, font);
+        let (at, anchor) = match align {
+            Align::Max => (word.right_center(), Align2::RIGHT_CENTER),
+            _ => (word.left_center(), Align2::LEFT_CENTER),
+        };
+        text::put(ui.painter(), at, anchor, galley, color);
+        focus_ring(ui, &response, area.shrink2(vec2(4.0, 3.0)), 9.0);
+        response.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    is_changed
+}
+
+/// The room for the arrow behind a word.
+const MORE: f32 = 15.0;
+
+/// How wide such a word is.
+pub fn more_width(ui: &Ui, text: &str) -> f32 {
+    text::line(ui, text, theme::regular(WORD)).size().x + MORE
+}
+
+/// Goes on to all there is of something. A plain word with an arrow.
+pub fn more(ui: &mut Ui, text: &str, name: &str) -> Response {
+    let room = (ui.available_width() - MORE).max(24.0);
+    let galley = text::elided(ui, text, theme::regular(WORD), room);
+    let size = vec2(galley.size().x + MORE, 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    let touch = Touch::of(ui, &response);
+    let color = theme::MUTED.lerp_to_gamma(theme::TEXT, touch.hover);
+    let end = text::put(
+        ui.painter(),
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        galley,
+        color,
+    );
+    // It points a little farther under the pointer.
+    let at = pos2(end.right() + 9.0 + 2.0 * touch.hover, rect.center().y);
+    paint_icon(ui.painter(), at, 12.0, Icon::Forward, color);
+    focus_ring(ui, &response, rect.expand2(vec2(4.0, -3.0)), 9.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Exclusive choices next to each other, in a well as wide as there is room.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     current: &mut T,
     choices: &[Choice<T>],
     height: f32,
-    width: Option<f32>,
 ) -> Response {
     const GAP: f32 = 3.0;
-    let font = theme::semibold(13.0);
-    let texts: Vec<_> = choices
-        .iter()
-        .map(|choice| text::line(ui, choice.text, font.clone()))
-        .collect();
-    let widths: Vec<f32> = match width {
-        Some(width) => vec![(width - 2.0 * GAP) / choices.len() as f32; choices.len()],
-        None => texts
-            .iter()
-            .map(|text| (text.size().x + 24.0).max(44.0))
-            .collect(),
-    };
-    let size = vec2(widths.iter().sum::<f32>() + 2.0 * GAP, height);
+    let font = theme::semibold(if height < 36.0 { 13.5 } else { 15.0 });
+    let size = vec2(ui.available_width(), height);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::hover());
     let round = |rect: Rect| CornerRadius::from(rect.height() / 2.0);
     ui.painter().rect_filled(rect, round(rect), theme::WELL);
+    let inside = rect.shrink(GAP);
+    let share = inside.width() / choices.len() as f32;
     let place = |i: usize| {
-        let left = rect.left() + GAP + widths[..i].iter().sum::<f32>();
-        Rect::from_x_y_ranges(left..=left + widths[i], rect.y_range()).shrink2(vec2(0.0, GAP))
+        let left = inside.left() + i as f32 * share;
+        Rect::from_x_y_ranges(left..=left + share, inside.y_range())
     };
     let slot = ui.painter().add(Shape::Noop);
-    for (i, (choice, galley)) in choices.iter().zip(texts).enumerate() {
+    for (i, choice) in choices.iter().enumerate() {
         let area = place(i);
         let part = ui.interact(area, response.id.with(i), Sense::click());
         if part.clicked() && *current != choice.value {
@@ -582,12 +689,18 @@ pub fn segmented<T: Copy + PartialEq>(
         });
         let touch = Touch::of(ui, &part);
         let on = motion::on(ui.ctx(), part.id.with("on"), selected, Spring::QUICK);
-        let chosen = choice.fill.map_or(theme::TEXT, |_| Color32::WHITE);
         let color = theme::MUTED
             .lerp_to_gamma(theme::TEXT, touch.hover)
-            .lerp_to_gamma(chosen, on);
-        let at = area.center() - galley.size() / 2.0;
-        ui.painter().galley(at, galley, color);
+            .lerp_to_gamma(choice.color, on);
+        let font = font.clone();
+        text::paint(
+            ui,
+            area.center(),
+            Align2::CENTER_CENTER,
+            choice.text,
+            font,
+            color,
+        );
         focus_ring(ui, &part, area, area.height() / 2.0);
         part.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -598,58 +711,19 @@ pub fn segmented<T: Copy + PartialEq>(
             place(selected),
             rect.min,
         );
-        let wanted = choices[selected].fill.unwrap_or(theme::FILL_PRESSED);
-        // The color flows along with the pill.
-        let channel = |i: usize| {
-            let value = f32::from(wanted.to_array()[i]);
-            let id = response.id.with(("color", i));
-            motion::follow(ui.ctx(), id, value, Spring::SNAPPY).clamp(0.0, 255.0) as u8
+        let shadow = Shadow {
+            offset: [0, 1],
+            blur: 5,
+            spread: 0,
+            color: theme::ink(0x34),
         };
-        let alpha = channel(3);
-        let [r, g, b] = [0, 1, 2].map(|i| channel(i).min(alpha));
-        let fill = Color32::from_rgba_premultiplied(r, g, b, alpha);
-        let lip = Color32::from_white_alpha(0x30);
         let shape = Shape::Vec(vec![
-            Shape::rect_filled(pill, round(pill), fill),
-            Shape::rect_stroke(
-                pill,
-                round(pill),
-                Stroke::new(0.75, lip),
-                StrokeKind::Inside,
-            ),
+            shadow.as_shape(pill, round(pill)).into(),
+            Shape::rect_filled(pill, round(pill), theme::KNOB),
         ]);
         ui.painter().set(slot, shape);
     }
     response
-}
-
-/// A small button that stays pressed.
-pub fn toggle(ui: &mut Ui, text: &str, label: &str, on: bool, mark: Option<Color32>) -> Response {
-    const HEIGHT: f32 = 26.0;
-    let galley = text::number(ui, text, theme::semibold(12.5));
-    let front = if mark.is_some() { 12.0 } else { 0.0 };
-    let size = vec2(galley.size().x + front + 20.0, HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, label));
-    let touch = Touch::of(ui, &response);
-    let t = motion::on(ui.ctx(), response.id, on, Spring::QUICK);
-    let fill = touch.veil().lerp_to_gamma(theme::FILL_HOVER, t);
-    let color = theme::QUIET.lerp_to_gamma(theme::TEXT, t.max(touch.hover));
-    motion::scaled(ui, rect.center(), 1.0 - 0.04 * touch.press, |ui| {
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::from(HEIGHT / 2.0), fill);
-        if let Some(mark) = mark {
-            let color = theme::FAINT.lerp_to_gamma(mark, t);
-            let at = pos2(rect.left() + 13.0, rect.center().y);
-            painter.circle_filled(at, lerp(2.4..=3.4, t), color);
-        }
-        let at = pos2(rect.left() + 10.0 + front, rect.center().y);
-        text::put(painter, at, Align2::LEFT_CENTER, galley, color);
-    });
-    focus_ring(ui, &response, rect, HEIGHT / 2.0);
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(label)
 }
 
 /// A word about something, which can't be clicked.
@@ -660,11 +734,12 @@ pub fn tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
     response
 }
 
-const TAG_HEIGHT: f32 = 20.0;
+const TAG_HEIGHT: f32 = 19.0;
+const TAG_TEXT: f32 = 12.5;
 
 /// How wide such a word is.
 pub fn tag_width(ui: &Ui, text: &str) -> f32 {
-    text::line(ui, text, theme::regular(12.0)).size().x + 14.0
+    text::line(ui, text, theme::regular(TAG_TEXT)).size().x + 14.0
 }
 
 /// The same at a place. Returns its right end.
@@ -676,10 +751,9 @@ pub fn put_tag(ui: &Ui, left: Pos2, text: &str) -> f32 {
 }
 
 fn paint_tag(ui: &Ui, rect: Rect, text: &str, color: Color32) {
-    // Deeper than what is around it, as only what can be clicked is raised.
-    let round = CornerRadius::from(7.0);
-    ui.painter().rect_filled(rect, round, theme::SUNK);
-    let font = theme::regular(12.0);
+    let round = CornerRadius::from(6.0);
+    ui.painter().rect_filled(rect, round, theme::WELL);
+    let font = theme::regular(TAG_TEXT);
     text::paint(ui, rect.center(), Align2::CENTER_CENTER, text, font, color);
 }
 
@@ -710,11 +784,11 @@ impl<'a> Field<'a> {
             name,
             hint: "",
             width,
-            height: 38.0,
+            height: 40.0,
             is_secret: false,
             is_number: false,
             unit: "",
-            inset: [12.0, 12.0],
+            inset: [14.0, 14.0],
         }
     }
 
@@ -753,7 +827,7 @@ impl<'a> Field<'a> {
             .align_size_within_rect(vec2(inner.width(), height), inner)
             .round_to_pixels(ui.pixels_per_point());
         let hint = egui::RichText::new(self.hint)
-            .color(theme::QUIET)
+            .color(theme::MUTED)
             .font(font.clone());
         let edit = TextEdit::singleline(text)
             .id(id)
@@ -775,7 +849,7 @@ impl<'a> Field<'a> {
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label(self.name));
         // The cursor already shows where one writes.
-        let line = Stroke::new(1.5, theme::DATA.gamma_multiply(0.6));
+        let line = Stroke::new(1.5, theme::DATA);
         ring_around(ui, &response, rect.shrink(2.0), theme::RADIUS - 2.0, line);
         response
     }
@@ -845,18 +919,18 @@ pub fn slide_to_confirm(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> b
     let round = CornerRadius::from(HEIGHT / 2.0);
     painter.rect_filled(rect, round, theme::TRACK);
     let knob = knob_at(shown.clamp(-0.02, 1.02));
-    let color = if enabled { theme::LIVE } else { theme::FAINT };
+    let color = if enabled { theme::SOLID } else { theme::FAINT };
     let trail = rect.with_max_x(knob.right() + EDGE);
     painter.rect_filled(
         trail,
         round,
-        color.gamma_multiply(0.30 + 0.25 * shown.clamp(0.0, 1.0)),
+        color.gamma_multiply(0.16 + 0.3 * shown.clamp(0.0, 1.0)),
     );
     let free = Rect::from_min_max(pos2(knob.right(), rect.top()), rect.max);
     let galley = text::line(ui, text, theme::semibold(15.0));
     let middle = pos2(rect.center().x + KNOB.x / 2.0, rect.center().y);
     let clarity = (1.0 - 2.2 * shown).clamp(0.0, 1.0);
-    let words = if enabled { theme::TEXT } else { theme::QUIET };
+    let words = if enabled { theme::TEXT } else { theme::MUTED };
     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(free));
     text::put(
         &clipped,
@@ -866,13 +940,11 @@ pub fn slide_to_confirm(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> b
         words.gamma_multiply(clarity),
     );
     let radius = KNOB.y / 2.0;
-    let fill = color.lerp_to_gamma(Color32::WHITE, 0.18 * press);
+    let fill = color.lerp_to_gamma(Color32::WHITE, 0.14 * press);
     painter.rect_filled(knob, CornerRadius::from(radius), fill);
-    let look = Stroke::new(1.0, Color32::from_white_alpha(0x70));
-    painter.rect_stroke(knob, CornerRadius::from(radius), look, StrokeKind::Inside);
     for shift in [-4.5, 4.5] {
         let at = knob.center() + vec2(shift, 0.0);
-        paint_icon(painter, at, 15.0, Icon::Forward, theme::ON_LIVE);
+        paint_icon(painter, at, 15.0, Icon::Forward, theme::ON_INK);
     }
     focus_ring(ui, &response, rect, HEIGHT / 2.0);
     if enabled {
@@ -895,7 +967,7 @@ pub fn ring(ui: &Ui, center: Pos2, radius: f32, share: f32, color: Color32) {
         Spring::SMOOTH,
     );
     let painter = ui.painter();
-    painter.circle_stroke(center, radius, Stroke::new(2.5, theme::FILL_HOVER));
+    painter.circle_stroke(center, radius, Stroke::new(2.5, theme::TRACK));
     let count = ((POINTS as f32 * share).ceil() as usize).max(1);
     let points = (0..=count)
         .map(|i| {

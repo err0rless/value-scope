@@ -2,8 +2,8 @@
 //! of the user. It also leads back to everything that has been answered since the start.
 
 use eframe::egui::{
-    Align, Align2, Context, CornerRadius, CursorIcon, Id, Key, Layout, Rect, Response, Sense, Ui,
-    UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, Context, CursorIcon, Id, Key, Layout, Rect, Response, Sense, Ui,
+    WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{AiJob, AiJobId, AiState, AiTask, Store, Symbol};
 
@@ -12,9 +12,10 @@ use crate::format;
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
+use crate::ui::page;
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{Choice, Field, Touch, focus_ring, icon_button, segmented};
+use crate::ui::widgets::{Choice, Field, Touch, focus_ring, icon_button, words, words_width};
 
 /// More of them are not worth a look.
 const MOST: usize = 7;
@@ -122,7 +123,7 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     let field = Field {
         hint: &hint,
         height: 46.0,
-        inset: [42.0, 50.0],
+        inset: [44.0, 50.0],
         ..Field::new("AI에 물어볼 내용", ui.available_width())
     };
     let size = vec2(field.width, field.height);
@@ -157,10 +158,10 @@ fn send_button(ui: &mut Ui, rect: Rect, is_ready: bool) -> bool {
     let touch = Touch::of(ui, &response);
     let (fill, color) = match is_ready {
         true => (
-            theme::ACCENT.lerp_to_gamma(theme::KNOB, 0.25 * touch.hover),
-            theme::ON_ACCENT,
+            theme::SOLID.lerp_to_gamma(Color32::WHITE, 0.1 * touch.hover),
+            theme::ON_INK,
         ),
-        false => (theme::SUNK, theme::QUIET),
+        false => (theme::WELL, theme::MUTED),
     };
     let radius = rect.width() / 2.0 - 1.0 - touch.press;
     ui.painter().circle_filled(rect.center(), radius, fill);
@@ -175,9 +176,9 @@ fn send_button(ui: &mut Ui, rect: Rect, is_ready: bool) -> bool {
 
 /// What the question is about, as that decides what the assistant gets to read.
 fn about(ui: &mut Ui, store: &Store, state: &mut State) {
-    let size = vec2(ui.available_width(), 30.0);
+    let size = vec2(ui.available_width(), 24.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let mut left = rect.left() + 4.0;
+    let mut left = rect.left();
     if let Some(symbol) = &state.symbol {
         let name: String = match store.name(symbol) {
             name if name.chars().count() > 14 => {
@@ -186,21 +187,22 @@ fn about(ui: &mut Ui, store: &Store, state: &mut State) {
             }
             name => name.into(),
         };
-        let place = rect.with_min_x(rect.left());
-        let layout = Layout::left_to_right(Align::Center);
-        left = inside(ui, "about", place, layout, |ui| {
-            let choices = [
-                Choice::new(true, &name).named("이 종목에 대해"),
-                Choice::new(false, "내 종목 전체").named("내 종목 전체에 대해"),
-            ];
-            let response = segmented(ui, &mut state.is_about_it, &choices, 30.0, None);
-            response.rect.right() + 12.0
-        });
+        let choices = [
+            Choice::new(true, &name).named("이 종목에 대해"),
+            Choice::new(false, "내 종목 전체").named("내 종목 전체에 대해"),
+        ];
+        left += words_width(ui, &choices) + 24.0;
+        let place = (rect, Align::Min);
+        words(ui, "about", place, &mut state.is_about_it, &choices);
     }
-    let at = pos2(left, rect.center().y);
     let text = "질문마다 따로 답하며, 앞의 질문은 기억하지 않습니다.";
-    let font = theme::regular(12.5);
-    text::paint_elided(ui, at, rect.right() - left, text, font, theme::QUIET);
+    let galley = text::elided(ui, text, theme::regular(13.0), rect.right() - left);
+    // Alone it starts where everything does.
+    let (at, anchor) = match state.symbol {
+        Some(_) => (rect.right_center(), Align2::RIGHT_CENTER),
+        None => (rect.left_center(), Align2::LEFT_CENTER),
+    };
+    text::put(ui.painter(), at, anchor, galley, theme::MUTED);
 }
 
 fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32) {
@@ -209,11 +211,8 @@ fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32)
     };
     page_title(ui, cx.store, state, symbol.as_ref(), question);
     sheet::scroll(ui, ("question", job.id), height - 60.0, |ui| {
-        let inner = ui.available_rect_before_wrap().shrink2(vec2(4.0, 0.0));
-        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-            ai::show(ui, cx, job, false);
-        });
+        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        ai::show(ui, cx, job, false);
     });
 }
 
@@ -227,21 +226,21 @@ fn page_title(
 ) {
     const END: f32 = 42.0;
     let width = ui.available_width();
-    let font = theme::semibold(17.0);
-    let galley = text::wrapped(ui, question, font, width - END - 4.0, 4);
+    let font = theme::semibold(20.0);
+    let galley = text::wrapped(ui, question, font, width - END, 4);
     let about = match symbol {
         Some(symbol) => store.name(symbol).to_owned(),
         None => "내 종목 전체".into(),
     };
-    let size = vec2(width, galley.size().y + 24.0);
+    let size = vec2(width, galley.size().y + 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, question));
-    let at = pos2(rect.left() + 4.0, rect.top() + 8.0);
-    let font = theme::regular(12.5);
+    let at = pos2(rect.left(), rect.top() + 16.0);
+    let font = theme::regular(13.0);
     text::paint_elided(ui, at, width - END, &about, font, theme::MUTED);
-    let at = pos2(rect.left() + 4.0, rect.top() + 21.0);
+    let at = pos2(rect.left(), rect.top() + 29.0);
     ui.painter().galley(at, galley, theme::TEXT);
-    let place = Rect::from_min_max(pos2(rect.right() - END, rect.top()), rect.max);
+    let place = rect.with_min_x(rect.right() - END);
     let layout = Layout::right_to_left(Align::Min);
     inside(ui, "back", place, layout, |ui| {
         if icon_button(ui, Icon::Close, "질문 목록으로", true).clicked() {
@@ -262,11 +261,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
             None => ABOUT_ALL,
         };
         for question in questions {
-            let end = |ui: &mut Ui, rect: Rect| {
-                let at = rect.right_center() - vec2(6.0, 0.0);
-                paint_icon(ui.painter(), at, 11.0, Icon::Forward, theme::FAINT);
-            };
-            if row(ui, question, Icon::Sparkle, question, 20.0, end).clicked() {
+            if row(ui, question, Icon::Sparkle, question, 0.0, |_, _| {}).clicked() {
                 state.ask(cx, question);
             }
         }
@@ -274,7 +269,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
         if recent.is_empty() {
             return;
         }
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         title(ui, "최근 답변");
         for job in recent {
             let name = ai::title(store, &job.task);
@@ -283,11 +278,11 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
                     let passed = ai::seconds(ui.ctx(), cx.now, job);
                     (format!("작성 중 {}", ai::duration(passed)), theme::TEXT)
                 }
-                AiState::Failed(_) => ("실패".into(), theme::CAUTION),
+                AiState::Failed(_) => ("실패".into(), theme::TEXT),
                 _ => (format::ago(cx.now, job.asked), theme::MUTED),
             };
             let is_unread = unread.contains(&job.id);
-            let galley = text::number(ui, &note, theme::regular(12.5));
+            let galley = text::number(ui, &note, theme::regular(13.5));
             let room = galley.size().x + if is_unread { 24.0 } else { 12.0 };
             let end = |ui: &mut Ui, rect: Rect| {
                 let right = Align2::RIGHT_CENTER;
@@ -333,9 +328,15 @@ fn recent(store: &Store) -> Vec<&AiJob> {
 fn title(ui: &mut Ui, text: &str) {
     let size = vec2(ui.available_width(), 30.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let at = pos2(rect.left() + 10.0, rect.center().y + 1.0);
-    let font = theme::semibold(12.5);
-    text::paint(ui, at, Align2::LEFT_CENTER, text, font, theme::MUTED);
+    let font = theme::regular(13.0);
+    text::paint(
+        ui,
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        theme::MUTED,
+    );
 }
 
 /// A line that can be clicked, with something at its end.
@@ -348,21 +349,13 @@ fn row(
     end: impl FnOnce(&mut Ui, Rect),
 ) -> Response {
     const ROW: f32 = 40.0;
-    let size = vec2(ui.available_width(), ROW);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let response = ui.interact(rect, ui.id().with(("row", id)), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
-    let touch = Touch::of(ui, &response);
-    let lit = rect.shrink2(vec2(0.0, 1.0));
-    let round = CornerRadius::from(theme::RADIUS + 1.0);
-    ui.painter().rect_filled(lit, round, touch.veil());
-    let inner = rect.shrink2(vec2(12.0, 0.0));
-    let at = pos2(inner.left() + 8.0, rect.center().y);
-    paint_icon(ui.painter(), at, 15.0, icon, theme::MUTED);
-    let at = pos2(inner.left() + 28.0, rect.center().y);
-    let room = inner.right() - end_width - at.x;
-    text::paint_elided(ui, at, room, text, theme::regular(14.0), theme::TEXT);
-    end(ui, inner);
-    focus_ring(ui, &response, lit, theme::RADIUS);
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    const LEFT: f32 = 27.0;
+    page::row(ui, ("row", id), ROW, text, |ui, rect, _| {
+        let at = rect.left_center() + vec2(8.0, 0.0);
+        paint_icon(ui.painter(), at, 16.0, icon, theme::MUTED);
+        let at = rect.left_center() + vec2(LEFT, 0.0);
+        let room = rect.width() - LEFT - end_width;
+        text::paint_elided(ui, at, room, text, theme::regular(14.5), theme::TEXT);
+        end(ui, rect);
+    })
 }

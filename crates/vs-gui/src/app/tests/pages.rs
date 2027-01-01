@@ -48,24 +48,32 @@ fn everything_can_be_shown_and_read_aloud() {
 /// from the panel. In a wide window there is a lot of room beside the page.
 #[test]
 fn the_wheel_turns_the_page_from_everywhere() {
-    for size in [crate::LEAST, [2560.0, 680.0]] {
+    let check = |page: Page, size: [f32; 2]| {
         let window = Rect::from_min_size(Pos2::ZERO, size.into());
         let (middle, low) = (window.center().y, window.bottom() - 30.0);
-        for (page, ..) in PAGES {
-            for at in [
-                pos2(0.5, middle),
-                pos2(window.right() - 0.5, middle),
-                pos2(window.right() - 120.0, middle),
-                pos2(window.center().x, low),
-                pos2(window.right() - 60.0, low),
-            ] {
-                let mut hand = Hand::with(World::Sample, size, 1.0, None);
-                hand.app().go(page);
-                hand.rest();
-                assert!(hand.turns(at, -3.0), "{page:?} in {size:?} from {at:?}");
+        // Where every page is longer than the window.
+        let mut hand = Hand::with(World::Extreme, size, 1.0, None);
+        hand.app().go(page);
+        hand.rest();
+        let places = [
+            pos2(0.5, middle),
+            pos2(window.right() - 0.5, middle),
+            pos2(window.right() - 120.0, middle),
+            pos2(window.center().x, low),
+            pos2(window.right() - 60.0, low),
+        ];
+        // Down and up again.
+        for (at, lines) in places.into_iter().zip([-3.0, 3.0].into_iter().cycle()) {
+            assert!(hand.turns(at, lines), "{page:?} in {size:?} from {at:?}");
+        }
+    };
+    std::thread::scope(|scope| {
+        for size in [crate::LEAST, [2560.0, 680.0]] {
+            for pages in PAGES.chunks(2) {
+                scope.spawn(move || pages.iter().for_each(|(page, ..)| check(*page, size)));
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -127,23 +135,56 @@ fn samples_are_marked_everywhere() {
     }
 }
 
-/// A color is only believed as long as it never says anything else.
+/// A color is only believed as long as it never says anything else. There are two: red for what
+/// rises and for buying, blue for what falls and for selling.
 #[test]
 fn colors_only_say_what_they_mean() {
-    tour(crate::LEAST, false, |hand, _| {
-        let is_live = hand.app().store.mode == TradeMode::Live;
-        let wrong = match (is_live, hand.has_painted(theme::LIVE)) {
-            (true, false) => "real money without its color",
-            (false, true) => "the color of real money without any",
-            _ => return Vec::new(),
-        };
-        vec![wrong.into()]
-    });
-    let mut hand = Hand::new(World::Sample);
+    /// How far the channels are apart in what still is a gray.
+    const GRAY: u8 = 26;
+    for world in [World::Sample, World::Live, World::Broken, World::Extreme] {
+        let mut hand = Hand::new(world);
+        for (.., name) in PAGES {
+            hand.play(&format!("page {name}"));
+            for (_, color) in hand.painted() {
+                let [r, g, b, a] = color.to_srgba_unmultiplied();
+                let most = r.max(g).max(b);
+                if a < 24 || most - r.min(g).min(b) < GRAY {
+                    continue;
+                }
+                let is_red = r == most && g.abs_diff(b) < 40;
+                let is_blue = b == most && g <= b && r <= g;
+                assert!(is_red || is_blue, "{name} has painted {color:?}");
+            }
+        }
+    }
+}
+
+/// Nothing glares on any page, in paper mode or with real money.
+#[test]
+fn nothing_is_white() {
+    for world in [World::Sample, World::Live] {
+        let mut hand = Hand::new(world);
+        for (.., name) in PAGES {
+            hand.play(&format!("page {name}"));
+            let is_white = |c: Color32| c.a() == 255 && c.r().min(c.g()).min(c.b()) > 0xf2;
+            let painted = hand.painted();
+            let found = painted.iter().find(|(_, color)| is_white(*color));
+            assert!(found.is_none(), "{name} has {found:?}");
+        }
+    }
+}
+
+/// The color of the ground is no help with that, so the words have to say it.
+#[test]
+fn real_money_is_told_on_every_page() {
+    let mut hand = Hand::new(World::Live);
     for (.., name) in PAGES {
         hand.play(&format!("page {name}"));
-        assert!(hand.has_painted(theme::ACCENT), "{name} is the open page");
-        assert!(!hand.has_painted(theme::CAUTION), "{name} has no problem");
+        assert!(hand.has("거래 방식: 실거래"), "{name}");
+    }
+    for page in ["open NVDA", "page 매매"] {
+        hand.play(page);
+        assert!(hand.has("실거래 · 실제 돈으로 주문합니다"), "{page}");
     }
 }
 

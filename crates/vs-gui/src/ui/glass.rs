@@ -22,15 +22,17 @@ pub struct Look {
     tint: Color32,
     /// Share of the tint, 0 to 1.
     cover: f32,
-    /// What shines through is never brighter than this, so text stays readable.
+    /// What shines through is at most this far from white, so ink stays readable on it.
     limit: f32,
     /// How much of what lies behind stays sharp.
     clear: f32,
     /// How far the edges bend it.
     bend: f32,
+    /// How far the edges reach into the panel.
+    band: f32,
     /// Magnifies it.
     zoom: f32,
-    /// Its colours glow through more than they would by themselves.
+    /// Its colors glow through more than they would by themselves.
     glow: f32,
     /// Strength of the light on the edges.
     rim: f32,
@@ -45,49 +47,59 @@ struct Cast {
 }
 
 impl Look {
-    /// Bars that float above the page. Deeper than the canvas, as white text has to stay
-    /// readable on it whatever scrolls by.
+    /// Bars that float above the page. What scrolls by stays recognizable in them.
     pub const BAR: Self = Self {
-        radius: 22.0,
+        radius: 28.0,
         tint: theme::GLASS,
-        cover: 0.40,
-        limit: 0.328,
+        cover: 0.50,
+        limit: 0.45,
         clear: 0.0,
-        bend: 15.0,
+        bend: 30.0,
+        band: 22.0,
         zoom: 1.0,
-        glow: 1.55,
+        glow: 1.3,
         rim: 1.0,
         shadow: Cast {
-            blur: 24.0,
-            offset: 7.0,
-            alpha: 0.30,
+            blur: 26.0,
+            offset: 8.0,
+            alpha: 0.15,
         },
+    };
+    /// Real money: the same glass full of ink.
+    pub const INK: Self = Self {
+        tint: theme::SOLID,
+        cover: 0.88,
+        rim: 0.7,
+        ..Self::BAR
     };
     /// Larger ones hold more text and cover more.
     pub const PANEL: Self = Self {
-        radius: 24.0,
         tint: theme::GLASS_SHEET,
-        cover: 0.66,
+        cover: 0.74,
+        glow: 1.2,
+        shadow: Cast {
+            blur: 44.0,
+            offset: 16.0,
+            alpha: 0.16,
+        },
         ..Self::BAR
     };
     /// Dialogs, menus and messages lie above everything else.
     pub const SHEET: Self = Self {
-        radius: 28.0,
-        tint: theme::GLASS_SHEET,
-        cover: 0.72,
+        cover: 0.84,
         shadow: Cast {
-            blur: 48.0,
-            offset: 20.0,
-            alpha: 0.42,
+            blur: 52.0,
+            offset: 22.0,
+            alpha: 0.26,
         },
-        ..Self::BAR
+        ..Self::PANEL
     };
     pub const MENU: Self = Self {
         radius: 18.0,
         shadow: Cast {
-            blur: 30.0,
+            blur: 32.0,
             offset: 10.0,
-            alpha: 0.38,
+            alpha: 0.20,
         },
         ..Self::SHEET
     };
@@ -95,17 +107,18 @@ impl Look {
     const LENS: Self = Self {
         radius: 0.0,
         tint: Color32::WHITE,
-        cover: 0.07,
+        cover: 0.10,
         limit: 4.0,
         clear: 1.0,
         bend: 7.0,
+        band: 16.0,
         zoom: 0.86,
-        glow: 1.35,
+        glow: 1.2,
         rim: 1.25,
         shadow: Cast {
             blur: 9.0,
             offset: 2.0,
-            alpha: 0.26,
+            alpha: 0.24,
         },
     };
 
@@ -217,7 +230,7 @@ fn plain(rect: Rect, look: Look) -> Shape {
         offset: [0, look.shadow.offset as i8],
         blur: look.shadow.blur as u8,
         spread: 0,
-        color: Color32::BLACK.gamma_multiply(look.shadow.alpha),
+        color: theme::ink((255.0 * look.shadow.alpha) as u8),
     };
     let fill = look.tint.gamma_multiply(0.97);
     let stroke = Stroke::new(1.0, theme::RIM);
@@ -471,8 +484,8 @@ impl Parts {
 
     /// Makes pictures that fit the window.
     fn fit(&mut self, gl: &glow::Context, size: [i32; 2], scale: f32) -> Result<(), String> {
-        // About the same blur on every screen.
-        let steps = (scale * 9.0).log2().round().clamp(2.0, 5.0) as usize;
+        // About the same blur on every screen. Little, so shapes can still be told.
+        let steps = (scale * 5.0).log2().round().clamp(2.0, 4.0) as usize;
         let fits = self.window.as_ref().is_some_and(|w| w.size == size);
         if fits && self.halves.len() == steps {
             return Ok(());
@@ -613,7 +626,7 @@ impl Parts {
                 look.shadow.blur * scale,
                 look.shadow.offset * scale,
                 look.shadow.alpha,
-                0.0,
+                look.band * scale,
             ],
         ];
         // SAFETY: all objects belong to this context. egui sets the states that change
@@ -782,14 +795,17 @@ const PANEL: &str = "
 uniform vec4 u_window;  // width, height, pixels per point, opacity
 uniform vec4 u_rect;    // left, bottom, right, top
 uniform vec4 u_source;  // origin and size of the pictures
-uniform vec4 u_tint;    // colour and share
+uniform vec4 u_tint;    // color and share
 uniform vec4 u_shape;   // radius, limit, clearness, rim
 uniform vec4 u_optics;  // bend, zoom, margin, glow
-uniform vec4 u_shadow;  // blur, offset, alpha
+uniform vec4 u_shadow;  // blur, offset, alpha, width of the bent edge
 uniform sampler2D u_blurred;
 uniform sampler2D u_sharp;
 in vec2 v_at;
 out vec4 color;
+
+// What lies on porcelain has a warm shadow.
+const vec3 SHADOW = vec3(0.16, 0.15, 0.13);
 
 vec2 corner(vec2 p, vec2 extent) {
     return abs(p) - extent + u_shape.x;
@@ -825,13 +841,14 @@ void main() {
         : q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     fall *= vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
     float depth = max(-outside, 0.0);
-    float slope = clamp(1.0 - depth / min(16.0 * point, u_shape.x), 0.0, 1.0);
+    float slope = clamp(1.0 - depth / min(u_shadow.w, u_shape.x), 0.0, 1.0);
     float bend = 1.0 - sqrt(1.0 - slope * slope);
 
     // Glass bends blue more than red, which shows where it is steep.
     vec2 flat_at = middle + p * u_optics.y;
     vec2 way = fall * bend * u_optics.x;
-    float soft = 1.0 - max(u_shape.z, 0.4 * slope);
+    // Only the very edge is clear. Further in, what goes by would be read with the labels.
+    float soft = 1.0 - max(u_shape.z, 0.8 * slope * slope * slope);
     vec3 behind;
     for (int i = 0; i < 3; i++) {
         vec2 at = flat_at - way * (0.88 + 0.12 * float(i));
@@ -840,20 +857,23 @@ void main() {
     }
     float light = dot(behind, vec3(0.2126, 0.7152, 0.0722));
     behind = max(mix(vec3(light), behind, u_optics.w), 0.0);
-    // What is darker than the limit passes as it is, what is brighter comes close to it.
-    float most = max(behind.r, max(behind.g, behind.b));
+    // What is lighter than the limit passes as it is, what is darker comes close to it.
+    vec3 dark = 1.0 - min(behind, 1.0);
+    float most = max(dark.r, max(dark.g, dark.b));
     float knee = 0.75 * u_shape.y;
     float room = u_shape.y - knee;
     float least = most < knee ? most : knee + room * (1.0 - exp((knee - most) / room));
-    behind *= least / max(most, 1e-4);
+    behind = 1.0 - dark * least / max(most, 1e-4);
     vec3 glass = mix(behind, u_tint.rgb, u_tint.a);
 
-    // Light from the upper left runs along the edge and leaves it on the other side.
+    // Light from the upper left runs along the edge and leaves it on the other side, where
+    // the glass is thick and dark. The clearer it is the more of that can be seen.
     float facing = dot(fall, vec2(-0.45, 0.893));
     float rim = 1.0 - smoothstep(0.3 * point, 1.35 * point, depth);
     float shine = 0.13 + 0.42 * pow(max(facing, 0.0), 1.5) + 0.22 * pow(max(-facing, 0.0), 2.0);
-    float sheen = 0.05 * slope * slope * max(facing, 0.0) - 0.03 * slope * max(-facing, 0.0);
-    glass += u_shape.w * (rim * shine + sheen);
+    float sheen = 0.05 * slope * slope * max(facing, 0.0);
+    float thick = (0.14 - 0.10 * u_tint.a) * slope * slope * (0.35 + 0.65 * max(-facing, 0.0));
+    glass += u_shape.w * (rim * shine + sheen - thick * (1.0 - rim));
     glass += noise(gl_FragCoord.xy) / 255.0;
 
     // It gathers in the shadow, as below a drop of water.
@@ -862,7 +882,7 @@ void main() {
     float leak = 0.055 * u_shape.w * below * below * exp(-ring * ring) * step(0.0, outside);
 
     float cover = inside + shade * (1.0 - inside);
-    vec3 caught = leak * vec3(0.78, 1.0, 0.94);
-    color = vec4(glass * inside + caught * (1.0 - inside), cover) * u_window.w;
+    vec3 caught = leak + SHADOW * shade;
+    color = vec4(clamp(glass, 0.0, 1.0) * inside + caught * (1.0 - inside), cover) * u_window.w;
 }
 ";

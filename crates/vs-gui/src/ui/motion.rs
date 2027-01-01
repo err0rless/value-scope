@@ -28,13 +28,13 @@ pub struct Spring {
 
 impl Spring {
     /// Pages and curves.
-    pub const SMOOTH: Self = Self::new(0.34, 1.0);
+    pub const SMOOTH: Self = Self::new(0.28, 1.0);
     /// Selections and rows.
-    pub const SNAPPY: Self = Self::new(0.28, 0.82);
+    pub const SNAPPY: Self = Self::new(0.24, 0.82);
     /// Dialogs, messages and knobs that are let go.
-    pub const LIVELY: Self = Self::new(0.34, 0.76);
+    pub const LIVELY: Self = Self::new(0.29, 0.78);
     /// Answers to the pointer.
-    pub const QUICK: Self = Self::new(0.16, 1.0);
+    pub const QUICK: Self = Self::new(0.13, 1.0);
 
     const fn new(response: f32, damping: f32) -> Self {
         Self { response, damping }
@@ -199,8 +199,8 @@ pub fn lag(ctx: &Context, id: Id, place: f32, spring: Spring) -> f32 {
 /// Where a selection is on its way between two places. The edge in front runs ahead, so
 /// it stretches like a drop. All of it can move along with what is at `origin`.
 pub fn slide(ctx: &Context, id: Id, target: Rect, origin: Pos2) -> Rect {
-    const AHEAD: Spring = Spring::new(0.24, 0.86);
-    const BEHIND: Spring = Spring::new(0.34, 0.86);
+    const AHEAD: Spring = Spring::new(0.20, 0.86);
+    const BEHIND: Spring = Spring::new(0.29, 0.86);
     let target = target.translate(-origin.to_vec2());
     let last: Rect = ctx.data(|data| data.get_temp(id)).unwrap_or(target);
     ctx.data_mut(|data| data.insert_temp(id, target));

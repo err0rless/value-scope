@@ -4,17 +4,20 @@ use std::hash::Hash;
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    Align2, Color32, Context, Frame, Id, Key, LayerId, Layout, Margin, Modal, Order, Rect, Sense,
-    Ui, vec2,
+    Align, Align2, Color32, Context, Frame, Id, Key, LayerId, Layout, Margin, Modal, Order, Rect,
+    ScrollArea, Sense, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use super::clicks;
 use super::glass::Look;
 use super::motion::{self, Spring};
+use super::text;
+use super::widgets::close_button;
 use super::{inside, scrolling};
+use crate::theme;
 
 /// Between the edge of a sheet and its contents.
-const MARGIN: f32 = 24.0;
+const MARGIN: f32 = 28.0;
 /// The least room between a sheet and the edges of the window.
 const EDGE: f32 = 12.0;
 /// The most that the contents of a sheet can be as high as in this window.
@@ -22,12 +25,12 @@ pub fn room(ctx: &Context) -> f32 {
     ctx.content_rect().height() - 2.0 * (EDGE + MARGIN)
 }
 
-/// Darkens everything behind a sheet.
+/// Takes some light from everything behind a sheet.
 pub fn dim(ctx: &Context, is_open: bool) {
     let t = motion::on(ctx, Id::new("dim"), is_open, Spring::SMOOTH);
     if t > 0.0 {
         let layer = LayerId::new(Order::Middle, Id::new("dim"));
-        let color = Color32::from_black_alpha((66.0 * t.min(1.0)) as u8);
+        let color = theme::ink((34.0 * t.min(1.0)) as u8);
         ctx.layer_painter(layer)
             .rect_filled(ctx.content_rect(), 0.0, color);
     }
@@ -122,6 +125,26 @@ pub fn show<R>(
     }
 }
 
+/// The title of a sheet and the button that closes it. Returns whether that was clicked.
+pub fn head(ui: &mut Ui, title: &str) -> bool {
+    head_after(ui, title, 0.0).1
+}
+
+/// The same with room for a sign in front of the title. Returns its place, too.
+pub fn head_after(ui: &mut Ui, title: &str, room: f32) -> (Rect, bool) {
+    let size = vec2(ui.available_width(), 30.0_f32.max(room));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+    let sign = Rect::from_min_size(rect.min, vec2(room, size.y));
+    let space = if room > 0.0 { 12.0 } else { 0.0 };
+    let at = sign.right_center() + vec2(space, 0.0);
+    let width = rect.right() - 40.0 - at.x;
+    text::paint_elided(ui, at, width, title, theme::semibold(20.0), theme::TEXT);
+    let layout = Layout::right_to_left(Align::Center);
+    let is_closed = inside(ui, "close", rect, layout, |ui| close_button(ui).clicked());
+    (sign, is_closed)
+}
+
 /// The lower part of a sheet, as high as its contents, but at most that high. What does not
 /// fit scrolls and runs on below the edge of the glass, so no line ends in the middle of it.
 pub fn scroll<R>(ui: &mut Ui, salt: impl Hash, most: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -142,22 +165,23 @@ pub fn scroll<R>(ui: &mut Ui, salt: impl Hash, most: f32, add: impl FnOnce(&mut 
         false => ScrollBarVisibility::AlwaysHidden,
     };
     inside(ui, id, place, Layout::default(), |ui| {
-        let scrolled = scrolling(ui, id)
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(bar)
-            // It must not get into the round corner of the glass.
-            .scroll_bar_rect(place.with_max_y(rect.bottom()))
-            .show(ui, |ui| {
-                ui.set_max_width(rect.width());
-                let result = add(ui);
-                let height = ui.min_rect().height().ceil();
-                // The gap after the last line is counted as soon as anything follows, and
-                // would let the wheel move contents that fit.
-                if is_cut {
-                    ui.add_space(below - ui.spacing().item_spacing.y);
-                }
-                (result, height)
-            });
+        let adjust = |area: ScrollArea| {
+            area.auto_shrink([false, false])
+                .scroll_bar_visibility(bar)
+                // It must not get into the round corner of the glass.
+                .scroll_bar_rect(place.with_max_y(rect.bottom()))
+        };
+        let scrolled = scrolling(ui, id, adjust, |ui| {
+            ui.set_max_width(rect.width());
+            let result = add(ui);
+            let height = ui.min_rect().height().ceil();
+            // The gap after the last line is counted as soon as anything follows, and would
+            // let the wheel move contents that fit.
+            if is_cut {
+                ui.add_space(below - ui.spacing().item_spacing.y);
+            }
+            (result, height)
+        });
         let (result, height) = scrolled.inner;
         if known.is_none_or(|known| (known - height).abs() > 0.5) {
             ui.ctx().data_mut(|data| data.insert_temp(id, height));

@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Ui, Vec2,
+    Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Ui, Vec2,
     text::{LayoutJob, LayoutSection, TextFormat, TextWrapping},
+    vec2,
 };
 
 use crate::theme;
@@ -40,15 +41,7 @@ pub fn prose(ui: &Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
 
 /// From one line of such a text to the next.
 pub fn leading(size: f32) -> f32 {
-    (size * 1.5).round()
-}
-
-/// The same around a middle. It is painted from there on to both sides.
-pub fn centered(ui: &Ui, text: &str, font: FontId, width: f32, rows: usize) -> Arc<Galley> {
-    let mut job = LayoutJob::simple(text.into(), font, Color32::PLACEHOLDER, width.max(1.0));
-    job.wrap.max_rows = rows;
-    job.halign = Align::Center;
-    ui.fonts_mut(|f| f.layout_job(job))
+    (size * 1.45).round()
 }
 
 /// A number with its unit. Pretendard has narrow ones, and egui doesn't know the feature
@@ -115,6 +108,102 @@ pub fn fitted_number(
     elided(ui, text, font(least), width)
 }
 
+/// The one big number of a page, from the left edge on and centered in the height of the
+/// place. It gets smaller where it doesn't fit. Its unit is smaller than the digits.
+pub fn paint_display(ui: &Ui, place: Rect, text: &str, size: f32, color: Color32) -> Rect {
+    /// Large letters need less space between them.
+    const TIGHT: f32 = -0.032;
+    const UNIT: f32 = 0.55;
+    /// What egui still draws without the edges of the letters getting soft.
+    const LEAST: f32 = 18.0;
+    let end = text.trim_end_matches(|c: char| c.is_alphabetic()).len();
+    let (number, unit) = text.split_at(end);
+    let lay_out = |size: f32| {
+        let part = |text: &str, size: f32| {
+            let mut job = LayoutJob::simple_singleline(
+                text.into(),
+                theme::semibold(size),
+                Color32::PLACEHOLDER,
+            );
+            for section in &mut job.sections {
+                section.format.extra_letter_spacing = TIGHT * size;
+            }
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let parts = [part(number, size), part(unit, size * UNIT)];
+        let width: f32 = parts.iter().map(|part| part.size().x).sum();
+        (parts, width + 0.04 * size)
+    };
+    let (mut parts, mut width) = lay_out(size);
+    if width > place.width() {
+        let smaller = (size * place.width() / width).floor().max(LEAST);
+        (parts, width) = lay_out(smaller);
+        if width > place.width() {
+            let whole = elided(ui, text, theme::semibold(LEAST), place.width());
+            return put(
+                ui.painter(),
+                place.left_center(),
+                Align2::LEFT_CENTER,
+                whole,
+                color,
+            );
+        }
+    }
+    let [number, unit] = parts;
+    // A digit has some space in front of it, which would be seen below the line above.
+    let has_digits = text.contains(|c: char| c.is_ascii_digit());
+    let inset = if has_digits {
+        0.04 * number.size().y
+    } else {
+        0.0
+    };
+    let at = place.left_center() - vec2(inset, 0.0);
+    let line = baseline(&number) - baseline(&unit);
+    let rect = put(ui.painter(), at, Align2::LEFT_CENTER, number, color);
+    if unit.size().x == 0.0 {
+        return rect;
+    }
+    let at = rect.right_top() + vec2(0.04 * rect.height(), line);
+    rect.union(put(ui.painter(), at, Align2::LEFT_TOP, unit, color))
+}
+
+/// A value from `left` on, with its unit in smaller letters on the same line. Both get smaller
+/// where they don't fit.
+pub fn paint_with_unit(
+    ui: &Ui,
+    left: Pos2,
+    text: &str,
+    [size, unit_size]: [f32; 2],
+    width: f32,
+    color: Color32,
+) -> Rect {
+    let end = text.trim_end_matches(['배', '%', '주']).len();
+    let (digits, unit) = text.split_at(end);
+    // Words have no unit.
+    let (digits, unit) = match digits.ends_with(|c: char| c.is_ascii_digit()) {
+        true => (digits, unit),
+        false => (text, ""),
+    };
+    let unit = line(ui, unit, theme::regular(unit_size));
+    let space = if unit.size().x > 0.0 { 2.0 } else { 0.0 };
+    let room = width - unit.size().x - space;
+    let digits = fitted_number(ui, digits, theme::semibold, size, 11.0, room);
+    let rest = baseline(&digits) - baseline(&unit);
+    let rect = put(ui.painter(), left, Align2::LEFT_CENTER, digits, color);
+    if space == 0.0 {
+        return rect;
+    }
+    let at = rect.right_top() + Vec2::new(space, rest);
+    rect.union(put(ui.painter(), at, Align2::LEFT_TOP, unit, color))
+}
+
+/// How far the letters stand below the upper edge.
+fn baseline(galley: &Galley) -> f32 {
+    let row = galley.rows.first();
+    let letter = row.and_then(|row| Some(row.pos.y + row.glyphs.first()?.pos.y));
+    letter.unwrap_or(0.0)
+}
+
 /// Paints a galley with its anchor at that place.
 pub fn put(
     painter: &Painter,
@@ -165,7 +254,7 @@ pub fn paint_elided(
 
 /// A short line above a text, as part of the layout.
 pub fn title(ui: &mut Ui, text: &str) {
-    let galley = elided(ui, text, theme::semibold(14.5), ui.available_width());
+    let galley = elided(ui, text, theme::semibold(15.0), ui.available_width());
     let (rect, _) = ui.allocate_exact_size(galley.size(), eframe::egui::Sense::hover());
     ui.painter().galley(rect.min, galley, theme::TEXT);
 }
@@ -173,7 +262,7 @@ pub fn title(ui: &mut Ui, text: &str) {
 /// Text that wraps, as part of the layout.
 pub fn paragraph(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Rect {
     let width = ui.available_width();
-    let galley = wrapped(ui, text, theme::regular(size), width, usize::MAX);
+    let galley = prose(ui, text, theme::regular(size), width);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(width, galley.size().y),
         eframe::egui::Sense::hover(),

@@ -96,7 +96,7 @@ fn an_order_takes_two_steps() {
     };
     assert_eq!(hand.drafts(), [draft]);
     assert_eq!(hand.confirmed(), 0);
-    for text in ["모의 매수 주문", "3주 · 지정가 $172.35", "$517.05"] {
+    for text in ["모의 매수 주문", "3주", "지정가 $172.35", "$517.05"] {
         assert!(hand.texts().iter().any(|t| t == text), "{text} is missing");
     }
     hand.click(SEND);

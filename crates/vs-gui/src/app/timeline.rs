@@ -1,8 +1,6 @@
 //! Filings of a company and announcements about its stock in one list.
 
-use eframe::egui::{
-    Align2, Color32, CornerRadius, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
-};
+use eframe::egui::{Align, Align2, Ui, pos2};
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{AiJob, AiTask, Country, Filing, FilingKind, Link, Origin, Source, Store, Symbol};
 
@@ -11,10 +9,11 @@ use super::{Act, Cx};
 use crate::format;
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
-use crate::ui::page::{self, INSET};
+use crate::ui::page;
 use crate::ui::text;
-use crate::ui::widgets::{Choice, segmented, whole_on_hover};
+use crate::ui::widgets::{Choice, icon_button, more, whole_on_hover, words, words_width};
 
+/// Which of them are listed.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Shown {
     #[default]
@@ -23,17 +22,27 @@ pub(super) enum Shown {
     Notices,
 }
 
-/// The icon of a kind and its name in a few letters.
-pub(super) fn kind(kind: FilingKind) -> (Icon, &'static str) {
+/// What the user wants to do with them.
+pub(super) enum Wanted {
+    /// Every one that there is.
+    All,
+    /// One in short and in Korean.
+    Summary(AiTask),
+    /// Less again.
+    Leave,
+}
+
+/// What a kind is called.
+pub(super) fn kind(kind: FilingKind) -> &'static str {
     match kind {
-        FilingKind::Periodic => (Icon::Report, "정기 보고서"),
-        FilingKind::Earnings => (Icon::Earnings, "실적"),
-        FilingKind::Material => (Icon::Contract, "주요 사항"),
-        FilingKind::Capital => (Icon::Capital, "주식·자본"),
-        FilingKind::Dividend => (Icon::Dividend, "배당"),
-        FilingKind::Ownership => (Icon::Owner, "지분"),
-        FilingKind::Notice => (Icon::Notice, "공지"),
-        FilingKind::Other => (Icon::Other, "기타"),
+        FilingKind::Periodic => "정기 보고서",
+        FilingKind::Earnings => "실적",
+        FilingKind::Material => "주요 사항",
+        FilingKind::Capital => "주식·자본",
+        FilingKind::Dividend => "배당",
+        FilingKind::Ownership => "지분",
+        FilingKind::Notice => "공지",
+        FilingKind::Other => "기타",
     }
 }
 
@@ -53,75 +62,95 @@ fn why_empty(store: &Store, symbol: &Symbol) -> String {
     }
 }
 
-/// `height` is the room it has. What does not fit scrolls. Returns the summary that the user
-/// wants to read.
-pub(super) fn show(
-    ui: &mut Ui,
-    cx: &mut Cx,
-    symbol: &Symbol,
-    shown: &mut Shown,
-    height: f32,
-) -> Option<AiTask> {
+/// The newest ones, as many as fit next to something else.
+pub(super) fn overview(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) -> Option<Wanted> {
     let filings = cx.store.filings.get(symbol);
+    let all = filings.map_or(&[][..], |f| f);
     let mut wanted = None;
-    page::tray(ui, height, |ui| {
-        let all = filings.map_or(&[][..], |f| f);
-        let is_sample = all.iter().any(|f| f.origin == Origin::Sample);
-        let critical = all.iter().filter(|f| f.is_critical).count();
-        page::heading(ui, "공시·공지", is_sample, |ui| {
-            let important = format!("중요 {critical}");
-            let choices = [
-                Choice::new(Shown::All, "전체").named("모든 공시와 공지"),
-                Choice::new(Shown::Critical, &important).named("중요한 공시와 공지"),
-                Choice::new(Shown::Notices, "공지").named("공지만"),
-            ];
-            segmented(ui, shown, &choices, 30.0, None);
-        });
-        let list: Vec<&Filing> = all
-            .iter()
-            .filter(|f| match shown {
-                Shown::All => true,
-                Shown::Critical => f.is_critical,
-                Shown::Notices => f.kind == FilingKind::Notice,
-            })
-            .collect();
-        let room = height - page::HEADING;
-        if filings.is_none() {
-            page::empty(ui, room, Icon::Clock, "공시를 기다리고 있습니다.", None);
-            return;
+    page::section(ui, "공시", |ui| {
+        if !all.is_empty() && more(ui, "모두 보기", "모든 공시와 공지 보기").clicked()
+        {
+            wanted = Some(Wanted::All);
         }
-        if list.is_empty() {
-            let text = match shown {
-                Shown::All => why_empty(cx.store, symbol),
-                Shown::Critical => "눈에 띄는 중요 공시가 없습니다.".into(),
-                Shown::Notices => "최근 공지가 없습니다.".into(),
-            };
-            page::empty(ui, room, Icon::Report, &text, None);
-            return;
+    });
+    if all.is_empty() {
+        let text = match filings {
+            Some(_) => why_empty(cx.store, symbol),
+            None => "공시를 기다리고 있습니다.".into(),
+        };
+        page::empty(ui, &text, None);
+        return wanted;
+    }
+    for filing in all.iter().take(most) {
+        if row(ui, cx, filing, false) {
+            wanted = Some(summary_of(filing));
         }
-        let salt = ("timeline", symbol, *shown as u8);
-        page::list(ui, salt, room - 8.0, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            page::rows(ui, list.len(), ROW, |ui, i| {
-                let before = i.checked_sub(1).map(|i| list[i]);
-                if row(ui, cx, list[i], before, i + 1 == list.len()) {
-                    let id = list[i].id.clone();
-                    wanted = Some(AiTask::Filing(symbol.clone(), id));
-                }
-            });
-        });
+    }
+    wanted
+}
+
+fn summary_of(filing: &Filing) -> Wanted {
+    let id = filing.id.clone();
+    Wanted::Summary(AiTask::Filing(filing.symbol.clone(), id))
+}
+
+/// Every one that is known, or only some of them.
+pub(super) fn all(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown) -> Option<Wanted> {
+    let all = cx.store.filings.get(symbol).map_or(&[][..], |f| f);
+    let critical = all.iter().filter(|f| f.is_critical).count();
+    let mut wanted = None;
+    page::section(ui, "공시와 공지", |ui| {
+        ui.add_space(-8.0);
+        if icon_button(ui, Icon::Close, "공시 접기", true).clicked() {
+            wanted = Some(Wanted::Leave);
+        }
+        ui.add_space(12.0);
+        let important = format!("중요 {critical}");
+        let choices = [
+            Choice::new(Shown::All, "전체").named("모든 공시와 공지"),
+            Choice::new(Shown::Critical, &important).named("중요한 공시와 공지"),
+            Choice::new(Shown::Notices, "공지").named("공지만"),
+        ];
+        let place = ui.available_rect_before_wrap();
+        let place = place.with_min_x(place.right() - words_width(ui, &choices));
+        words(ui, "filter", (place, Align::Max), shown, &choices);
+    });
+    let list: Vec<&Filing> = all
+        .iter()
+        .filter(|f| match shown {
+            Shown::All => true,
+            Shown::Critical => f.is_critical,
+            Shown::Notices => f.kind == FilingKind::Notice,
+        })
+        .collect();
+    if list.is_empty() {
+        let text = match shown {
+            Shown::All => why_empty(cx.store, symbol),
+            Shown::Critical => "눈에 띄는 중요 공시가 없습니다.".into(),
+            Shown::Notices => "최근 공지가 없습니다.".into(),
+        };
+        page::empty(ui, &text, None);
+        return wanted;
+    }
+    page::rows(ui, list.len(), ROW, |ui, i| {
+        if row(ui, cx, list[i], true) {
+            wanted = Some(summary_of(list[i]));
+        }
     });
     wanted
 }
 
-/// When it was filed, what it is and by whom, as far as that is known.
-fn about(today: NaiveDate, filing: &Filing) -> String {
-    let day = if filing.date.year() == today.year() || (today - filing.date).num_days() < 300 {
+fn day(today: NaiveDate, filing: &Filing) -> String {
+    if filing.date.year() == today.year() || (today - filing.date).num_days() < 300 {
         format::day(today, filing.date)
     } else {
         format::short_day(filing.date)
-    };
-    let mut about = format!("{day} · {} · {}", kind(filing.kind).1, filing.source);
+    }
+}
+
+/// What it is, where it was filed, and by whom, as far as that is known.
+fn about(filing: &Filing) -> String {
+    let mut about = format!("{} · {}", kind(filing.kind), filing.source);
     if let Some(form) = &filing.form {
         about += &format!(" {form}");
     }
@@ -131,62 +160,44 @@ fn about(today: NaiveDate, filing: &Filing) -> String {
     about
 }
 
-/// A filing in short and in Korean. Returns whether the user wants the list back.
-pub(super) fn summary(
-    ui: &mut Ui,
-    cx: &mut Cx,
-    symbol: &Symbol,
-    id: &str,
-    job: &AiJob,
-    height: f32,
-) -> bool {
+/// A filing in short and in Korean. Returns whether the user has read enough.
+pub(super) fn summary(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, id: &str, job: &AiJob) -> bool {
     let filings = cx.store.filings.get(symbol).into_iter().flatten();
     let filing = filings.clone().find(|f| f.id == id);
     let today = cx.now.date_naive();
+    let about = filing.map(|f| {
+        let about = format!("{} · {}", day(today, f), about(f));
+        [f.title.clone(), about]
+    });
     let place = Place {
         title: "공시 요약",
-        leave: "요약 닫고 공시 목록 보기",
+        leave: "요약 닫기",
         is_sample: filing.is_some_and(|f| f.origin == Origin::Sample),
-        about: filing.map(|f| [f.title.clone(), about(today, f)]),
+        about,
         address: filing.and_then(|f| f.url.as_deref()),
-        height: Some(height),
-        ..Place::default()
+        is_wide: true,
     };
-    ai::tray(ui, cx, job, &place)
+    ai::section(ui, cx, job, &place)
 }
 
-const ROW: f32 = 54.0;
+pub(super) const ROW: f32 = 54.0;
 
-/// Returns whether the user wants to read its summary.
-fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_last: bool) -> bool {
-    const TIME: f32 = 26.0;
-    let (icon, kind_name) = kind(filing.kind);
-    let name = format!("{kind_name}: {}", filing.title);
+/// One of them. Without `is_whole` the way to its summary only appears under the pointer, in
+/// the place of its day. Returns whether the user wants to read that.
+fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, is_whole: bool) -> bool {
+    let name = format!("{}: {}", kind(filing.kind), filing.title);
     let today = cx.now.date_naive();
     let mut is_cut = false;
     let mut is_wanted = false;
     // There is nothing to read behind an announcement without a document.
     let is_readable = filing.url.is_some() || filing.origin == Origin::Sample;
     let has_summary = ai::is_on(cx.store) && is_readable;
-    let response = page::row(ui, &filing.id, ROW, &name, |ui, rect, _| {
-        let center = pos2(rect.left() + TIME / 2.0 - 1.0, rect.center().y);
-        let painter = ui.painter();
-        // The line of time goes through all rows.
-        let line = Stroke::new(1.5, Color32::from_white_alpha(0x1c));
-        let top = if before.is_none() {
-            center.y
-        } else {
-            rect.top()
-        };
-        let bottom = if is_last { center.y } else { rect.bottom() };
-        painter.vline(center.x, top..=bottom, line);
-        let (fill, color) = disc(filing.is_critical);
-        painter.circle_filled(center, 14.5, theme::TRAY);
-        painter.circle_filled(center, 12.5, fill);
-        paint_icon(painter, center, 13.0, icon, color);
-
-        let left = rect.left() + TIME + 12.0;
-        let mut end = rect.right() - if filing.url.is_some() { 20.0 } else { 0.0 };
+    let response = page::row(ui, &filing.id, ROW, &name, |ui, rect, touch| {
+        let (first, second) = (rect.center().y - 9.5, rect.center().y + 10.0);
+        let right = Align2::RIGHT_CENTER;
+        let mut end = rect.right();
+        // How much of the way to the summary can be seen.
+        let mut shown = if is_whole { 1.0 } else { touch.hover };
         if has_summary {
             let name = format!("{} 한국어 요약", filing.title);
             let ask = Ask {
@@ -194,31 +205,54 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_la
                 name: &name,
                 task: AiTask::Filing(filing.symbol.clone(), filing.id.clone()),
                 is_open: false,
-                is_plain: true,
             };
             let id = ui.id().with(("summary", &filing.id));
-            let at = pos2(end, rect.center().y);
+            if ui.data(|d| d.get_temp(id)).unwrap_or(false) {
+                shown = 1.0;
+            }
             let width = ask.width(ui);
-            is_wanted = page::at_end(ui, id, at, width, |ui| ask.show(ui, cx));
-            end -= width + 10.0;
+            let at = pos2(rect.right(), rect.center().y);
+            let has_focus = page::at_end(ui, id, at, width, |ui| {
+                ui.multiply_opacity(shown);
+                let (is_clicked, has_focus) = ask.show(ui, cx);
+                is_wanted = is_clicked;
+                has_focus
+            });
+            ui.data_mut(|d| d.insert_temp(id, has_focus));
+            if is_whole {
+                end -= width + 18.0;
+            }
         }
-        let font = theme::semibold(13.5);
-        let at = pos2(left, rect.center().y - 9.5);
-        (_, is_cut) = text::paint_elided(ui, at, end - left, &filing.title, font, theme::TEXT);
-        let about = about(today, filing);
-        let mut x = left;
-        let y = rect.center().y + 10.0;
+        let when = text::number(ui, &day(today, filing), theme::regular(14.0));
+        let width = when.size().x;
+        let (y, opacity) = match is_whole {
+            true => (rect.center().y, 1.0),
+            false if has_summary => (first, 1.0 - shown),
+            false => (first, 1.0),
+        };
+        let color = theme::MUTED.gamma_multiply(opacity);
+        text::put(ui.painter(), pos2(end, y), right, when, color);
+        end -= width + 16.0;
+        let font = theme::semibold(15.0);
+        let at = pos2(rect.left(), first);
+        let room = end - rect.left();
+        (_, is_cut) = text::paint_elided(ui, at, room, &filing.title, font, theme::TEXT);
+        let mut x = rect.left();
         if filing.is_critical {
-            let font = theme::semibold(12.5);
-            let at = pos2(x, y);
-            let end = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::TEXT);
-            x = end.right() + 6.0;
+            let font = theme::semibold(13.5);
+            let at = pos2(x, second);
+            let mark = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::TEXT);
+            x = mark.right() + 6.0;
         }
-        let font = theme::regular(12.5);
-        text::paint_elided(ui, pos2(x, y), end - x, &about, font, theme::QUIET);
+        let font = theme::regular(13.5);
+        let about = about(filing);
+        let at = pos2(x, second);
+        let (place, _) = text::paint_elided(ui, at, end - x, &about, font, theme::MUTED);
         if filing.url.is_some() {
-            let at = pos2(rect.right() - 6.0, rect.center().y);
-            paint_icon(ui.painter(), at, 12.0, Icon::Out, theme::FAINT);
+            // It leads out of the app.
+            let at = pos2(place.right() + 11.0, second);
+            let color = theme::MUTED.gamma_multiply(touch.hover);
+            paint_icon(ui.painter(), at, 11.0, Icon::Out, color);
         }
     });
     let response = whole_on_hover(response, is_cut, &filing.title);
@@ -226,41 +260,4 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, before: Option<&Filing>, is_la
         cx.act(Act::Browse(url.clone()));
     }
     is_wanted
-}
-
-/// What lies behind the icon of a filing, and the icon. Critical ones are bright among
-/// dark ones, which is seen at once without a color.
-fn disc(is_critical: bool) -> (Color32, Color32) {
-    if is_critical {
-        (theme::KNOB, theme::ON_ACCENT)
-    } else {
-        (Color32::from_rgb(0x63, 0x64, 0x66), theme::MUTED)
-    }
-}
-
-/// The few critical ones of the last weeks in one line, above everything else.
-pub(super) fn alert(ui: &mut Ui, store: &Store, symbol: &Symbol, today: NaiveDate) {
-    const DAYS: i64 = 14;
-    let filings = store.filings.get(symbol).map_or(&[][..], |f| f);
-    let recent = filings
-        .iter()
-        .find(|f| f.is_critical && (today - f.date).num_days() <= DAYS);
-    let Some(filing) = recent else { return };
-    let size = vec2(ui.available_width(), 34.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| {
-        let text = format!("중요 공시: {}", filing.title);
-        WidgetInfo::labeled(WidgetType::Label, true, text)
-    });
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::from(17.0), theme::WELL);
-    let at = pos2(rect.left() + 18.0, rect.center().y);
-    let (fill, color) = disc(true);
-    painter.circle_filled(at, 11.0, fill);
-    paint_icon(painter, at, 12.0, kind(filing.kind).0, color);
-    let text = format!("{} · {}", format::day(today, filing.date), filing.title);
-    let left = pos2(rect.left() + 38.0, rect.center().y);
-    let font = theme::semibold(13.0);
-    let room = rect.width() - 38.0 - INSET;
-    text::paint_elided(ui, left, room, &text, font, theme::TEXT);
 }

@@ -92,12 +92,10 @@ pub fn money(currency: Currency, value: Decimal) -> String {
     format!("{}{number}", sign(value, places))
 }
 
-/// By how much a price has changed, `+1,200원`. It has the places of the price, as a change
-/// of 44 cents is no reason for more of them. Zero has no sign.
+/// By how much a price has changed in either direction, `1,200원`. It has the places of the
+/// price, as a change of 44 cents is no reason for more of them.
 pub fn change(currency: Currency, change: Decimal, price: Decimal) -> String {
-    let places = places(currency, price);
-    let number = unsigned(currency, change, places);
-    format!("{}{number}", plus(change, places))
+    unsigned(currency, change.abs(), places(currency, price))
 }
 
 /// The places of a sum, which never has parts of a cent.
@@ -178,20 +176,9 @@ pub fn amount(currency: Currency, value: Decimal) -> String {
     }
 }
 
-/// The same for a profit: `+1,234만원`.
-pub fn signed_amount(currency: Currency, value: Decimal) -> String {
-    let sign = plus(value, 2);
-    let value = value.abs();
-    format!("{sign}{}", amount(currency, value))
-}
-
 /// A number of shares in a tight place: `1,234만`.
 pub fn count(value: Decimal) -> String {
     format!("{}{}", sign(value, 2), with_unit(value))
-}
-
-pub fn signed_count(value: Decimal) -> String {
-    format!("{}{}", plus(value, 2), with_unit(value))
 }
 
 /// A number of shares without its unit: `1,234`, `1.2345`.
@@ -261,7 +248,17 @@ pub fn times(value: Decimal) -> String {
 }
 
 pub fn index(value: Decimal) -> String {
-    format!("{}{}", sign(value, 2), grouped(value, 2, true))
+    number(value, 2)
+}
+
+/// `1,384.20`, always with that many places.
+pub fn number(value: Decimal, places: u32) -> String {
+    format!("{}{}", sign(value, places), grouped(value, places, true))
+}
+
+/// `1,350` or `4.2`, with no more places than it needs. For a scale.
+pub fn plain(value: Decimal) -> String {
+    format!("{}{}", sign(value, 4), grouped(value, 4, false))
 }
 
 /// `3분 전`, `2시간 전`, `어제 14:20`, `12월 3일`.
@@ -383,9 +380,9 @@ mod tests {
         assert_eq!(sum(Currency::Usd, dec!(0.1)), "$0.10");
         assert_eq!(signed_sum(Currency::Usd, dec!(-0.004)), "$0.00");
         assert_eq!(change(Currency::Krw, dec!(0.2), dec!(84300)), "0원");
-        assert_eq!(change(Currency::Krw, dec!(1200), dec!(84300)), "+1,200원");
-        assert_eq!(change(Currency::Usd, dec!(-0.44), dec!(172.35)), "−$0.44");
-        assert_eq!(change(Currency::Usd, dec!(-0.0012), dec!(0.31)), "−$0.0012");
+        assert_eq!(change(Currency::Krw, dec!(1200), dec!(84300)), "1,200원");
+        assert_eq!(change(Currency::Usd, dec!(-0.44), dec!(172.35)), "$0.44");
+        assert_eq!(change(Currency::Usd, dec!(-0.0012), dec!(0.31)), "$0.0012");
         assert_eq!(signed_percent(dec!(-0.01234)), "−1.23%");
         assert_eq!(signed_percent(dec!(-0.000001)), "0.00%");
     }

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eframe::egui::epaint::Primitive;
+use eframe::egui::{epaint::Primitive, pos2};
 
 use super::*;
 
@@ -71,30 +71,35 @@ fn pictures() {
     assert!(hand.glass.unwrap().works());
 }
 
-/// Time of the processor for a frame with everything that egui does.
+/// Time of the processor for a frame with everything that egui does, at rest and while the
+/// wheel turns the page.
 #[test]
 #[ignore = "a measurement"]
 fn time_for_a_frame() {
-    const FRAMES: u32 = 400;
+    const FRAMES: usize = 400;
     for world in [World::Sample, World::Extreme] {
         for (page, _, name) in PAGES {
             let mut hand = Hand::with(world, [1360.0, 860.0], 1.5, None);
             hand.app().go(page);
+            hand.point(pos2(1.0, 430.0));
             hand.rest();
-            let start = Instant::now();
             let mut vertices = 0;
-            for _ in 0..FRAMES {
-                hand.harness.step();
-                let output = hand.harness.output();
-                let shapes = output.shapes.clone();
-                let shapes = hand.harness.ctx.tessellate(shapes, 1.5);
-                vertices = shapes.iter().fold(0, |sum, shape| match &shape.primitive {
-                    Primitive::Mesh(mesh) => sum + mesh.vertices.len(),
-                    Primitive::Callback(_) => sum,
-                });
-            }
-            let time = start.elapsed() / FRAMES;
-            println!("{world:?} {name}: {time:?} for a frame, {vertices} vertices");
+            let mut measure = |turn: &dyn Fn(usize) -> f32| {
+                let start = Instant::now();
+                for i in 0..FRAMES {
+                    hand.wheel(turn(i));
+                    let shapes = hand.harness.output().shapes.clone();
+                    let shapes = hand.harness.ctx.tessellate(shapes, 1.5);
+                    vertices = shapes.iter().fold(0, |sum, shape| match &shape.primitive {
+                        Primitive::Mesh(mesh) => sum + mesh.vertices.len(),
+                        Primitive::Callback(_) => sum,
+                    });
+                }
+                start.elapsed() / FRAMES as u32
+            };
+            let still = measure(&|_| 0.0);
+            let moving = measure(&|i| if i % 100 < 50 { -2.0 } else { 2.0 });
+            println!("{world:?} {name}: {still:?}, {moving:?} moving, {vertices} vertices");
         }
     }
 }
@@ -120,11 +125,10 @@ fn logo() {
 fn icons() {
     use crate::ui::icons::{Icon::*, paint_icon};
     use eframe::egui::{CentralPanel, Frame, vec2};
-    const ALL: [crate::ui::icons::Icon; 38] = [
-        Home, Stock, Trade, News, Gear, Search, Star, StarFilled, Close, Check, Warning, Info,
-        Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked, Trash, Bolt, Key,
-        Clock, Expand, Shrink, Report, Earnings, Contract, Capital, Dividend, Owner, Notice, Other,
-        Sparkle, Send,
+    const ALL: [crate::ui::icons::Icon; 32] = [
+        Home, Stock, Trade, Market, News, Gear, Search, Star, StarFilled, Close, Check, Warning,
+        Info, Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked, Trash, Bolt,
+        Key, Clock, Expand, Shrink, Report, Sparkle, Send,
     ];
     let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
     let screen = Screen::new([1000, 560]).expect("no EGL");
@@ -132,7 +136,7 @@ fn icons() {
         .with_size([1000.0, 560.0])
         .renderer(screen.clone())
         .build(|ctx| {
-            let frame = Frame::NONE.fill(crate::theme::TRAY);
+            let frame = Frame::NONE.fill(crate::theme::CANVAS[1]);
             CentralPanel::default().frame(frame).show(ctx, |ui| {
                 for (i, icon) in ALL.into_iter().enumerate() {
                     let at = vec2(

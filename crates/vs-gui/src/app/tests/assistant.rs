@@ -247,7 +247,7 @@ fn what_is_canceled_was_never_asked() {
     }));
     hand.rest();
     // The filings are back, and nothing complains.
-    assert!(!hand.has("정리 닫고 공시 보기"));
+    assert!(!hand.has("정리 닫기"));
     assert!(!hand.has("알림"));
     assert_eq!(hand.places("AI로 이 회사 정리").len(), 1);
 }
@@ -274,11 +274,11 @@ fn an_answer_waits_for_the_user() {
     hand.click("알림: 답변이 준비됐습니다");
     hand.rest();
     assert_eq!(hand.app().page, Page::Stock);
-    assert!(hand.has("정리 닫고 공시 보기"));
+    assert!(hand.has("정리 닫기"));
     assert!(!hand.has("새 답변 있음"));
     // It is still there after a look at something else.
     hand.play("page 홈; page 종목");
-    assert!(hand.has("정리 닫고 공시 보기"));
+    assert!(hand.has("정리 닫기"));
 }
 
 #[test]

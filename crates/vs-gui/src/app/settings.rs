@@ -2,26 +2,24 @@
 //! answer before something is switched or taken away.
 
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, CursorIcon, Id, Key, Layout, Pos2, Rect, Response,
-    Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, text_edit::TextEditState, vec2,
+    Align2, Context, Id, Key, Layout, Pos2, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2,
+    text_edit::TextEditState, vec2,
 };
 use vs_core::{
     AiSettings, AiTool, Command, Currency, Limits, Link, Origin, Secret, Source, Store, Tone,
     TradeMode,
 };
 
-use super::rules::point;
-use super::ticket::{Note, head, note};
 use super::{Act, Cx, Dialog, Page};
 use crate::format;
 use crate::theme;
-
+use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
-use crate::ui::page::{self, GAP, INSET};
+use crate::ui::page::{self, Grid, Note, SECTION, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{Button, Emphasis, Field, Touch, focus_ring, slide_to_confirm, switch};
+use crate::ui::widgets::{Button, Emphasis, Field, slide_to_confirm, switch};
 
 const TOSS_GUIDE: &str = "https://developers.tossinvest.com";
 const DART_GUIDE: &str = "https://opendart.fss.or.kr/uss/umt/EgovMberInsertView.do";
@@ -76,123 +74,134 @@ fn take_secret(ctx: &Context, id: Id, text: &mut String) -> Secret {
     secret
 }
 
+/// The connection that decides what all other pages show is large, and the rest stands below it
+/// in three columns.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
-    let area = window.shrink2(vec2(page::EDGE, 0.0));
-    page::scroll(ui, "settings", area, page::centered(area, 1180.0), |ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-        let at = pos2(rect.left() + 4.0, rect.center().y);
-        let font = theme::semibold(26.0);
-        text::paint(ui, at, Align2::LEFT_CENTER, "설정", font, theme::TEXT);
-        let half = ((ui.available_width() - GAP) / 2.0).floor();
-        page::columns(ui, &[half, half], |columns| {
-            let [left, right] = columns else { return };
-            toss(left, cx, state);
-            dart(left, cx, state);
-            sec(left, cx, state);
-            assistant(left, cx);
-            limits(right, cx, state);
-            paper(right, cx);
-            storage(right, cx.store);
+    page::scroll(ui, "settings", window, 0..3, |ui, grid| {
+        page::columns(ui, grid, [2, 1], |[left, right]| {
+            broker(left, grid, cx);
+            match cx.store.link(Source::Toss) {
+                Link::Connected | Link::Connecting => accounts(right, cx),
+                Link::Missing | Link::Failed(_) => broker_keys(right, cx, state),
+            }
         });
+        ui.add_space(SECTION);
+        page::columns(ui, grid, [1, 1, 1], |[first, second, third]| {
+            assistant(first, cx);
+            dart(second, cx, state);
+            sec(second, cx, state);
+            limits(third, cx, state);
+            paper(third, cx);
+        });
+        storage(ui, grid, cx.store);
     });
 }
 
-/// A tray with its contents between the insets.
-pub(super) fn section(
-    ui: &mut Ui,
-    title: &str,
-    controls: impl FnOnce(&mut Ui),
-    add: impl FnOnce(&mut Ui),
-) {
-    page::tray(ui, 0.0, |ui| {
-        page::heading(ui, title, false, controls);
-        let inner = ui.available_rect_before_wrap().shrink2(vec2(INSET, 0.0));
-        let builder = UiBuilder::new().id_salt(title).max_rect(inner);
-        ui.scope_builder(builder, |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-            add(ui);
-        });
-        ui.add_space(INSET);
+/// Between the parts of a section.
+const SPACING: eframe::egui::Vec2 = vec2(8.0, 12.0);
+
+fn section(ui: &mut Ui, [title, about]: [&str; 2], link: Option<&Link>, add: impl FnOnce(&mut Ui)) {
+    page::section_about(ui, title, about, false, |ui| {
+        if let Some(link) = link {
+            link_state(ui, link);
+        }
     });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = SPACING;
+        add(ui);
+    });
+    ui.add_space(SECTION);
 }
 
-/// A dot that is full once a connection works. Only a failure has a color.
-fn paint_link(ui: &Ui, at: Pos2, link: &Link, color: Color32) {
+/// A disc that is full once a connection works. What doesn't work has a cross through it.
+fn paint_link(ui: &Ui, at: Pos2, link: &Link) {
+    let painter = ui.painter();
     match link {
         Link::Missing | Link::Connecting => {
-            let line = Stroke::new(1.5, color);
-            ui.painter().circle_stroke(at, 3.5, line);
+            painter.circle_stroke(at, 3.5, Stroke::new(1.5, theme::MUTED));
         }
-        Link::Connected | Link::Failed(_) => {
-            ui.painter().circle_filled(at, 4.0, color);
+        Link::Connected => {
+            painter.circle_filled(at, 4.0, theme::TEXT);
+        }
+        Link::Failed(_) => {
+            paint_icon(painter, at, 13.0, Icon::Warning, theme::TEXT);
         }
     }
 }
 
-/// A dot and a word about a connection.
-pub(super) fn link_state(ui: &mut Ui, link: &Link) {
+/// How a connection is, as a sign and a word.
+fn link_state(ui: &mut Ui, link: &Link) {
+    const SIGN: f32 = 15.0;
     let (word, color) = match link {
-        Link::Missing => ("연결 전", theme::QUIET),
+        Link::Missing => ("연결 전", theme::MUTED),
         Link::Connecting => ("연결하는 중", theme::MUTED),
         Link::Connected => ("연결됨", theme::TEXT),
-        Link::Failed(_) => ("연결 안 됨", theme::CAUTION),
+        Link::Failed(_) => ("연결 안 됨", theme::TEXT),
     };
-    page::end_with_words(ui);
-    let galley = text::line(ui, word, theme::semibold(13.0));
-    let size = vec2(galley.size().x + 15.0, 24.0);
+    let galley = text::line(ui, word, theme::regular(14.0));
+    let size = vec2(galley.size().x + SIGN, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, word));
-    let at = pos2(rect.left() + 4.0, rect.center().y);
-    paint_link(ui, at, link, color);
-    let at = pos2(rect.left() + 15.0, rect.center().y);
+    paint_link(ui, rect.left_center() + vec2(4.0, 0.0), link);
+    let at = rect.left_center() + vec2(SIGN, 0.0);
     text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, color);
 }
 
-/// The name of a field above it.
+/// The name of a field above it. Returns whether the user wants to go on from there.
 fn labeled(ui: &mut Ui, id: Id, label: &str, field: Field, text: &mut String) -> bool {
-    let size = vec2(ui.available_width(), 20.0 + field.height);
+    const LABEL: f32 = 22.0;
+    let size = vec2(ui.available_width(), LABEL + field.height);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let at = pos2(rect.left() + 2.0, rect.top() + 7.0);
-    let font = theme::regular(12.5);
+    let at = pos2(rect.left(), rect.top() + 8.0);
+    let font = theme::regular(13.0);
     text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::MUTED);
-    let place = rect.with_min_y(rect.top() + 20.0);
+    let place = rect.with_min_y(rect.top() + LABEL);
     let response = field.put(ui, id, place, text);
     response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
-fn toss(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let store = cx.store;
-    let link = store.link(Source::Toss);
-    section(
-        ui,
-        "토스증권",
-        |ui| link_state(ui, link),
-        |ui| {
-            if let Link::Failed(why) = link {
-                note(ui, why, Note::Problem);
+const HOW_TO_GET_KEYS: &str = "토스증권 PC(WTS)의 설정 › Open API에서 키를 발급받아 넣으면 내 계좌와 실시간 시세가 보입니다. 같은 화면의 '허용 IP'에 이 컴퓨터의 공인 IP도 등록해야 합니다.";
+
+/// How the connection to the broker is, and what can be done about it.
+fn broker(ui: &mut Ui, grid: &Grid, cx: &mut Cx) {
+    let link = cx.store.link(Source::Toss);
+    let line = page::first_line(ui, grid);
+    page::label(ui, line, "토스증권", "", false);
+    let [title, words] = match link {
+        Link::Missing => ["지금은 예시 화면입니다", HOW_TO_GET_KEYS],
+        Link::Connecting => [
+            "토스증권에 연결하고 있습니다",
+            "계좌와 시세를 불러오고 있습니다.",
+        ],
+        Link::Connected => [
+            "토스증권에 연결돼 있습니다",
+            "내 계좌와 실시간 시세를 받고 있습니다.",
+        ],
+        Link::Failed(why) => ["토스증권에 연결하지 못했습니다", why],
+    };
+    page::statement(ui, grid, title, words);
+    if matches!(link, Link::Connected | Link::Failed(_)) {
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            let again = Button::new("다시 연결").icon(Icon::Refresh);
+            if again.show(ui).clicked() {
+                cx.send(Command::Reconnect);
             }
-            match link {
-                Link::Connected | Link::Connecting => toss_account(ui, cx),
-                Link::Missing | Link::Failed(_) => toss_keys(ui, cx, state),
+            if forget_button(ui, "토스증권 키 삭제") {
+                cx.act(Act::Ask(Dialog::ForgetToss));
             }
-            if matches!(link, Link::Connected | Link::Failed(_)) {
-                ui.horizontal(|ui| {
-                    let again = Button::new("다시 연결").icon(Icon::Refresh);
-                    if again.show(ui).clicked() {
-                        cx.send(Command::Reconnect);
-                    }
-                    if forget_button(ui, "토스증권 키 삭제") {
-                        cx.act(Act::Ask(Dialog::ForgetToss));
-                    }
-                });
-            }
-        },
-    );
+        });
+    }
+    if let Link::Failed(_) = link {
+        ui.add_space(18.0);
+        ui.set_max_width(page::READABLE);
+        text::paragraph(ui, HOW_TO_GET_KEYS, 14.0, theme::MUTED);
+    }
 }
 
-fn toss_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let text = "토스증권 PC(WTS)의 설정 › Open API에서 키를 발급받아 넣으면 내 계좌와 실시간 시세가 보입니다. 같은 화면의 '허용 IP'에 이 컴퓨터의 공인 IP도 등록해야 합니다.";
-    text::paragraph(ui, text, 13.5, theme::MUTED);
+fn broker_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    page::section(ui, "Open API 키", |_| {});
+    ui.spacing_mut().item_spacing = SPACING;
     let (id_field, secret_field) = (Id::new("toss id"), Id::new("toss secret"));
     let width = ui.available_width();
     let secret = |name| Field {
@@ -200,21 +209,18 @@ fn toss_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         hint: "붙여 넣기",
         ..Field::new(name, width)
     };
-    let mut is_entered = labeled(
-        ui,
-        id_field,
-        "client_id",
-        secret("토스증권 client_id"),
-        &mut state.toss_id,
-    );
+    let id = secret("토스증권 client_id");
+    let mut is_entered = labeled(ui, id_field, "client_id", id, &mut state.toss_id);
+    let key = secret("토스증권 client_secret");
     is_entered |= labeled(
         ui,
         secret_field,
         "client_secret",
-        secret("토스증권 client_secret"),
+        key,
         &mut state.toss_secret,
     );
     let is_ready = !state.toss_id.trim().is_empty() && !state.toss_secret.trim().is_empty();
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         let connect = Button::new("연결")
             .named("토스증권 연결")
@@ -246,167 +252,126 @@ fn web_button(ui: &mut Ui, cx: &mut Cx, text: &str, address: &str) {
     }
 }
 
+const ROW: f32 = 40.0;
+
 /// Which account is used, as there may be several.
-fn toss_account(ui: &mut Ui, cx: &mut Cx) {
+fn accounts(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
+    page::section(ui, "계좌", |_| {});
     if store.accounts.is_empty() {
-        text::paragraph(ui, "계좌를 불러오고 있습니다.", 13.5, theme::MUTED);
+        text::paragraph(ui, "계좌를 불러오고 있습니다.", 14.0, theme::MUTED);
         return;
     }
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        for account in &store.accounts {
-            let is_chosen = store.account == Some(account.id);
-            let name = format!("{} {}", account.kind, account.label);
-            if radio(ui, &name, is_chosen, |_, _, _| {}).clicked() && !is_chosen {
-                cx.send(Command::SelectAccount(account.id));
-            }
+    for account in &store.accounts {
+        let is_chosen = store.account == Some(account.id);
+        let name = format!("{} {}", account.kind, account.label);
+        let row = page::choice_row(ui, account.id, ROW, &name, is_chosen, |ui, rect, _| {
+            paint_name(ui, rect, &name, is_chosen);
+        });
+        if row.clicked() && !is_chosen {
+            cx.send(Command::SelectAccount(account.id));
         }
-    });
+    }
 }
 
-/// One of several exclusive choices below each other. `add` paints more into its line and
-/// gets the end of the name.
-fn radio(
-    ui: &mut Ui,
-    name: &str,
-    is_chosen: bool,
-    add: impl FnOnce(&mut Ui, Rect, f32),
-) -> Response {
-    let size = vec2(ui.available_width(), 42.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name));
-    let touch = Touch::of(ui, &response);
-    let round = CornerRadius::from(theme::RADIUS + 1.0);
-    let fill = if is_chosen { theme::WELL } else { touch.fill() };
-    ui.painter().rect_filled(rect, round, fill);
-    let at = pos2(rect.left() + 21.0, rect.center().y);
-    if is_chosen {
-        ui.painter().circle_filled(at, 9.0, theme::KNOB);
-        paint_icon(ui.painter(), at, 11.0, Icon::Check, theme::ON_ACCENT);
-    } else {
-        let line = Stroke::new(1.5, theme::FAINT);
-        ui.painter().circle_stroke(at, 8.0, line);
-    }
-    let at = pos2(rect.left() + 42.0, rect.center().y);
-    let font = theme::semibold(14.0);
-    let name = text::paint_number(ui, at, Align2::LEFT_CENTER, name, font, theme::TEXT);
-    add(ui, rect, name.right());
-    focus_ring(ui, &response, rect, theme::RADIUS);
-    response.on_hover_cursor(CursorIcon::PointingHand)
+/// The name in the row of a choice. Returns where it ends.
+fn paint_name(ui: &Ui, rect: Rect, name: &str, is_chosen: bool) -> f32 {
+    let font = match is_chosen {
+        true => theme::semibold(14.5),
+        false => theme::regular(14.5),
+    };
+    let at = rect.left_center();
+    text::paint_number(ui, at, Align2::LEFT_CENTER, name, font, theme::TEXT).right()
 }
 
 fn dart(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Dart);
-    section(
-        ui,
-        "OpenDART · 국내 공시와 재무제표",
-        |ui| link_state(ui, link),
-        |ui| {
-            if let Link::Failed(why) = link {
-                note(ui, why, Note::Problem);
+    let title = ["OpenDART", "국내 공시와 재무제표"];
+    section(ui, title, Some(link), |ui| {
+        if let Link::Failed(why) = link {
+            note(ui, why, Note::Problem);
+        }
+        if matches!(link, Link::Connected | Link::Connecting) {
+            let text = "국내 기업의 공시와 재무제표를 받고 있습니다.";
+            text::paragraph(ui, text, 14.0, theme::MUTED);
+            if forget_button(ui, "OpenDART 키 삭제") {
+                cx.act(Act::Ask(Dialog::ForgetDart));
             }
-            if matches!(link, Link::Connected | Link::Connecting) {
-                text::paragraph(
-                    ui,
-                    "국내 기업의 공시와 재무제표를 받고 있습니다.",
-                    13.5,
-                    theme::MUTED,
-                );
-                if forget_button(ui, "OpenDART 키 삭제") {
-                    cx.act(Act::Ask(Dialog::ForgetDart));
-                }
-                return;
+            return;
+        }
+        let text = "금융감독원이 무료로 주는 인증키를 넣으면 국내 종목의 공시와 지표가 보입니다.";
+        text::paragraph(ui, text, 14.0, theme::MUTED);
+        let id = Id::new("dart key");
+        let field = Field {
+            is_secret: true,
+            hint: "40자리 인증키 붙여 넣기",
+            ..Field::new("OpenDART 인증키", ui.available_width())
+        };
+        let is_entered = labeled(ui, id, "인증키", field, &mut state.dart);
+        let is_ready = !state.dart.trim().is_empty();
+        ui.horizontal(|ui| {
+            let save = Button::new("저장").named("OpenDART 키 저장");
+            let is_clicked = save.enabled(is_ready).width(110.0).show(ui).clicked();
+            if is_ready && (is_clicked || is_entered) {
+                let key = take_secret(ui.ctx(), id, &mut state.dart);
+                cx.send(Command::SaveDartKey(key));
             }
-            let text =
-                "금융감독원이 무료로 주는 인증키를 넣으면 국내 종목의 공시와 지표가 보입니다.";
-            text::paragraph(ui, text, 13.5, theme::MUTED);
-            let id = Id::new("dart key");
-            let field = Field {
-                is_secret: true,
-                hint: "40자리 인증키 붙여 넣기",
-                ..Field::new("OpenDART 인증키", ui.available_width())
-            };
-            let is_entered = labeled(ui, id, "인증키", field, &mut state.dart);
-            let is_ready = !state.dart.trim().is_empty();
-            ui.horizontal(|ui| {
-                let save = Button::new("저장")
-                    .named("OpenDART 키 저장")
-                    .emphasis(Emphasis::Primary)
-                    .enabled(is_ready)
-                    .width(110.0);
-                let is_clicked = save.show(ui).clicked();
-                if is_ready && (is_clicked || is_entered) {
-                    let key = take_secret(ui.ctx(), id, &mut state.dart);
-                    cx.send(Command::SaveDartKey(key));
-                }
-                web_button(ui, cx, "인증키 신청", DART_GUIDE);
-            });
-        },
-    );
+            web_button(ui, cx, "인증키 신청", DART_GUIDE);
+        });
+    });
 }
 
 fn sec(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Sec);
-    section(
-        ui,
-        "SEC EDGAR · 미국 공시와 재무제표",
-        |ui| link_state(ui, link),
-        |ui| {
-            if let Link::Failed(why) = link {
-                note(ui, why, Note::Problem);
-            }
-            let text = "키 없이 쓸 수 있습니다. 다만 SEC는 요청에 연락처를 적어 달라고 하며, 없으면 일부 요청을 거절합니다. 적은 이메일은 SEC에만 보냅니다.";
-            text::paragraph(ui, text, 13.5, theme::MUTED);
-            let id = Id::new("sec contact");
-            let field = Field {
-                hint: "선택 사항",
-                ..Field::new("SEC에 보낼 이메일", ui.available_width())
+    let title = ["SEC EDGAR", "미국 공시와 재무제표"];
+    section(ui, title, Some(link), |ui| {
+        if let Link::Failed(why) = link {
+            note(ui, why, Note::Problem);
+        }
+        let text = "키 없이 쓸 수 있습니다. 다만 SEC는 요청에 연락처를 적어 달라고 하며, 없으면 일부 요청을 거절합니다. 적은 이메일은 SEC에만 보냅니다.";
+        text::paragraph(ui, text, 14.0, theme::MUTED);
+        let id = Id::new("sec contact");
+        let field = Field {
+            hint: "선택 사항",
+            ..Field::new("SEC에 보낼 이메일", ui.available_width())
+        };
+        let is_entered = labeled(ui, id, "연락처 이메일", field, &mut state.contact);
+        let contact = state.contact.trim();
+        let is_ready = contact.is_empty() || contact.contains('@');
+        let save = Button::new("저장").named("SEC 연락처 저장").width(110.0);
+        let is_clicked = save.enabled(is_ready).show(ui).clicked();
+        if is_ready && (is_clicked || is_entered) {
+            cx.send(Command::SetSecContact(contact.to_owned()));
+            let title = if contact.is_empty() {
+                "SEC 연락처를 지웠습니다"
+            } else {
+                "SEC 연락처를 저장했습니다"
             };
-            let is_entered = labeled(ui, id, "연락처 이메일", field, &mut state.contact);
-            let contact = state.contact.trim();
-            let is_ready = contact.is_empty() || contact.contains('@');
-            let save = Button::new("저장").named("SEC 연락처 저장").width(110.0);
-            let is_clicked = save.enabled(is_ready).show(ui).clicked();
-            if is_ready && (is_clicked || is_entered) {
-                cx.send(Command::SetSecContact(contact.to_owned()));
-                let title = if contact.is_empty() {
-                    "SEC 연락처를 지웠습니다"
-                } else {
-                    "SEC 연락처를 저장했습니다"
-                };
-                cx.act(Act::Tell(Tone::Done, title.into(), String::new()));
-            }
-        },
-    );
+            cx.act(Act::Tell(Tone::Done, title.into(), String::new()));
+        }
+    });
 }
 
 /// Which tool answers questions, if any. The user signs in there and never here.
 fn assistant(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
-    section(
-        ui,
-        "AI 도우미",
-        |_| {},
-        |ui| {
-            let text = "회사를 정리하고, 공시를 한국어로 요약하고, 내 종목의 뉴스를 브리핑하고, 질문에 답합니다. 글만 쓰며 주문하거나 규칙을 만들지 못합니다.";
-            text::paragraph(ui, text, 13.5, theme::MUTED);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                let tools = AiTool::ALL.map(Some);
-                for tool in [None].into_iter().chain(tools) {
-                    tool_row(ui, cx, tool);
-                }
-            });
-            let text = "API 키 없이, 이 컴퓨터에 설치된 Claude Code나 Codex에 로그인해 둔 구독을 씁니다. 앱은 그 로그인 정보를 읽거나 저장하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::QUIET);
-            if let Some(tool) = store.ai.tool {
-                tool_problem(ui, cx, tool);
-                ui.add_space(2.0);
-                private_amounts(ui, cx);
+    section(ui, ["AI 도우미", ""], None, |ui| {
+        let text = "회사를 정리하고, 공시를 한국어로 요약하고, 내 종목의 뉴스를 브리핑하고, 질문에 답합니다. 글만 쓰며 주문하거나 규칙을 만들지 못합니다.";
+        text::paragraph(ui, text, 14.0, theme::MUTED);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let tools = AiTool::ALL.map(Some);
+            for tool in [None].into_iter().chain(tools) {
+                tool_row(ui, cx, tool);
             }
-        },
-    );
+        });
+        if let Some(tool) = store.ai.tool {
+            tool_problem(ui, cx, tool);
+            private_amounts(ui, cx);
+        }
+        let text = "API 키 없이, 이 컴퓨터에 설치된 Claude Code나 Codex에 로그인해 둔 구독을 씁니다. 앱은 그 로그인 정보를 읽거나 저장하지 않습니다.";
+        text::paragraph(ui, text, 14.0, theme::MUTED);
+    });
 }
 
 fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
@@ -422,23 +387,21 @@ fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
         Link::Missing => ("설치되지 않음", theme::MUTED, link),
         Link::Connecting => ("확인하는 중", theme::MUTED, link),
         Link::Connected => ("사용 가능", theme::TEXT, link),
-        Link::Failed(_) => ("확인 필요", theme::CAUTION, link),
+        Link::Failed(_) => ("확인 필요", theme::TEXT, link),
     });
-    let response = radio(ui, name, is_chosen, |ui, rect, end| {
-        if !about.is_empty() {
-            let at = pos2(end + 8.0, rect.center().y);
-            let font = theme::regular(12.5);
-            text::paint(ui, at, Align2::LEFT_CENTER, about, font, theme::MUTED);
-        }
+    let row = page::choice_row(ui, ("tool", tool), ROW, name, is_chosen, |ui, rect, _| {
+        let at = pos2(paint_name(ui, rect, name, is_chosen) + 8.0, rect.center().y);
+        let mut end = rect.right();
         if let Some((word, color, link)) = state {
-            let at = rect.right_center() - vec2(14.0, 0.0);
-            let font = theme::semibold(12.5);
+            let (at, font) = (rect.right_center(), theme::regular(14.0));
             let word = text::paint(ui, at, Align2::RIGHT_CENTER, word, font, color);
-            let at = pos2(word.left() - 10.0, rect.center().y);
-            paint_link(ui, at, link, color);
+            paint_link(ui, word.left_center() - vec2(11.0, 0.0), link);
+            end = word.left() - 26.0;
         }
+        let font = theme::regular(14.0);
+        text::paint_elided(ui, at, end - at.x, about, font, theme::MUTED);
     });
-    if response.clicked() && !is_chosen {
+    if row.clicked() && !is_chosen {
         cx.send(Command::SetAi(AiSettings { tool, ..store.ai }));
     }
 }
@@ -480,16 +443,16 @@ fn tool_problem(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
 fn private_amounts(ui: &mut Ui, cx: &mut Cx) {
     let mut settings = cx.store.ai;
     let about =
-        "질문과 브리핑에 내 보유 수량, 평가 금액, 손익을 함께 보냅니다. 끄면 종목 이름만 보냅니다.";
+        "질문과 브리핑에 내 보유 수량, 평가금액, 손익을 함께 보냅니다. 끄면 종목 이름만 보냅니다.";
     let width = ui.available_width();
-    let words = text::wrapped(ui, about, theme::regular(13.0), width - 62.0, 4);
-    let size = vec2(width, (24.0 + words.size().y).max(44.0));
+    let words = text::wrapped(ui, about, theme::regular(14.0), width - 62.0, 4);
+    let size = vec2(width, (26.0 + words.size().y).max(44.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let at = pos2(rect.left(), rect.top() + 10.0);
-    let font = theme::semibold(14.0);
+    let at = pos2(rect.left(), rect.top() + 11.0);
+    let font = theme::semibold(14.5);
     let label = "보유 수량·금액도 보내기";
     text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::TEXT);
-    let at = pos2(rect.left(), rect.top() + 24.0);
+    let at = pos2(rect.left(), rect.top() + 26.0);
     ui.painter().galley(at, words, theme::MUTED);
     let place = Rect::from_min_size(pos2(rect.right() - 46.0, rect.top()), vec2(46.0, 26.0));
     let is_changed = inside(ui, "amounts", place, Layout::default(), |ui| {
@@ -508,136 +471,101 @@ fn limits(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let Some(fields) = &mut state.limits else {
         return;
     };
-    section(
-        ui,
-        "실거래 한도",
-        |_| {},
-        |ui| {
-            let text = "실제 돈으로 나가는 모든 주문에 적용됩니다. 자동매매 규칙이 내는 주문도 같습니다. 달러 주문은 환율로 바꿔 계산합니다.";
-            text::paragraph(ui, text, 13.5, theme::MUTED);
-            let width = ui.available_width();
-            let number = |name, unit| Field {
-                is_number: true,
-                unit,
-                ..Field::new(name, width)
-            };
-            let id = Id::new("limits");
-            let first = number("주문 한 건의 한도", "원");
-            labeled(ui, id.with(0), "주문 한 건", first, &mut fields.per_order);
-            let second = number("하루 매수 한도", "원");
-            labeled(
-                ui,
-                id.with(1),
-                "하루 매수 합계",
-                second,
-                &mut fields.per_day,
-            );
-            let third = number("하루 주문 횟수", "회");
-            labeled(ui, id.with(2), "하루 주문 횟수", third, &mut fields.orders);
-            let typed = fields.limits();
-            let is_new = typed.as_ref().is_some_and(|typed| *typed != fields.from);
-            let save = Button::new("한도 저장")
-                .emphasis(Emphasis::Primary)
-                .enabled(is_new)
-                .width(110.0);
-            if let (true, Some(typed)) = (save.show(ui).clicked(), typed) {
-                cx.send(Command::SetLimits(typed));
-            }
-        },
-    );
+    section(ui, ["실거래 한도", ""], None, |ui| {
+        let text = "실제 돈으로 나가는 모든 주문에 적용됩니다. 자동매매 규칙이 내는 주문도 같습니다. 달러 주문은 환율로 바꿔 계산합니다.";
+        text::paragraph(ui, text, 14.0, theme::MUTED);
+        let width = ui.available_width();
+        let number = |name, unit| Field {
+            is_number: true,
+            unit,
+            ..Field::new(name, width)
+        };
+        let id = Id::new("limits");
+        let field = number("주문 한 건의 한도", "원");
+        labeled(ui, id.with(0), "주문 한 건", field, &mut fields.per_order);
+        let field = number("하루 매수 한도", "원");
+        labeled(ui, id.with(1), "하루 매수 합계", field, &mut fields.per_day);
+        let field = number("하루 주문 횟수", "회");
+        labeled(ui, id.with(2), "하루 주문 횟수", field, &mut fields.orders);
+        let typed = fields.limits();
+        let is_new = typed.as_ref().is_some_and(|typed| *typed != fields.from);
+        let save = Button::new("한도 저장").enabled(is_new).width(110.0);
+        if let (true, Some(typed)) = (save.show(ui).clicked(), typed) {
+            cx.send(Command::SetLimits(typed));
+        }
+    });
 }
 
 fn paper(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
-    section(
-        ui,
-        "모의투자",
-        |_| {},
-        |ui| {
-            let text = "가상의 돈으로 주문과 규칙을 연습합니다. 어떤 주문도 이 컴퓨터를 떠나지 않습니다. 앱은 언제나 모의투자로 시작합니다.";
-            text::paragraph(ui, text, 13.5, theme::MUTED);
-            if let Some(p) = &store.paper_portfolio {
-                let total = super::home::total(p);
-                let won = total.and_then(|total| super::home::in_krw(p, total));
-                let value = won.map_or(format::UNKNOWN.into(), |won| {
-                    format::sum(Currency::Krw, won.round())
-                });
-                let name = match p.origin {
-                    Origin::Sample => "가상 자산 (예시)",
-                    Origin::Live => "가상 자산",
-                };
-                page::fact(ui, name, &value, theme::TEXT);
-            }
-            let reset = Button::new("모의투자 처음부터").icon(Icon::Refresh);
-            if reset.show(ui).clicked() {
-                cx.act(Act::Ask(Dialog::ResetPaper));
-            }
-        },
-    );
+    section(ui, ["모의투자", ""], None, |ui| {
+        let text = "가상의 돈으로 주문과 규칙을 연습합니다. 어떤 주문도 이 컴퓨터를 떠나지 않습니다. 앱은 언제나 모의투자로 시작합니다.";
+        text::paragraph(ui, text, 14.0, theme::MUTED);
+        if let Some(p) = &store.paper_portfolio {
+            let total = super::home::total(p);
+            let won = total.and_then(|total| super::home::in_krw(p, total));
+            let value = won.map_or(format::UNKNOWN.into(), |won| {
+                format::sum(Currency::Krw, won.round())
+            });
+            let name = match p.origin {
+                Origin::Sample => "가상 자산 (예시)",
+                Origin::Live => "가상 자산",
+            };
+            page::fact(ui, name, &value, theme::TEXT);
+        }
+        let reset = Button::new("모의투자 처음부터").icon(Icon::Refresh);
+        if reset.show(ui).clicked() {
+            cx.act(Act::Ask(Dialog::ResetPaper));
+        }
+    });
 }
 
-fn storage(ui: &mut Ui, store: &Store) {
-    section(
-        ui,
-        "무엇을 어디에 저장하나",
-        |_| {},
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 12.0;
-            for (icon, title, text) in [
-                (
-                    Icon::Key,
-                    "키",
-                    "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
-                ),
-                (
-                    Icon::Stock,
-                    "관심 종목, 한도, 모의투자",
-                    "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
-                ),
-                (
-                    Icon::Report,
-                    "공시와 재무제표",
-                    "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다.",
-                ),
-                (
-                    Icon::Out,
-                    "밖으로 나가는 것",
-                    "시세와 주문은 토스증권, 공시는 DART와 SEC, 종목 뉴스는 Google 뉴스에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
-                ),
-            ] {
-                stored(ui, icon, title, text);
+/// What is kept where, and who gets to know what.
+fn storage(ui: &mut Ui, grid: &Grid, store: &Store) {
+    let assistant = store.ai.tool.map(|tool| {
+        let amounts = match store.ai.shares_amounts {
+            true => ", 내 보유 수량과 금액",
+            false => "",
+        };
+        let company = match tool {
+            AiTool::Claude => "Anthropic",
+            AiTool::Codex => "OpenAI",
+        };
+        format!(
+            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{amounts}. 계좌번호와 주문은 보내지 않습니다."
+        )
+    });
+    let facts = [
+        [
+            "키",
+            "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
+        ],
+        [
+            "관심 종목, 한도, 모의투자",
+            "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
+        ],
+        [
+            "공시와 재무제표",
+            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다.",
+        ],
+        [
+            "밖으로 나가는 것",
+            "시세와 주문은 토스증권, 공시는 DART와 SEC, 종목 뉴스는 Google 뉴스에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
+        ],
+    ];
+    let assistant = assistant.as_deref().map(|text| ["AI가 읽는 것", text]);
+    let facts: Vec<[&str; 2]> = facts.into_iter().chain(assistant).collect();
+    page::section(ui, "무엇을 어디에 저장하나", |_| {});
+    for row in facts.chunks(3) {
+        page::columns(ui, grid, [1, 1, 1], |columns| {
+            for (ui, [title, text]) in columns.into_iter().zip(row) {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                text::paragraph(ui, title, 14.5, theme::TEXT);
+                text::paragraph(ui, text, 14.0, theme::MUTED);
             }
-            if let Some(tool) = store.ai.tool {
-                let amounts = match store.ai.shares_amounts {
-                    true => ", 내 보유 수량과 금액",
-                    false => "",
-                };
-                let company = match tool {
-                    AiTool::Claude => "Anthropic",
-                    AiTool::Codex => "OpenAI",
-                };
-                let text = format!(
-                    "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{amounts}. 계좌번호와 주문은 보내지 않습니다."
-                );
-                stored(ui, Icon::Sparkle, "AI가 읽는 것", &text);
-            }
-        },
-    );
-}
-
-fn stored(ui: &mut Ui, icon: Icon, title: &str, text: &str) {
-    const LEFT: f32 = 32.0;
-    let width = ui.available_width();
-    let words = text::wrapped(ui, text, theme::regular(13.0), width - LEFT, 8);
-    let size = vec2(width, 22.0 + words.size().y);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let at = pos2(rect.left() + 9.0, rect.top() + 9.0);
-    paint_icon(ui.painter(), at, 16.0, icon, theme::MUTED);
-    let at = pos2(rect.left() + LEFT, rect.top() + 9.0);
-    let font = theme::semibold(13.5);
-    text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::TEXT);
-    let at = pos2(rect.left() + LEFT, rect.top() + 21.0);
-    ui.painter().galley(at, words, theme::MUTED);
+        });
+        ui.add_space(20.0);
+    }
 }
 
 // --- Questions ----------------------------------------------------------------
@@ -705,8 +633,8 @@ fn question(
     (icon, action): (Icon, &str),
     command: Command,
 ) -> bool {
-    let mut stays = !head(ui, title);
-    text::paragraph(ui, text, 14.0, theme::MUTED);
+    let mut stays = !sheet::head(ui, title);
+    text::paragraph(ui, text, 14.5, theme::MUTED);
     let half = (ui.available_width() - 8.0) / 2.0;
     ui.horizontal(|ui| {
         stays &= !Button::new("취소").large().width(half).show(ui).clicked();
@@ -721,16 +649,16 @@ fn question(
 
 /// Explains both kinds of money, and switches between them.
 fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
+    const SIGN: f32 = 34.0;
     let store = cx.store;
     let is_live = store.mode == TradeMode::Live;
-    let mut stays = !head(
-        ui,
-        if is_live {
-            "지금은 실거래입니다"
-        } else {
-            "지금은 모의투자입니다"
-        },
-    );
+    let title = match is_live {
+        true => "지금은 실거래입니다",
+        false => "지금은 모의투자입니다",
+    };
+    let (sign, is_closed) = sheet::head_after(ui, title, SIGN);
+    chrome::paint_sign(ui.painter(), sign.center(), SIGN, is_live);
+    let mut stays = !is_closed;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         if is_live {

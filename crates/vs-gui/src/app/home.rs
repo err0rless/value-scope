@@ -1,51 +1,90 @@
-//! The first page: what the user owns, and what moves it today. American stocks come first
-//! everywhere, as they are what the user trades most.
+//! The first page: the account, its stocks, and those that the user watches. Nothing else is
+//! here. American stocks come first everywhere, as they are what the user trades most.
+
+use std::collections::BTreeSet;
 
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType,
-    pos2, vec2,
+    Align, Align2, Color32, Layout, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use vs_core::chrono::NaiveDate;
 use vs_core::{
-    Command, Country, Currency, Decimal, Holding, Indicator, Interval, Link, Money, News, Notable,
-    Origin, Portfolio, Session, Source, Store, Symbol, Topic, TradeMode,
+    Command, Country, Currency, Decimal, Holding, Interval, Link, Money, Origin, Portfolio, Source,
+    Store, Symbol, TradeMode,
 };
 
-use super::{Act, Cx, Page, news, stock};
+use super::{Act, Cx, Page};
+use crate::chart::curve::{self, Curve, curve};
 use crate::chart::spark;
 use crate::format;
 use crate::theme;
 use crate::ui::icons::Icon;
 use crate::ui::inside;
-use crate::ui::page::{self, GAP, INSET};
+use crate::ui::menus;
+use crate::ui::page::{self, Grid, Hero};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Emphasis, Trend, icon_button, named_value, named_width, paint_change, put_tag,
-    sample_tag, segmented, skeleton, tag, tag_width, whole_on_hover,
+    Choice, Trend, icon_button, more, named_value, named_width, paint_fitted_change, skeleton,
+    words,
 };
 
-#[derive(Default)]
+/// Between the three lines at the top and what is below them.
+const BELOW_HERO: f32 = 30.0;
+/// The curve and what stands beside it.
+const MIDDLE: f32 = 206.0;
+const BELOW_MIDDLE: f32 = 50.0;
+
 pub(super) struct State {
-    /// Only holdings of this country are listed.
-    country: Option<Country>,
     /// Sums are in dollars instead of won.
     in_dollars: bool,
+    /// How many months the curve goes back.
+    months: u32,
+    past: Option<Past>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            in_dollars: false,
+            months: 6,
+            past: None,
+        }
+    }
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
-    let area = window.shrink2(vec2(page::EDGE, 0.0));
-    page::scroll(ui, "home", area, page::centered(area, 1560.0), |ui| {
-        let width = ui.available_width();
-        let side = (width * 0.335).clamp(376.0, 500.0).round();
-        page::columns(ui, &[width - side - GAP, side], |columns| {
-            let [main, side] = columns else { return };
-            assets(main, cx, state);
-            holdings(main, cx, state);
-            notable(main, cx);
-            market(side, cx);
-            economy(side, cx);
+    page::scroll(ui, "home", window, 0..3, |ui, grid| {
+        // A higher window gives more room to the curve, but the lists need some, too.
+        let middle = MIDDLE + (grid.spare * 0.4).clamp(-40.0, 200.0).round();
+        page::columns(ui, grid, [2, 1], |[main, side]| {
+            let Some(portfolio) = cx.store.portfolio() else {
+                no_account(main, cx, grid);
+                watched(side, cx);
+                return;
+            };
+            account(main, cx, state, grid, portfolio);
+            main.add_space(BELOW_HERO);
+            if past(cx.store, state, portfolio) {
+                way(main, state, middle);
+                main.add_space(BELOW_MIDDLE);
+            }
+            holdings(main, cx, state, portfolio);
+            cash(side, portfolio, grid);
+            side.add_space(BELOW_HERO);
+            spread(side, portfolio, state.currency(), middle);
+            side.add_space(BELOW_MIDDLE);
             watched(side, cx);
         });
     });
+}
+
+impl State {
+    fn currency(&self) -> Currency {
+        if self.in_dollars {
+            Currency::Usd
+        } else {
+            Currency::Krw
+        }
+    }
 }
 
 /// Everything in won. `None` if something is in dollars and nobody knows their price.
@@ -79,10 +118,6 @@ fn sum(a: Money, b: Money) -> Money {
 /// The stocks and the cash, if anybody knows how much that is.
 pub(super) fn total(portfolio: &Portfolio) -> Option<Money> {
     Some(sum(portfolio.value, portfolio.cash?))
-}
-
-fn is_zero(money: Money) -> bool {
-    money.krw.is_zero() && money.usd.is_zero()
 }
 
 /// In one currency if possible, otherwise both next to each other.
@@ -122,275 +157,6 @@ fn trend_of(portfolio: &Portfolio, money: Money) -> Trend {
     }
 }
 
-/// What the page is about.
-fn assets(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    const HEIGHT: f32 = 142.0;
-    let store = cx.store;
-    let (tray, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    ui.painter().add(page::tray_shape(tray));
-    let rect = tray.shrink2(vec2(INSET, 7.0));
-    let Some(portfolio) = store.portfolio() else {
-        no_assets(ui, cx, rect);
-        return;
-    };
-    let left = rect.left();
-    let top = rect.with_max_y(rect.top() + 34.0);
-    let layout = Layout::left_to_right(Align::Center);
-    let (name, shown) = match total(portfolio) {
-        Some(total) => ("총 자산", total),
-        None => ("보유 주식 평가금액", portfolio.value),
-    };
-    inside(ui, "assets", top, layout, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let title = text::line(ui, name, theme::semibold(15.0));
-        let (place, response) = ui.allocate_exact_size(title.size(), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
-        ui.painter().galley(place.min, title, theme::TEXT);
-        if portfolio.origin == Origin::Sample {
-            sample_tag(ui);
-        } else if portfolio.mode == TradeMode::Paper {
-            tag(ui, "모의투자", theme::MUTED);
-        }
-        if let Some(at) = portfolio.at {
-            let text = format!("{} 기준", format::ago(cx.now, at));
-            let galley = text::line(ui, &text, theme::regular(12.5));
-            let (place, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            ui.painter().galley(place.min, galley, theme::MUTED);
-        }
-        if icon_button(ui, Icon::Refresh, "새로 고침 (F5)", true).clicked() {
-            cx.send(Command::Refresh);
-        }
-        if *store.link(Source::Toss) == Link::Missing {
-            let connect = Button::new("내 토스증권 연결").icon(Icon::Key).small();
-            if connect.show(ui).clicked() {
-                cx.act(Act::Go(Page::Settings));
-            }
-        }
-    });
-    let currency = if state.in_dollars {
-        Currency::Usd
-    } else {
-        Currency::Krw
-    };
-    let bar = (rect.width() * 0.36).min(340.0);
-    let text = worth(portfolio, shown, currency, format::sum);
-    let room = rect.width() - bar - 150.0;
-    let number = text::fitted_number(ui, &text, theme::semibold, 38.0, 18.0, room);
-    let at = pos2(left, rect.top() + 65.0);
-    let end = text::put(ui.painter(), at, Align2::LEFT_CENTER, number, theme::TEXT);
-    let place = Rect::from_min_size(pos2(end.right() + 14.0, at.y - 15.0), vec2(110.0, 30.0));
-    if portfolio.usd_krw.is_some() {
-        inside(ui, "currency", place, Layout::default(), |ui| {
-            let choices = [
-                Choice::new(false, "원").named("원화로 보기"),
-                Choice::new(true, "$").named("달러로 보기"),
-            ];
-            segmented(ui, &mut state.in_dollars, &choices, 30.0, None);
-        });
-    }
-    let below = rect.with_min_y(rect.bottom() - 30.0);
-    let taken = changes(ui, portfolio, currency, below);
-    let place = Rect::from_min_max(
-        pos2(rect.right() - bar, rect.top() + 44.0),
-        pos2(rect.right(), rect.top() + 96.0),
-    );
-    parts(ui, portfolio, place);
-    if let Some(rate) = portfolio.usd_krw {
-        let text = format!("1달러 {}원", format::index(rate));
-        let galley = text::number(ui, &text, theme::semibold(13.0));
-        let at = pos2(rect.right(), rect.bottom() - 18.0);
-        // The market beside it names it, too.
-        if taken + 16.0 < at.x - galley.size().x {
-            text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::TEXT);
-        }
-    }
-}
-
-/// What to do as long as nothing is known about the money of the user.
-fn no_assets(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
-    let left = rect.left();
-    let width = rect.width().min(640.0);
-    let (title, text, action) = match cx.store.link(Source::Toss) {
-        Link::Missing => (
-            "내 토스증권을 연결해 주세요",
-            "연결하면 내 자산과 실시간 시세가 이 화면에 모입니다. 뉴스와 미국 공시는 지금도 볼 수 있습니다.",
-            "토스증권 연결",
-        ),
-        Link::Failed(why) => (
-            "토스증권에 연결하지 못했습니다",
-            why.as_str(),
-            "연결 설정 보기",
-        ),
-        Link::Connecting | Link::Connected => {
-            let font = theme::semibold(15.0);
-            let at = pos2(left, rect.top() + 17.0);
-            text::paint(ui, at, Align2::LEFT_CENTER, "총 자산", font, theme::TEXT);
-            let text = "계좌 정보를 받고 있습니다.";
-            let at = pos2(left + 64.0, at.y);
-            let font = theme::regular(12.5);
-            text::paint(ui, at, Align2::LEFT_CENTER, text, font, theme::MUTED);
-            skeleton(ui, pos2(left, rect.top() + 65.0), 280.0, 30.0);
-            let y = rect.bottom() - 18.0;
-            skeleton(ui, pos2(left, y), 160.0, 16.0);
-            skeleton(ui, pos2(left + 182.0, y), 200.0, 16.0);
-            return;
-        }
-    };
-    // All three with the same room above and below them.
-    const TITLE: f32 = 32.0;
-    const GAP: f32 = 12.0;
-    let words = text::wrapped(ui, text, theme::regular(14.0), width, 2);
-    let height = TITLE + words.size().y + GAP + theme::CONTROL_HEIGHT;
-    let top = rect.center().y - height / 2.0;
-    let font = theme::semibold(24.0);
-    let at = pos2(left, top + 13.0);
-    text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::TEXT);
-    let below = top + TITLE + words.size().y + GAP;
-    let at = pos2(left, top + TITLE);
-    ui.painter().galley(at, words, theme::MUTED);
-    let size = vec2(width, theme::CONTROL_HEIGHT);
-    let below = Rect::from_min_size(pos2(left, below), size);
-    let layout = Layout::left_to_right(Align::Min);
-    inside(ui, "connect", below, layout, |ui| {
-        let button = Button::new(action).icon(Icon::Key);
-        if button.emphasis(Emphasis::Primary).show(ui).clicked() {
-            cx.act(Act::Go(Page::Settings));
-        }
-    });
-}
-
-/// How the value changes, and what can be spent, as long as there is room. Returns where
-/// they end.
-fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) -> f32 {
-    const SPACE: f32 = 22.0;
-    type Show = fn(Currency, Decimal) -> String;
-    let texts = |ui: &Ui, signed: Show, plain: Show| {
-        let change = |name: &'static str, change: Money| {
-            let mut text = worth(portfolio, change, currency, signed);
-            if let Some(rate) = rate(portfolio, change, portfolio.value) {
-                text += &format!(" ({})", format::signed_percent(rate));
-            }
-            (name, text, Some(trend_of(portfolio, change)))
-        };
-        let mut all = vec![
-            change("오늘", portfolio.day_profit),
-            change("총 수익", portfolio.profit),
-        ];
-        // Never added up: Toss doesn't change won into dollars for an order.
-        let both = |cash: Money| {
-            let dollars = plain(Currency::Usd, cash.usd);
-            format!("{dollars} · {}", plain(Currency::Krw, cash.krw))
-        };
-        let cash = portfolio.cash.filter(|cash| !is_zero(*cash)).map(both);
-        let unknown = portfolio.cash.is_none().then(|| "알 수 없음".into());
-        all.extend(cash.or(unknown).map(|text| ("주문 가능", text, None)));
-        let widths = all
-            .iter()
-            .map(|(n, t, trend)| named_width(ui, n, t, *trend));
-        let width = widths.sum::<f32>() + SPACE * (all.len() - 1) as f32;
-        (all, width)
-    };
-    let (mut all, width) = texts(ui, format::signed_sum, format::sum);
-    if width > rect.width() {
-        (all, _) = texts(ui, format::signed_amount, format::amount);
-    }
-    let layout = Layout::left_to_right(Align::Min);
-    inside(ui, "changes", rect, layout, |ui| {
-        ui.spacing_mut().item_spacing.x = SPACE;
-        let mut end = rect.left();
-        for (name, text, trend) in all {
-            if end + named_width(ui, name, &text, trend) > rect.right() {
-                break;
-            }
-            end = named_value(ui, name, &text, trend).rect.right() + SPACE;
-        }
-        end
-    })
-}
-
-/// How the assets are spread, as one tube with a legend below it. Without the cash it is
-/// about the stocks alone, like the sum next to it.
-fn parts(ui: &mut Ui, portfolio: &Portfolio, rect: Rect) {
-    const COLORS: [Color32; 4] = [
-        Color32::from_rgb(0xe6, 0xe8, 0xed),
-        Color32::from_rgb(0xb9, 0xbb, 0xbf),
-        Color32::from_rgb(0x92, 0x94, 0x97),
-        Color32::from_rgb(0x75, 0x76, 0x79),
-    ];
-    let none = Decimal::ZERO;
-    let won = |krw, usd| in_krw(portfolio, Money { krw, usd });
-    let cash = portfolio.cash.unwrap_or_default();
-    let parts = [
-        ("미국", won(none, portfolio.value.usd)),
-        ("국내", won(portfolio.value.krw, none)),
-        ("달러", won(none, cash.usd)),
-        ("원화", won(cash.krw, none)),
-    ];
-    let mut shares = [0.0f32; 4];
-    for (share, (_, value)) in shares.iter_mut().zip(&parts) {
-        let Some(value) = value else { return };
-        *share = format::float(*value).max(0.0) as f32;
-    }
-    let total: f32 = shares.iter().sum();
-    if total <= 0.0 {
-        return;
-    }
-    let tube = rect.with_max_y(rect.top() + 12.0);
-    let painter = ui.painter();
-    let round = CornerRadius::from(6.0);
-    painter.rect_filled(tube.translate(vec2(0.0, 1.0)), round, theme::TRAY_LIP);
-    painter.rect_filled(tube, round, theme::TRAY_SHADE);
-    let mut left = tube.left();
-    for (i, share) in shares.iter().enumerate() {
-        let width = tube.width() * share / total;
-        if width < 0.5 {
-            continue;
-        }
-        let part = Rect::from_x_y_ranges(left..=left + width, tube.y_range());
-        let clip = part.shrink2(vec2(0.75, 0.0));
-        painter
-            .with_clip_rect(clip.intersect(painter.clip_rect()))
-            .rect_filled(tube.shrink(2.0), CornerRadius::from(4.0), COLORS[i]);
-        left += width;
-    }
-    let named: Vec<_> = (0..parts.len())
-        .filter(|i| shares[*i] / total >= 0.0005)
-        .map(|i| {
-            let text = format!("{} {:.0}%", parts[i].0, shares[i] / total * 100.0);
-            (i, text::number(ui, &text, theme::regular(12.5)))
-        })
-        .collect();
-    // In one line, or in two columns.
-    const MARK: f32 = 13.0;
-    const SPACE: f32 = 14.0;
-    let widths = named.iter().map(|(_, text)| MARK + text.size().x + SPACE);
-    let is_one_line = widths.sum::<f32>() - SPACE <= rect.width();
-    let mut x = rect.left();
-    for (n, (i, text)) in named.into_iter().enumerate() {
-        let (at, row) = if is_one_line {
-            (x, 0)
-        } else {
-            (rect.left() + (n % 2) as f32 * rect.width() / 2.0, n / 2)
-        };
-        let y = tube.bottom() + 18.0 + row as f32 * 18.0;
-        x += MARK + text.size().x + SPACE;
-        painter.circle_filled(pos2(at + 4.0, y), 4.0, COLORS[i]);
-        let at = pos2(at + MARK, y);
-        text::put(painter, at, Align2::LEFT_CENTER, text, theme::MUTED);
-    }
-}
-
-/// The closes of the last days for a small line.
-pub(super) fn closes(store: &Store, symbol: &Symbol, count: usize) -> Vec<f32> {
-    let key = (symbol.clone(), Interval::Day);
-    let candles = store.candles.get(&key).map_or(&[][..], |(c, _)| c);
-    let start = candles.len().saturating_sub(count);
-    candles[start..]
-        .iter()
-        .map(|c| format::float(c.close) as f32)
-        .collect()
-}
-
 /// Money in one currency.
 fn money_in(currency: Currency, value: Decimal) -> Money {
     let none = Decimal::ZERO;
@@ -406,557 +172,872 @@ fn money_in(currency: Currency, value: Decimal) -> Money {
     }
 }
 
-fn holdings(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    const ROW: f32 = 54.0;
-    let Some(portfolio) = cx.store.portfolio() else {
-        return;
+/// How much there is, and how it has changed.
+fn account(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, portfolio: &Portfolio) {
+    let is_sample = portfolio.origin == Origin::Sample;
+    let (label, shown) = match total(portfolio) {
+        Some(total) => ("총 자산", total),
+        None => ("보유 주식 평가금액", portfolio.value),
     };
-    page::tray(ui, 180.0, |ui| {
-        let is_sample = portfolio.origin == Origin::Sample;
-        let title = format!("보유 종목 {}", portfolio.holdings.len());
-        page::heading(ui, &title, is_sample, |ui| {
-            let choices = [
-                Choice::new(None, "전체").named("모든 보유 종목"),
-                Choice::new(Some(Country::Us), "미국").named("미국 보유 종목"),
-                Choice::new(Some(Country::Kr), "국내").named("국내 보유 종목"),
-            ];
-            segmented(ui, &mut state.country, &choices, 30.0, None);
+    let mut about = Vec::new();
+    if !is_sample {
+        if portfolio.mode == TradeMode::Paper {
+            about.push("모의투자".to_owned());
+        }
+        let at = portfolio.at;
+        about.extend(at.map(|at| format!("{} 기준", format::ago(cx.now, at))));
+    }
+    let currency = state.currency();
+    let around = page::hero(
+        ui,
+        grid,
+        &Hero {
+            label,
+            about: &about.join(" · "),
+            is_sample,
+            number: &worth(portfolio, shown, currency, format::sum),
+            taken: 250.0,
+        },
+    );
+    let layout = Layout::left_to_right(Align::Center);
+    inside(ui, "refresh", around.above, layout, |ui| {
+        if icon_button(ui, Icon::Refresh, "새로 고침 (F5)", true).clicked() {
+            cx.send(Command::Refresh);
+        }
+    });
+    let mut end = around.above;
+    if portfolio.usd_krw.is_some() {
+        let choices = [
+            Choice::new(false, "원화").named("원화로 보기"),
+            Choice::new(true, "달러").named("달러로 보기"),
+        ];
+        words(
+            ui,
+            "currency",
+            (end, Align::Max),
+            &mut state.in_dollars,
+            &choices,
+        );
+        end.max.x -= 104.0;
+    }
+    if *cx.store.link(Source::Toss) == Link::Missing {
+        let layout = Layout::right_to_left(Align::Center);
+        inside(ui, "connect", end, layout, |ui| {
+            if more(ui, "내 토스증권 연결", "내 토스증권 연결").clicked() {
+                cx.act(Act::Go(Page::Settings));
+            }
         });
-        let in_country = |country: Country| {
-            let mut list: Vec<&Holding> = portfolio
-                .holdings
-                .iter()
-                .filter(|h| h.country == country && state.country.is_none_or(|c| c == country))
-                .collect();
-            list.sort_by(|a, b| b.value.cmp(&a.value).then(a.symbol.cmp(&b.symbol)));
-            list
-        };
-        let groups = [Country::Us, Country::Kr].map(|country| (country, in_country(country)));
-        if groups.iter().all(|(_, list)| list.is_empty()) {
-            let text = if portfolio.holdings.is_empty() {
-                "아직 보유한 종목이 없습니다."
-            } else {
-                "이 시장에서 보유한 종목이 없습니다."
-            };
-            page::empty(ui, 120.0, Icon::Stock, text, None);
+    }
+    let mut below = around.below;
+    if state.past.is_some() {
+        let choices = [(1, "1개월"), (3, "3개월"), (6, "6개월")]
+            .map(|(months, name)| Choice::new(months, name));
+        words(
+            ui,
+            "months",
+            (below, Align::Max),
+            &mut state.months,
+            &choices,
+        );
+        below.max.x -= 190.0;
+    }
+    changes(ui, portfolio, currency, below);
+}
+
+/// What to do as long as nothing is known about the money of the user.
+fn no_account(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
+    let (title, text, action) = match cx.store.link(Source::Toss) {
+        Link::Missing => (
+            "내 토스증권을 연결해 주세요",
+            "연결하면 내 자산과 실시간 시세가 이 화면에 모입니다. 뉴스와 미국 공시는 지금도 볼 수 있습니다.",
+            "토스증권 연결",
+        ),
+        Link::Failed(why) => (
+            "토스증권에 연결하지 못했습니다",
+            why.as_str(),
+            "연결 설정 보기",
+        ),
+        Link::Connecting | Link::Connected => {
+            let waiting = page::waiting(ui, grid, "총 자산", "계좌 정보를 받고 있습니다.", 0.0);
+            let y = waiting.below.center().y;
+            skeleton(ui, pos2(waiting.below.left(), y), 180.0, 16.0);
+            skeleton(ui, pos2(waiting.below.left() + 208.0, y), 220.0, 16.0);
             return;
         }
-        let total = total(portfolio).and_then(|total| in_krw(portfolio, total));
-        let about = About {
-            portfolio,
-            in_dollars: state.in_dollars,
+    };
+    if page::invitation(ui, grid, "총 자산", [title, text], action) {
+        cx.act(Act::Go(Page::Settings));
+    }
+}
+
+/// How the value changes, as long as there is room.
+fn changes(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, rect: Rect) {
+    const SPACE: f32 = 28.0;
+    let texts = |ui: &Ui, show: fn(Currency, Decimal) -> String| {
+        let change = |name: &'static str, change: Money| {
+            // The arrow says which way it goes.
+            let trend = trend_of(portfolio, change);
+            let size = match trend {
+                Trend::Flat => change,
+                _ => Money {
+                    krw: change.krw.abs(),
+                    usd: change.usd.abs(),
+                },
+            };
+            let size = match convert(portfolio, change, currency) {
+                Some(value) => show(currency, value.abs()),
+                None => worth(portfolio, size, currency, show),
+            };
+            let rate = rate(portfolio, change, portfolio.value);
+            let rate = rate.map(|rate| format::percent_fine(rate.abs()));
+            let parts: Vec<String> = [size].into_iter().chain(rate).collect();
+            (name, parts.join(" · "), trend)
         };
-        columns_of_holdings(ui);
-        let are_both = groups.iter().all(|(_, list)| !list.is_empty());
-        for (country, list) in &groups {
-            if are_both {
-                group_of_holdings(ui, &about, *country, list);
+        let all = [
+            change("오늘", portfolio.day_profit),
+            change("총 수익", portfolio.profit),
+        ];
+        let widths = all.iter();
+        let widths = widths.map(|(name, text, trend)| named_width(ui, name, text, Some(*trend)));
+        let width = widths.sum::<f32>() + SPACE;
+        (all, width)
+    };
+    let (mut all, width) = texts(ui, format::sum);
+    if width > rect.width() {
+        (all, _) = texts(ui, format::amount);
+    }
+    let layout = Layout::left_to_right(Align::Center);
+    inside(ui, "changes", rect, layout, |ui| {
+        ui.spacing_mut().item_spacing.x = SPACE;
+        let mut end = rect.left();
+        for (name, text, trend) in all {
+            if end + named_width(ui, name, &text, Some(trend)) > rect.right() {
+                break;
             }
-            page::rows(ui, list.len(), ROW, |ui, i| {
-                let holding = list[i];
-                let name = format!("{} 상세 보기", holding.name);
-                let response = page::row(ui, &holding.symbol, ROW, &name, |ui, rect, _| {
-                    let value = in_krw(portfolio, money_in(holding.currency, holding.value));
-                    let share = value.zip(total).and_then(|(part, total)| {
-                        (total > Decimal::ZERO)
-                            .then(|| part.checked_div(total))
-                            .flatten()
-                    });
-                    holding_row(ui, cx.store, rect, holding, &about, share);
-                });
-                if response.clicked() {
-                    cx.act(Act::Open(holding.symbol.clone()));
-                }
-            });
+            end = named_value(ui, name, &text, Some(trend)).rect.right() + SPACE;
         }
-        ui.add_space(8.0);
     });
 }
 
-/// The sums of a market above its stocks, in the same columns and the same currency.
-fn group_of_holdings(ui: &mut Ui, about: &About, country: Country, list: &[&Holding]) {
-    const HEIGHT: f32 = 36.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    let band = rect.shrink2(vec2(10.0, 2.0));
-    ui.painter().rect_filled(
-        band,
-        CornerRadius::from(9.0),
-        theme::SUNK.gamma_multiply(0.75),
-    );
-    let rect = rect.shrink2(vec2(INSET, 0.0));
-    let (ends, _) = holding_columns(rect.width());
-    let y = rect.center().y;
-    let currency = country.currency();
-    let name = match country {
-        Country::Us => "미국",
-        Country::Kr => "국내",
-    };
-    let text = format!("{name} {}종목", list.len());
-    let at = pos2(rect.left(), y);
-    let font = theme::semibold(13.0);
-    text::paint_number(ui, at, Align2::LEFT_CENTER, &text, font, theme::TEXT);
-    let add = |part: fn(&Holding) -> Decimal| {
-        list.iter()
-            .map(|h| part(h))
-            .fold(Decimal::ZERO, Decimal::saturating_add)
-    };
-    let (value, profit, day) = (add(|h| h.value), add(|h| h.profit), add(|h| h.day_profit));
-    let x = ends.map(|end| rect.left() + rect.width() * end);
-    let right = Align2::RIGHT_CENTER;
-    let (text, _) = about.sums(currency, day, format::signed_sum);
-    let text = format!("오늘 {text}");
-    let trend = Trend::of(day.round_dp(2));
-    let room = rect.width() * (ends[0] - 0.24);
-    let galley = text::fitted_number(ui, &text, theme::regular, 12.5, 10.0, room);
-    text::put(ui.painter(), pos2(x[0], y), right, galley, trend.text());
-    let (text, _) = about.sums(currency, value, format::sum);
-    let room = x[1] - x[0] - 14.0;
-    let galley = text::fitted_number(ui, &text, theme::semibold, 13.0, 10.0, room);
-    text::put(ui.painter(), pos2(x[1], y), right, galley, theme::TEXT);
-    let (text, _) = about.sums(currency, profit, format::signed_sum);
-    let trend = Trend::of(profit.round_dp(2));
-    let room = x[2] - x[1] - 30.0;
-    let galley = text::fitted_number(ui, &text, theme::semibold, 13.0, 10.0, room);
-    text::put(ui.painter(), pos2(x[2], y), right, galley, trend.text());
+// --- The curve ---------------------------------------------------------------
+
+/// What the stocks and the cash of now were worth before, and what that was made from.
+struct Past {
+    key: Key,
+    /// Nothing if somebody doesn't know enough about the past.
+    values: Vec<(NaiveDate, f64)>,
+    /// Whether the exchange rates of those days are known.
+    has_rates: bool,
 }
 
-/// What the name of a holding takes of its row.
-const NAME: f32 = 0.27;
-const LINE_GAP: f32 = 12.0;
+#[derive(Clone, PartialEq)]
+struct Key {
+    in_dollars: bool,
+    value: Money,
+    cash: Option<Money>,
+    rate: Option<Decimal>,
+    /// The numbers of candles and of exchange rates.
+    known: Vec<usize>,
+}
 
-/// Right ends of price, value and profit, and whether a small line fits.
-fn holding_columns(width: f32) -> ([f32; 3], bool) {
-    if width >= 740.0 {
-        ([0.56, 0.79, 1.0], true)
+/// Finds out how the value of what is there now has changed. Returns whether that is known for
+/// every single stock.
+fn past(store: &Store, state: &mut State, portfolio: &Portfolio) -> bool {
+    let candles = portfolio.holdings.iter().map(|h| {
+        let key = (h.symbol.clone(), Interval::Day);
+        store
+            .candles
+            .get(&key)
+            .map_or(0, |(candles, _)| candles.len())
+    });
+    let rates = store.indicators.iter().find(|i| i.id == "USDKRW");
+    let rates = rates.map_or(&[][..], |i| &i.history);
+    let key = Key {
+        in_dollars: state.in_dollars,
+        value: portfolio.value,
+        cash: portfolio.cash,
+        rate: portfolio.usd_krw,
+        known: candles.chain([rates.len()]).collect(),
+    };
+    if state.past.as_ref().is_none_or(|past| past.key != key) {
+        let values = values(store, portfolio, rates, state.currency());
+        let first = values.first().map(|(day, _)| *day);
+        state.past = Some(Past {
+            has_rates: covers(rates, first),
+            values,
+            key,
+        });
+    }
+    let has = state
+        .past
+        .as_ref()
+        .is_some_and(|past| past.values.len() > 2);
+    if !has {
+        state.past = None;
+    }
+    has
+}
+
+/// Whether there is a rate for that day, or nearly.
+fn covers(rates: &[(NaiveDate, f32)], day: Option<NaiveDate>) -> bool {
+    const WEEK: i64 = 7;
+    let first = rates.first().map(|(day, _)| *day);
+    first
+        .zip(day)
+        .is_some_and(|(first, day)| (first - day).num_days() <= WEEK)
+}
+
+/// The value of today's stocks and cash by day. Empty if one of them has no candles.
+fn values(
+    store: &Store,
+    portfolio: &Portfolio,
+    rates: &[(NaiveDate, f32)],
+    currency: Currency,
+) -> Vec<(NaiveDate, f64)> {
+    let mut stocks = Vec::new();
+    for holding in &portfolio.holdings {
+        let key = (holding.symbol.clone(), Interval::Day);
+        let candles = store
+            .candles
+            .get(&key)
+            .map_or(&[][..], |(candles, _)| candles);
+        let closes: Vec<(NaiveDate, f64)> = candles
+            .iter()
+            .map(|c| (c.at.date_naive(), format::float(c.close)))
+            .collect();
+        if closes.len() < 2 {
+            return Vec::new();
+        }
+        stocks.push((holding, closes));
+    }
+    // From the day on from which all of them are known.
+    let starts = stocks.iter().map(|(_, closes)| closes[0].0);
+    let Some(start) = starts.max() else {
+        return Vec::new();
+    };
+    let days: BTreeSet<NaiveDate> = stocks
+        .iter()
+        .flat_map(|(_, closes)| closes.iter().map(|(day, _)| *day))
+        .filter(|day| *day >= start)
+        .collect();
+    let needs_rate = {
+        let cash = portfolio.cash.unwrap_or_default();
+        let all = sum(portfolio.value, cash);
+        match currency {
+            Currency::Krw => !all.usd.is_zero(),
+            Currency::Usd => !all.krw.is_zero(),
+        }
+    };
+    let now = portfolio.usd_krw.map(format::float);
+    if needs_rate && now.is_none() {
+        return Vec::new();
+    }
+    let has_rates = covers(rates, Some(start));
+    let rate = |day: NaiveDate| {
+        let before = rates.partition_point(|(other, _)| *other <= day).max(1) - 1;
+        let known = rates.get(before).map(|(_, rate)| f64::from(*rate));
+        known.filter(|_| has_rates).or(now).unwrap_or(1.0)
+    };
+    let cash = portfolio.cash.unwrap_or_default();
+    let cash = [cash.krw, cash.usd].map(format::float);
+    let mut next = vec![0; stocks.len()];
+    let mut all: Vec<(NaiveDate, f64)> = Vec::with_capacity(days.len());
+    for day in days {
+        let [mut won, mut dollars] = cash;
+        for ((holding, closes), next) in stocks.iter().zip(&mut next) {
+            // One market may rest while the other one trades.
+            while *next + 1 < closes.len() && closes[*next + 1].0 <= day {
+                *next += 1;
+            }
+            let value = format::float(holding.quantity) * closes[*next].1;
+            match holding.currency {
+                Currency::Krw => won += value,
+                Currency::Usd => dollars += value,
+            }
+        }
+        let rate = rate(day);
+        all.push((
+            day,
+            match currency {
+                Currency::Krw => won + dollars * rate,
+                Currency::Usd => dollars + won / rate,
+            },
+        ));
+    }
+    // It ends with the sum above it, whatever the last candle says.
+    let whole = sum(portfolio.value, portfolio.cash.unwrap_or_default());
+    if let (Some(last), Some(value)) = (all.last_mut(), convert(portfolio, whole, currency)) {
+        last.1 = format::float(value);
+    }
+    all
+}
+
+/// The way of the value to the big number above.
+fn way(ui: &mut Ui, state: &State, height: f32) {
+    let Some(past) = &state.past else { return };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let currency = state.currency();
+    let id = ui.id().with(("way", state.in_dollars));
+    let note = if past.has_rates {
+        "지금 가진 수량 기준"
     } else {
-        ([0.53, 0.77, 1.0], false)
+        "지금 가진 수량과 환율 기준"
+    };
+    let value = Curve {
+        name: "총 자산이 걸어온 길, 지금 가진 수량 기준",
+        values: &past.values,
+        count: curve::since(&past.values, state.months),
+        write: &|value| {
+            format::sum(
+                currency,
+                Decimal::from_f64_retain(value).unwrap_or_default(),
+            )
+        },
+        scale: None,
+        note,
+    };
+    curve(ui, id, rect, &value);
+}
+
+// --- Beside it ---------------------------------------------------------------
+
+/// What can be spent. Never added up: Toss doesn't change won into dollars for an order.
+fn cash(ui: &mut Ui, portfolio: &Portfolio, grid: &Grid) {
+    const ROW: f32 = 40.0;
+    let top = ui.cursor().top();
+    page::section(ui, "주문 가능", |_| {});
+    let sums = [Currency::Usd, Currency::Krw];
+    for (name, currency) in ["달러", "원화"].into_iter().zip(sums) {
+        let size = vec2(ui.available_width(), ROW);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        let cash = portfolio.cash.map(|cash| cash.of(currency));
+        let text = cash.map_or("알 수 없음".into(), |cash| format::sum(currency, cash));
+        response.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Label, true, format!("주문 가능 {name} {text}"))
+        });
+        let at = rect.left_center() + vec2(0.0, 2.0);
+        let left = Align2::LEFT_CENTER;
+        let font = theme::regular(15.0);
+        let end = text::paint(ui, at, left, name, font, theme::MUTED);
+        let room = rect.right() - end.right() - 16.0;
+        let size = if cash.is_some() { 26.0 } else { 16.0 };
+        let galley = text::fitted_number(ui, &text, theme::semibold, size, 12.0, room);
+        let at = rect.right_center();
+        text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, theme::TEXT);
+    }
+    // As high as the lines beside it.
+    let missing = top + page::hero_height(grid) - ui.cursor().top();
+    ui.add_space(missing.max(0.0));
+}
+
+/// How the assets are spread. Without the cash it is about the stocks alone, like the sum next
+/// to it.
+fn spread(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, height: f32) {
+    const TINTS: [Color32; 4] = [
+        Color32::from_rgb(0x30, 0x31, 0x35),
+        Color32::from_rgb(0x70, 0x71, 0x77),
+        Color32::from_rgb(0x9c, 0x9c, 0xa1),
+        Color32::from_rgb(0xee, 0xed, 0xea),
+    ];
+    const ROW: f32 = 36.0;
+    let top = ui.cursor().top();
+    page::section(ui, "구성", |_| {});
+    let none = Decimal::ZERO;
+    let cash = portfolio.cash.unwrap_or_default();
+    let parts = [
+        ("미국 주식", none, portfolio.value.usd, Some(Country::Us)),
+        ("국내 주식", portfolio.value.krw, none, Some(Country::Kr)),
+        ("달러", none, cash.usd, None),
+        ("원화", cash.krw, none, None),
+    ];
+    let parts = parts.map(|(name, krw, usd, country)| (name, Money { krw, usd }, country));
+    let won = parts.map(|(_, money, _)| in_krw(portfolio, money));
+    let known: Option<Vec<f32>> = won
+        .into_iter()
+        .map(|won| Some(format::float(won?).max(0.0) as f32))
+        .collect();
+    let whole = known
+        .as_ref()
+        .map_or(0.0, |known| known.iter().sum::<f32>());
+    if whole <= 0.0 {
+        let text = if known.is_some() {
+            "아직 자산이 없습니다."
+        } else {
+            "환율을 몰라서 비중을 계산하지 못합니다."
+        };
+        page::empty(ui, text, None);
+    }
+    let shares: Vec<f32> = known.into_iter().flatten().map(|v| v / whole).collect();
+    if whole > 0.0 {
+        ui.add_space(8.0);
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+        ui.add_space(10.0);
+        let mut left = bar.left();
+        for (share, tint) in shares.iter().zip(TINTS) {
+            let right = left + share * bar.width();
+            // A gap between two parts, and the round ends of the bar.
+            let part = Rect::from_x_y_ranges(left..=(right - 2.0).max(left), bar.y_range());
+            let painter = ui.painter();
+            let clipped = painter.with_clip_rect(part.intersect(painter.clip_rect()));
+            clipped.rect_filled(bar.with_max_x(bar.right() - 2.0), 4.0, tint);
+            left = right;
+        }
+        for (i, share) in shares.iter().enumerate() {
+            if *share < 0.0005 {
+                continue;
+            }
+            let (name, money, country) = parts[i];
+            let size = vec2(ui.available_width(), ROW);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            let text = format!("{:.0}%", share * 100.0);
+            response.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Label, true, format!("{name} {text}"))
+            });
+            let y = rect.center().y;
+            let dot = pos2(rect.left() + 4.0, y);
+            ui.painter().circle_filled(dot, 4.0, TINTS[i]);
+            let at = pos2(rect.left() + 18.0, y);
+            let font = theme::regular(15.0);
+            text::paint(ui, at, Align2::LEFT_CENTER, name, font, theme::TEXT);
+            let font = theme::semibold(15.0);
+            let at = rect.right_center();
+            text::paint_number(ui, at, Align2::RIGHT_CENTER, &text, font, theme::TEXT);
+            menus::explain(&response, 300.0, |ui| {
+                part(ui, portfolio, currency, name, money, country);
+            });
+        }
+    }
+    let missing = top + height - ui.cursor().top();
+    ui.add_space(missing.max(0.0));
+}
+
+/// What a part of the assets is worth, and how the stocks in it have changed.
+fn part(
+    ui: &mut Ui,
+    portfolio: &Portfolio,
+    currency: Currency,
+    name: &str,
+    money: Money,
+    country: Option<Country>,
+) {
+    text::title(ui, name);
+    let value = worth(portfolio, money, currency, format::sum);
+    page::fact(ui, "금액", &value, theme::TEXT);
+    let Some(country) = country else { return };
+    let holdings = || portfolio.holdings.iter().filter(|h| h.country == country);
+    let add = |part: fn(&Holding) -> Decimal| {
+        let all = holdings().map(part);
+        money_in(
+            country.currency(),
+            all.fold(Decimal::ZERO, Decimal::saturating_add),
+        )
+    };
+    page::fact(
+        ui,
+        "종목",
+        &format!("{}개", holdings().count()),
+        theme::TEXT,
+    );
+    for (name, change) in [
+        ("오늘", add(|h| h.day_profit)),
+        ("총 수익", add(|h| h.profit)),
+    ] {
+        let text = worth(portfolio, change, currency, format::signed_sum);
+        let color = trend_of(portfolio, change).text();
+        page::fact(ui, name, &text, color);
     }
 }
 
-fn columns_of_holdings(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    let rect = rect.shrink2(vec2(INSET, 0.0));
-    let (ends, has_line) = holding_columns(rect.width());
-    let y = rect.center().y - 3.0;
-    let font = || theme::regular(12.0);
-    let at = pos2(rect.left(), y);
-    text::paint(ui, at, Align2::LEFT_CENTER, "종목", font(), theme::QUIET);
-    if has_line {
-        let at = pos2(rect.left() + rect.width() * NAME + LINE_GAP, y);
-        text::paint(ui, at, Align2::LEFT_CENTER, "30일", font(), theme::QUIET);
-    }
-    for (end, name) in ends.into_iter().zip(["현재가", "평가 금액", "수익"]) {
-        let at = pos2(rect.left() + rect.width() * end, y);
-        text::paint(ui, at, Align2::RIGHT_CENTER, name, font(), theme::QUIET);
+// --- The stocks --------------------------------------------------------------
+
+/// What a column of the table tells. They stand in this order.
+#[derive(Clone, Copy, PartialEq)]
+enum Cell {
+    Quantity,
+    Average,
+    Price,
+    Today,
+    Value,
+    Share,
+    Profit,
+    Rate,
+}
+
+/// Where the columns of the table are. Numbers stand at their right ends.
+struct Table {
+    name: Rangef,
+    /// Right ends and widths.
+    cells: Vec<(Cell, f32, f32)>,
+    /// Whether the market stands in front of its first stock.
+    has_country: bool,
+}
+
+impl Table {
+    const COUNTRY: f32 = 52.0;
+
+    fn of(rect: Rect) -> Self {
+        use Cell::*;
+        const SMALL: [(Cell, f32); 6] = [
+            (Price, 92.0),
+            (Today, 76.0),
+            (Value, 116.0),
+            (Profit, 110.0),
+            (Rate, 72.0),
+            (Quantity, 0.0),
+        ];
+        const USUAL: [(Cell, f32); 6] = [
+            (Quantity, 60.0),
+            (Price, 106.0),
+            (Today, 84.0),
+            (Value, 132.0),
+            (Profit, 122.0),
+            (Rate, 78.0),
+        ];
+        const WIDE: [(Cell, f32); 8] = [
+            (Quantity, 72.0),
+            (Average, 106.0),
+            (Price, 106.0),
+            (Today, 84.0),
+            (Value, 138.0),
+            (Share, 66.0),
+            (Profit, 132.0),
+            (Rate, 78.0),
+        ];
+        let width = rect.width();
+        let (list, has_country): (&[(Cell, f32)], bool) = match width {
+            w if w < 740.0 => (&SMALL[..5], false),
+            w if w < 990.0 => (&USUAL, true),
+            _ => (&WIDE, true),
+        };
+        let mut right = rect.right();
+        let mut cells = Vec::new();
+        for (cell, width) in list.iter().rev() {
+            cells.push((*cell, right, *width));
+            right -= width;
+        }
+        let left = rect.left() + if has_country { Self::COUNTRY } else { 0.0 };
+        Self {
+            name: Rangef::new(left, right),
+            cells,
+            has_country,
+        }
     }
 }
 
-/// How sums are shown.
+/// What the rows of the table are about.
 struct About<'a> {
     portfolio: &'a Portfolio,
     in_dollars: bool,
+    /// Everything there is, in won.
+    whole: Option<Decimal>,
 }
 
 impl About<'_> {
-    /// A sum in the currency that the user wants to see, and in the other one.
-    fn sums(
+    /// A sum in the currency that the user wants to see, if it can be told in that.
+    fn sum(
         &self,
         currency: Currency,
         value: Decimal,
         show: fn(Currency, Decimal) -> String,
-    ) -> (String, Option<String>) {
-        let own = show(currency, value);
-        if currency == Currency::Krw {
-            return (own, None);
+    ) -> String {
+        if currency == Currency::Usd && !self.in_dollars {
+            let won = in_krw(self.portfolio, money_in(currency, value));
+            if let Some(won) = won {
+                return show(Currency::Krw, won.round());
+            }
         }
-        let won = in_krw(self.portfolio, money_in(currency, value));
-        match won.map(|won| show(Currency::Krw, won.round())) {
-            Some(won) if self.in_dollars => (own, Some(won)),
-            Some(won) => (won, Some(own)),
-            None => (own, None),
-        }
+        show(currency, value)
+    }
+
+    /// The share of a holding in all there is.
+    fn share(&self, holding: &Holding) -> Option<Decimal> {
+        let value = in_krw(self.portfolio, money_in(holding.currency, holding.value))?;
+        let whole = self.whole.filter(|whole| *whole > Decimal::ZERO)?;
+        value.checked_div(whole)
     }
 }
 
-fn holding_row(
-    ui: &mut Ui,
-    store: &Store,
-    rect: Rect,
-    h: &Holding,
-    about: &About,
-    share: Option<Decimal>,
-) {
-    let (ends, has_line) = holding_columns(rect.width());
-    let x = ends.map(|end| rect.left() + rect.width() * end);
-    let (first, second) = (rect.center().y - 9.5, rect.center().y + 10.0);
-    let small = || theme::regular(12.5);
-    let strong = || theme::semibold(14.0);
-    let right = Align2::RIGHT_CENTER;
-
-    let name_end = rect.left() + rect.width() * if has_line { NAME } else { 0.30 };
-    let width = name_end - rect.left();
-    let at = pos2(rect.left(), first);
-    text::paint_elided(ui, at, width, &h.name, strong(), theme::TEXT);
-    let owned = format!(
-        "{} · 평균 {}",
-        format::shares(h.quantity),
-        format::money(h.currency, h.average_price)
-    );
-    let at = pos2(rect.left(), second);
-    text::paint_elided(ui, at, width, &owned, small(), theme::QUIET);
-
-    let day = Trend::of(h.day_rate.round_dp(4));
-    if has_line {
-        let line = Rect::from_min_max(
-            pos2(name_end + LINE_GAP, rect.top() + 15.0),
-            pos2(name_end + 80.0, rect.bottom() - 15.0),
-        );
-        let values = closes(store, &h.symbol, 30);
-        spark::line(ui.painter(), line, &values);
-    }
-    let text = format::money(h.currency, h.price);
-    let room = x[0] - name_end - if has_line { 88.0 } else { 8.0 };
-    let galley = text::fitted_number(ui, &text, theme::semibold, 14.0, 10.0, room);
-    text::put(ui.painter(), pos2(x[0], first), right, galley, theme::TEXT);
-    let text = format::signed_percent(h.day_rate);
-    paint_change(ui, pos2(x[0], second), right, &text, day, 12.5);
-
-    let room = x[1] - x[0] - 16.0;
-    let (value, other) = about.sums(h.currency, h.value, format::sum);
-    let galley = text::fitted_number(ui, &value, theme::semibold, 14.0, 10.0, room);
-    text::put(ui.painter(), pos2(x[1], first), right, galley, theme::TEXT);
-    let share = share.map(|share| format!("비중 {}", format::percent(share)));
-    let parts: Vec<String> = other.into_iter().chain(share).collect();
-    let text = parts.join(" · ");
-    let galley = text::fitted_number(ui, &text, theme::regular, 12.5, 9.5, room);
-    text::put(
-        ui.painter(),
-        pos2(x[1], second),
-        right,
-        galley,
-        theme::QUIET,
-    );
-
-    let profit = Trend::of(h.profit_rate.round_dp(4));
-    let room = x[2] - x[1] - 16.0;
-    let (value, _) = about.sums(h.currency, h.profit, format::signed_sum);
-    let galley = text::fitted_number(ui, &value, theme::semibold, 14.0, 10.0, room);
-    text::put(
-        ui.painter(),
-        pos2(x[2], first),
-        right,
-        galley,
-        profit.text(),
-    );
-    let text = format::signed_percent(h.profit_rate);
-    paint_change(ui, pos2(x[2], second), right, &text, profit, 12.5);
-}
-
-/// What is about America comes first, then the exchange rate, then Korea.
-fn rank(indicator: &Indicator) -> u8 {
-    match indicator.id.as_str() {
-        "USDKRW" => 1,
-        id if id.starts_with("KOSPI") || id.starts_with("KOSDAQ") => 2,
-        id if id.starts_with("KR") => 3,
-        _ => 0,
-    }
-}
-
-/// Whether the markets trade, indices, the exchange rate and bond yields.
-fn market(ui: &mut Ui, cx: &mut Cx) {
-    const TILE: f32 = 78.0;
-    let store = cx.store;
-    page::tray(ui, 148.0, |ui| {
-        let is_sample = store.indicators.iter().any(|i| i.origin == Origin::Sample);
-        page::heading(ui, "시장", is_sample, |_| {});
-        sessions(ui, cx);
-        if store.indicators.is_empty() {
-            let text = "지수와 환율을 기다리고 있습니다.";
-            page::empty(ui, 100.0, Icon::Clock, text, None);
-            return;
+fn holdings(ui: &mut Ui, cx: &mut Cx, state: &State, portfolio: &Portfolio) {
+    const ROW: f32 = 46.0;
+    let list = |country: Country| {
+        let all = portfolio.holdings.iter();
+        let mut list: Vec<&Holding> = all.filter(|h| h.country == country).collect();
+        list.sort_by(|a, b| b.value.cmp(&a.value).then(a.symbol.cmp(&b.symbol)));
+        list
+    };
+    let all = [list(Country::Us), list(Country::Kr)].concat();
+    let count = all.len();
+    let about = if count > 6 {
+        format!("{count}개")
+    } else {
+        String::new()
+    };
+    let top = ui.cursor().top();
+    page::section_about(ui, "내 종목", &about, false, |_| {});
+    if all.is_empty() {
+        let text = "아직 가진 종목이 없습니다.";
+        if page::empty(ui, text, Some("종목 찾기")) {
+            cx.act(Act::Search);
         }
-        let mut list: Vec<&Indicator> = store.indicators.iter().collect();
-        list.sort_by_key(|i| rank(i));
-        let rows = list.len().div_ceil(2);
-        let size = vec2(ui.available_width(), rows as f32 * TILE + 4.0);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let rect = rect.shrink2(vec2(INSET, 0.0));
-        let width = (rect.width() - 20.0) / 2.0;
-        for (i, indicator) in list.into_iter().enumerate() {
-            let at = vec2((i % 2) as f32 * (width + 20.0), (i / 2) as f32 * TILE);
-            let tile = Rect::from_min_size(rect.min + at, vec2(width, TILE - 12.0));
-            indicator_tile(ui, tile, indicator);
-        }
-    });
-}
-
-/// America trades nearly around the clock, so its session matters most.
-fn sessions(ui: &mut Ui, cx: &Cx) {
-    let of = |country: Country| cx.store.hours.iter().find(move |h| h.country == country);
-    let known = [("미국", of(Country::Us)), ("국내", of(Country::Kr))];
-    if known.iter().all(|(_, hours)| hours.is_none()) {
         return;
     }
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    let mut x = rect.left() + INSET;
-    let y = rect.top() + 9.0;
-    for (name, hours) in known {
-        let Some(hours) = hours else { continue };
-        // Full while the exchange is open, a ring while only the trade around it goes on.
-        let dot = pos2(x + 3.5, y);
-        match hours.session {
-            Session::Regular => ui.painter().circle_filled(dot, 3.5, theme::TEXT),
-            Session::Closed => ui.painter().circle_filled(dot, 3.0, theme::FAINT),
-            Session::Day | Session::Pre | Session::After => {
-                let line = Stroke::new(1.5, theme::TEXT);
-                ui.painter().circle_stroke(dot, 3.0, line)
-            }
+    let head = Rect::from_min_size(
+        pos2(ui.cursor().left(), top),
+        vec2(ui.available_width(), 20.0),
+    );
+    let table = Table::of(head);
+    for (cell, right, _) in &table.cells {
+        let name = match cell {
+            Cell::Quantity | Cell::Profit => continue,
+            Cell::Average => "평균 단가",
+            Cell::Price => "현재가",
+            Cell::Today => "오늘",
+            Cell::Value => "평가금액",
+            Cell::Share => "비중",
+            Cell::Rate => "수익",
         };
-        let text = format!("{name} {}", stock::session_text(hours, cx.now));
-        let at = pos2(x + 13.0, y);
-        let room = rect.right() - INSET - at.x;
-        let font = theme::regular(12.5);
-        let (place, _) = text::paint_elided(ui, at, room, &text, font, theme::MUTED);
-        x = place.right() + 16.0;
+        let at = pos2(*right, head.center().y);
+        let font = theme::regular(13.5);
+        text::paint(ui, at, Align2::RIGHT_CENTER, name, font, theme::MUTED);
     }
-}
-
-fn indicator_tile(ui: &mut Ui, rect: Rect, indicator: &Indicator) {
-    let name = &indicator.name;
-    let trend = indicator
-        .change_rate
-        .map_or(Trend::Flat, |rate| Trend::of(rate.round_dp(4)));
-    let id = ui.id().with(("indicator", &indicator.id));
-    let response = ui.interact(rect, id, Sense::hover());
-    let value = format::index(indicator.value);
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{name} {value}")));
-    let at = pos2(rect.left(), rect.top() + 8.0);
-    let half = if indicator.trend.len() > 1 {
-        rect.width() * 0.56
-    } else {
-        rect.width()
+    let whole = sum(portfolio.value, portfolio.cash.unwrap_or_default());
+    let about = About {
+        portfolio,
+        in_dollars: state.in_dollars,
+        whole: in_krw(portfolio, whole),
     };
-    let (_, is_cut) = text::paint_elided(ui, at, half, name, theme::regular(12.5), theme::MUTED);
-    whole_on_hover(response, is_cut, name);
-    let at = pos2(rect.left(), rect.top() + 29.0);
-    let number = text::fitted_number(ui, &value, theme::semibold, 17.0, 11.0, half);
-    text::put(ui.painter(), at, Align2::LEFT_CENTER, number, theme::TEXT);
-    let at = pos2(rect.left(), rect.top() + 50.0);
-    match indicator.change_rate {
-        Some(rate) => {
-            let text = format::signed_percent(rate);
-            paint_change(ui, at, Align2::LEFT_CENTER, &text, trend, 12.5);
+    page::rows(ui, count, ROW, |ui, i| {
+        let holding = all[i];
+        let is_first = i == 0 || all[i - 1].country != holding.country;
+        let name = format!("{} 상세 보기", holding.name);
+        let response = page::row(ui, &holding.symbol, ROW, &name, |ui, rect, _| {
+            holding_row(ui, rect, holding, &about, is_first);
+        });
+        if response.clicked() {
+            cx.act(Act::Open(holding.symbol.clone()));
         }
-        None => {
-            let font = theme::regular(12.5);
-            text::paint(
-                ui,
-                at,
-                Align2::LEFT_CENTER,
-                format::UNKNOWN,
-                font,
-                theme::QUIET,
-            );
-        }
+        menus::explain(&response, 300.0, |ui| more_of(ui, holding, &about));
+    });
+}
+
+fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) {
+    const SIZE: f32 = 15.0;
+    let table = Table::of(rect);
+    let y = rect.center().y;
+    let left = Align2::LEFT_CENTER;
+    if table.has_country && is_first {
+        let name = country_name(h.country);
+        let font = theme::regular(13.5);
+        text::paint(ui, rect.left_center(), left, name, font, theme::MUTED);
     }
-    let line = Rect::from_min_max(
-        pos2(rect.left() + half + 8.0, rect.top() + 12.0),
-        pos2(rect.right() - 2.0, rect.bottom() - 12.0),
-    );
-    spark::line(ui.painter(), line, &indicator.trend);
-}
-
-/// What moves everything, the most important first.
-fn economy(ui: &mut Ui, cx: &mut Cx) {
-    const MOST: usize = 5;
-    let mut list: Vec<&News> = cx
-        .store
-        .news
-        .iter()
-        .filter(|n| n.topics.contains(&Topic::Economy))
-        .collect();
-    list.sort_by_key(|n| std::cmp::Reverse(n.importance));
-    list.truncate(MOST);
-    page::tray(ui, 160.0, |ui| {
-        let is_sample = list.iter().any(|n| n.origin == Origin::Sample);
-        page::heading(ui, "중요한 경제 뉴스", is_sample, |ui| {
-            let more = Button::new("더 보기")
-                .named("뉴스 더 보기")
-                .emphasis(Emphasis::Quiet)
-                .small();
-            if more.show(ui).clicked() {
-                cx.act(Act::Go(Page::News));
+    let has = |cell| table.cells.iter().any(|(other, ..)| *other == cell);
+    let quantity = format::shares(h.quantity);
+    let at = pos2(table.name.min, y);
+    let mut room = table.name.span() - 12.0;
+    let count = (!has(Cell::Quantity)).then(|| text::number(ui, &quantity, theme::regular(13.5)));
+    room -= count.as_ref().map_or(0.0, |count| count.size().x + 8.0);
+    let font = theme::semibold(SIZE);
+    let (name, _) = text::paint_elided(ui, at, room, &h.name, font, theme::TEXT);
+    if let Some(count) = count {
+        let at = pos2(name.right() + 8.0, y);
+        text::put(ui.painter(), at, left, count, theme::MUTED);
+    }
+    let day = Trend::of(h.day_rate.round_dp(4));
+    let profit = Trend::of(h.profit_rate.round_dp(4));
+    for (cell, right, width) in table.cells {
+        let at = pos2(right, y);
+        let (text, color, is_strong) = match cell {
+            Cell::Today => {
+                let text = format::percent_fine(h.day_rate.abs());
+                let size = [SIZE, 10.0];
+                let anchor = Align2::RIGHT_CENTER;
+                paint_fitted_change(ui, at, anchor, &text, day, size, width - 8.0);
+                continue;
             }
-        });
-        if list.is_empty() {
-            let text = news::why_empty(cx.store, "아직 경제 뉴스가 없습니다.");
-            page::empty(ui, 110.0, Icon::News, &text, None);
-            return;
-        }
-        for news in list {
-            news::row(ui, cx, news, false);
-        }
-        ui.add_space(8.0);
-    });
-}
-
-fn notable(ui: &mut Ui, cx: &mut Cx) {
-    const ROW: f32 = 52.0;
-    let mut list: Vec<&Notable> = cx.store.notable.iter().collect();
-    list.sort_by_key(|n| n.symbol.country() == Country::Kr);
-    page::tray(ui, 150.0, |ui| {
-        let is_sample = list.iter().any(|n| n.origin == Origin::Sample);
-        page::heading(ui, "눈여겨볼 종목", is_sample, |ui| {
-            page::aside(ui, "거래와 공시가 평소보다 많은 종목");
-        });
-        if list.is_empty() {
-            let text = "평소보다 움직임이 큰 종목이 없습니다.";
-            page::empty(ui, 100.0, Icon::Search, text, None);
-            return;
-        }
-        for notable in list {
-            let name = format!("{} 살펴보기", notable.name);
-            let response = page::row(ui, &notable.symbol, ROW, &name, |ui, rect, _| {
-                notable_row(ui, rect, notable);
-            });
-            if response.clicked() {
-                cx.act(Act::Open(notable.symbol.clone()));
+            Cell::Quantity => (quantity.clone(), theme::MUTED, false),
+            Cell::Average => {
+                let text = format::money(h.currency, h.average_price);
+                (text, theme::MUTED, false)
             }
-        }
-        ui.add_space(8.0);
-    });
+            Cell::Price => (format::money(h.currency, h.price), theme::TEXT, false),
+            Cell::Value => {
+                let text = about.sum(h.currency, h.value, format::sum);
+                (text, theme::TEXT, true)
+            }
+            Cell::Share => {
+                let share = about.share(h);
+                let text = share.map_or(format::UNKNOWN.into(), format::percent);
+                (text, theme::MUTED, false)
+            }
+            Cell::Profit => {
+                let text = about.sum(h.currency, h.profit, format::signed_sum);
+                (text, profit.text(), false)
+            }
+            Cell::Rate => (format::signed_percent(h.profit_rate), profit.text(), false),
+        };
+        let font = if is_strong {
+            theme::semibold
+        } else {
+            theme::regular
+        };
+        let galley = text::fitted_number(ui, &text, font, SIZE, 10.0, width - 8.0);
+        text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, color);
+    }
 }
 
-fn notable_row(ui: &mut Ui, rect: Rect, notable: &Notable) {
-    let (first, second) = (rect.center().y - 9.5, rect.center().y + 9.5);
-    let name_width = rect.width() * 0.25;
-    let at = pos2(rect.left(), first);
-    let font = theme::semibold(14.0);
-    text::paint_elided(ui, at, name_width, &notable.name, font, theme::TEXT);
-    let at = pos2(rect.left(), second);
-    let symbol = notable.symbol.as_str();
-    text::paint_elided(
-        ui,
-        at,
-        name_width,
-        symbol,
-        theme::regular(12.5),
-        theme::QUIET,
-    );
+fn country_name(country: Country) -> &'static str {
+    match country {
+        Country::Us => "미국",
+        Country::Kr => "국내",
+    }
+}
 
-    let end = rect.right();
-    let currency = notable.symbol.country().currency();
-    let price = notable
-        .price
-        .map_or(format::UNKNOWN.into(), |p| format::money(currency, p));
-    let font = theme::semibold(14.0);
-    let place = text::paint_number(
+/// What the table has no room for.
+fn more_of(ui: &mut Ui, h: &Holding, about: &About) {
+    text::title(ui, &h.name);
+    page::fact(ui, "수량", &format::shares(h.quantity), theme::TEXT);
+    let average = format::money(h.currency, h.average_price);
+    page::fact(ui, "평균 단가", &average, theme::TEXT);
+    page::fact(
         ui,
-        pos2(end, first),
-        Align2::RIGHT_CENTER,
-        &price,
-        font,
+        "현재가",
+        &format::money(h.currency, h.price),
         theme::TEXT,
     );
-    if let Some(rate) = notable.change_rate {
-        let text = format::signed_percent(rate);
-        let trend = Trend::of(rate.round_dp(4));
-        paint_change(
-            ui,
-            pos2(end, second),
-            Align2::RIGHT_CENTER,
-            &text,
-            trend,
-            12.5,
-        );
+    let value = format::sum(h.currency, h.value);
+    page::fact(ui, "평가금액", &value, theme::TEXT);
+    if let Some(share) = about.share(h) {
+        let name = if about.portfolio.cash.is_some() {
+            "전체 자산 중 비중"
+        } else {
+            "보유 주식 중 비중"
+        };
+        page::fact(ui, name, &format::percent(share), theme::TEXT);
     }
-    // As many reasons as fit.
-    let mut x = rect.left() + name_width + 14.0;
-    let last = place.left() - 20.0;
-    for reason in &notable.reasons {
-        if x + tag_width(ui, &reason.text) > last {
-            break;
-        }
-        let at = pos2(x, rect.center().y);
-        x = put_tag(ui, at, &reason.text) + 6.0;
-    }
+    let day = format!(
+        "{} ({})",
+        format::signed_sum(h.currency, h.day_profit),
+        format::signed_percent(h.day_rate)
+    );
+    let trend = Trend::of(h.day_rate.round_dp(4));
+    page::fact(ui, "오늘 손익", &day, trend.text());
+}
+
+// --- The watch list ----------------------------------------------------------
+
+/// The closes of the last days for a small line.
+pub(super) fn closes(store: &Store, symbol: &Symbol, count: usize) -> Vec<f32> {
+    let key = (symbol.clone(), Interval::Day);
+    let candles = store.candles.get(&key).map_or(&[][..], |(c, _)| c);
+    let start = candles.len().saturating_sub(count);
+    candles[start..]
+        .iter()
+        .map(|c| format::float(c.close) as f32)
+        .collect()
 }
 
 fn watched(ui: &mut Ui, cx: &mut Cx) {
-    const ROW: f32 = 50.0;
+    const ROW: f32 = 68.0;
     let store = cx.store;
-    page::tray(ui, 150.0, |ui| {
-        let quotes = store.watched.iter().filter_map(|s| store.quotes.get(s));
-        let is_sample = quotes.into_iter().any(|q| q.origin == Origin::Sample);
-        let title = format!("관심 종목 {}", store.watched.len());
-        page::heading(ui, &title, is_sample, |ui| {
-            if icon_button(ui, Icon::Plus, "관심 종목 찾기", true).clicked() {
-                cx.act(Act::Search);
-            }
-        });
-        if store.watched.is_empty() {
-            let text = "관심 있는 종목의 별을 누르면 여기에 모입니다.";
-            if page::empty(ui, 120.0, Icon::Star, text, Some("종목 찾기")) {
-                cx.act(Act::Search);
-            }
-            return;
+    let quotes = store.watched.iter().filter_map(|s| store.quotes.get(s));
+    // The account says so as well, unless there is none.
+    let is_sample = store.portfolio().is_none_or(|p| p.origin != Origin::Sample)
+        && quotes.into_iter().any(|q| q.origin == Origin::Sample);
+    page::section_about(ui, "관심 종목", "", is_sample, |ui| {
+        ui.add_space(-8.0);
+        if icon_button(ui, Icon::Plus, "관심 종목 찾기", true).clicked() {
+            cx.act(Act::Search);
         }
-        let mut list: Vec<&Symbol> = store.watched.iter().collect();
-        list.sort_by_key(|s| s.country() == Country::Kr);
-        page::rows(ui, list.len(), ROW, |ui, i| {
-            let symbol = list[i];
-            let name = format!("{} 관심 종목", store.name(symbol));
-            let response = page::row(ui, symbol, ROW, &name, |ui, rect, _| {
-                stock_row(ui, store, rect, symbol);
-            });
-            if response.clicked() {
-                cx.act(Act::Open(symbol.clone()));
-            }
+    });
+    if store.watched.is_empty() {
+        let text = "관심 있는 종목의 별을 누르면 여기에 모입니다.";
+        if page::empty(ui, text, Some("종목 찾기")) {
+            cx.act(Act::Search);
+        }
+        return;
+    }
+    let mut list: Vec<&Symbol> = store.watched.iter().collect();
+    list.sort_by_key(|s| s.country() == Country::Kr);
+    // The first name stands as high as that of the first holding beside it.
+    ui.add_space(-4.0);
+    page::rows(ui, list.len(), ROW, |ui, i| {
+        let symbol = list[i];
+        let name = format!("{} 관심 종목", store.name(symbol));
+        let response = page::row(ui, symbol, ROW, &name, |ui, rect, _| {
+            stock_row(ui, store, rect, symbol);
         });
-        ui.add_space(8.0);
+        if response.clicked() {
+            cx.act(Act::Open(symbol.clone()));
+        }
     });
 }
 
-/// A stock with its way of the last weeks and its price.
-pub(super) fn stock_row(ui: &mut Ui, store: &Store, rect: Rect, symbol: &Symbol) {
-    let (first, second) = (rect.center().y - 9.0, rect.center().y + 9.5);
-    let small = || theme::regular(12.5);
-    let width = rect.width() * 0.38;
+/// A stock with its way of the last months and its price.
+pub(super) fn stock_row(ui: &Ui, store: &Store, rect: Rect, symbol: &Symbol) {
+    const NUMBERS: f32 = 122.0;
+    const LINE: f32 = 92.0;
+    let (first, second) = (rect.center().y - 9.5, rect.center().y + 10.0);
+    let small = || theme::regular(13.5);
+    let has_line = rect.width() > 2.6 * NUMBERS;
+    let line = Rect::from_center_size(
+        pos2(rect.right() - NUMBERS - LINE / 2.0, rect.center().y),
+        vec2(LINE, 30.0),
+    );
+    let end = if has_line {
+        line.left()
+    } else {
+        rect.right() - NUMBERS
+    };
+    let width = end - 14.0 - rect.left();
     let at = pos2(rect.left(), first);
-    let font = theme::semibold(14.0);
+    let font = theme::semibold(15.0);
     text::paint_elided(ui, at, width, store.name(symbol), font, theme::TEXT);
     let at = pos2(rect.left(), second);
-    text::paint_elided(ui, at, width, symbol.as_str(), small(), theme::QUIET);
+    text::paint_elided(ui, at, width, symbol.as_str(), small(), theme::MUTED);
+    if has_line {
+        spark::prices(ui.painter(), line, &closes(store, symbol, 60));
+    }
+    let right = Align2::RIGHT_CENTER;
     let Some(quote) = store.quotes.get(symbol) else {
-        let at = pos2(rect.right(), rect.center().y);
-        let text = "시세 없음";
-        text::paint(ui, at, Align2::RIGHT_CENTER, text, small(), theme::QUIET);
+        let at = rect.right_center();
+        text::paint(ui, at, right, "시세 없음", small(), theme::MUTED);
         return;
     };
     let rate = quote.change_rate();
     let trend = rate.map_or(Trend::Flat, |rate| Trend::of(rate.round_dp(4)));
-    let line = Rect::from_min_max(
-        pos2(rect.left() + width + 10.0, rect.top() + 14.0),
-        pos2(
-            rect.left() + width + 10.0 + rect.width() * 0.22,
-            rect.bottom() - 14.0,
-        ),
-    );
-    let values = closes(store, symbol, 30);
-    spark::line(ui.painter(), line, &values);
-    let currency = symbol.country().currency();
-    let price = format::money(currency, quote.price);
-    let right = Align2::RIGHT_CENTER;
-    let room = rect.right() - line.right() - 12.0;
-    let galley = text::fitted_number(ui, &price, theme::semibold, 14.0, 10.0, room);
-    text::put(
-        ui.painter(),
-        pos2(rect.right(), first),
-        right,
-        galley,
-        theme::TEXT,
-    );
-    let text = rate.map_or(format::UNKNOWN.into(), format::signed_percent);
-    paint_change(ui, pos2(rect.right(), second), right, &text, trend, 12.5);
+    let price = format::money(symbol.country().currency(), quote.price);
+    let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, NUMBERS - 12.0);
+    let at = pos2(rect.right(), first);
+    text::put(ui.painter(), at, right, galley, theme::TEXT);
+    let text = rate.map_or(format::UNKNOWN.into(), |rate| {
+        format::percent_fine(rate.abs())
+    });
+    let at = pos2(rect.right(), second);
+    paint_fitted_change(ui, at, right, &text, trend, [13.5, 10.0], NUMBERS - 12.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use vs_core::Service;
+    use vs_core::sample::SampleService;
+
+    use super::*;
+
+    #[test]
+    fn the_past_is_told_only_if_it_is_known_for_every_stock() {
+        let mut store = Store::default();
+        for event in SampleService::new().poll() {
+            store.apply(event);
+        }
+        let portfolio = store.portfolio().unwrap().clone();
+        let rates = store.indicators.iter().find(|i| i.id == "USDKRW");
+        let rates = rates.unwrap().history.clone();
+        let all = values(&store, &portfolio, &rates, Currency::Krw);
+        assert!(all.len() > 120 && all.is_sorted_by_key(|(day, _)| *day));
+        let now = in_krw(&portfolio, total(&portfolio).unwrap()).unwrap();
+        assert_eq!(all.last().unwrap().1, format::float(now.round()));
+        let symbol = portfolio.holdings[0].symbol.clone();
+        store.candles.remove(&(symbol, Interval::Day));
+        assert!(values(&store, &portfolio, &rates, Currency::Krw).is_empty());
+    }
 }

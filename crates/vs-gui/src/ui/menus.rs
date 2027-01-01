@@ -18,22 +18,26 @@ const MARGIN: f32 = 6.0;
 const GAP: f32 = 6.0;
 const WIDEST: f32 = 420.0;
 
-/// A menu that a click on the button opens and closes.
-pub fn menu(button: &Response, place: RectAlign, add: impl FnOnce(&mut Ui)) {
+/// A menu that a click on the button opens and closes. `name` is what it offers.
+pub fn menu(button: &Response, name: &str, place: RectAlign, add: impl FnOnce(&mut Ui)) {
     let popup = Popup::menu(button).align(place);
     let ctx = popup.ctx().clone();
     let id = popup.get_id();
     let from = button.rect;
     let room = ctx.content_rect().height() * 0.6;
-    popup.gap(GAP).frame(Frame::NONE).show(|ui| {
+    let shown = popup.gap(GAP).frame(Frame::NONE).show(|ui| {
         motion::emerge(ui, id.with("menu"), Some(from), Look::MENU, |ui| {
             Frame::NONE.inner_margin(MARGIN).show(ui, |ui| {
                 ui.set_max_height(room);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                scrolling(ui, "choices").max_height(room).show(ui, add);
+                scrolling(ui, "choices", |area| area.max_height(room), add);
             });
         });
     });
+    if let Some(shown) = shown {
+        let info = || WidgetInfo::labeled(WidgetType::Other, true, name);
+        shown.response.widget_info(info);
+    }
 }
 
 /// One of several choices, with something about it at the end of the line.
@@ -56,10 +60,9 @@ pub fn choice(ui: &mut Ui, name: &str, note: &str, is_chosen: bool) -> Response 
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name));
     let touch = Touch::of(ui, &response);
-    let round = CornerRadius::from(theme::RADIUS + 1.0);
+    let round = CornerRadius::from(theme::RADIUS);
     let painter = ui.painter();
-    let veil = theme::FILL_HOVER.gamma_multiply(touch.hover);
-    painter.rect_filled(rect, round, veil);
+    painter.rect_filled(rect, round, touch.veil());
     let left = rect.left() + PADDING;
     if is_chosen {
         let at = pos2(left + 5.0, rect.center().y);

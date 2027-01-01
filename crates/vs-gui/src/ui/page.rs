@@ -1,273 +1,496 @@
-//! Pages, the trays on them and the rows in those.
+//! The ground of a page, its three columns, and the sections and rows in them.
 
 use std::hash::Hash;
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::style::ScrollAnimation;
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Id, Layout, Mesh, Painter, Pos2, Rangef,
-    Rect, Response, Sense, Shape, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Galley, Id, Layout, Mesh, Painter, Pos2,
+    Rangef, Rect, Response, ScrollArea, Sense, Shape, Ui, UiBuilder, WidgetInfo, WidgetType, lerp,
+    pos2, remap_clamp, vec2,
 };
 
 use super::chrome;
 use super::clicks;
 use super::icons::{Icon, paint_icon};
 use super::text;
-use super::widgets::{Button, Touch, focus_ring, sample_tag};
+use super::widgets::{Button, Emphasis, Touch, focus_ring, sample_tag, skeleton, whole_on_hover};
 use super::{inside, scrolling};
+use crate::format;
 use crate::theme;
 
-/// Between the page and the edges of the window.
-pub const EDGE: f32 = 20.0;
-/// Between trays.
-pub const GAP: f32 = 14.0;
-/// Between the edge of a tray and its text.
-pub const INSET: f32 = 18.0;
 /// Rows light up a little outside of their text.
-const ROW_INSET: f32 = 8.0;
-/// Above the first line of a page.
-const TOP: f32 = 16.0;
+const ROW_INSET: f32 = 12.0;
+/// Between two sections below each other.
+pub const SECTION: f32 = 44.0;
+/// The line with the name of a section.
+const LABEL: f32 = 20.0;
+/// Between that and what it names.
+const BELOW_LABEL: f32 = 10.0;
 
-/// Graphite with light from above, the same on every page.
+/// Three columns of the same width with the same space between them. Everything on every page
+/// begins and ends at one of their edges, so there is no need for boxes.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    left: f32,
+    column: f32,
+    gap: f32,
+    /// Above the first line.
+    top: f32,
+    /// Of the one big number.
+    number: f32,
+    /// What a window has in height beyond the one that the pages were drawn for.
+    pub spare: f32,
+}
+
+impl Grid {
+    /// A page gets no wider than that. Lines would be too long to follow.
+    const WIDEST: f32 = 1560.0;
+
+    pub fn of(window: Rect) -> Self {
+        let [least_width, least_height] = crate::LEAST;
+        // 1 from the size on that the pages were drawn for.
+        let wide = remap_clamp(window.width(), least_width..=1360.0, 0.0..=1.0);
+        let high = remap_clamp(window.height(), least_height..=860.0, 0.0..=1.0);
+        let margin = lerp(36.0..=64.0, wide).round();
+        let gap = lerp(32.0..=56.0, wide).round();
+        let width = (window.width() - 2.0 * margin).min(Self::WIDEST);
+        let column = ((width - 2.0 * gap) / 3.0).floor();
+        let whole = 3.0 * column + 2.0 * gap;
+        Self {
+            left: (window.center().x - whole / 2.0).floor(),
+            column,
+            gap,
+            top: lerp(28.0..=44.0, high).round(),
+            number: lerp(58.0..=76.0, wide.min(high)).round(),
+            spare: window.height() - 860.0,
+        }
+    }
+
+    /// From the first to the last of these columns.
+    pub fn span(&self, columns: Range<usize>) -> Rangef {
+        let left = self.left + columns.start as f32 * (self.column + self.gap);
+        Rangef::new(left, left + self.width(columns.len()))
+    }
+
+    /// The free space above the first line.
+    pub fn above(&self) -> f32 {
+        self.top
+    }
+
+    /// The size of a sentence in the place of the big number.
+    pub fn headline(&self) -> f32 {
+        (0.46 * self.number).round()
+    }
+
+    /// How far a sheet of glass reaches beyond the column that its contents stand on.
+    pub fn around(&self) -> f32 {
+        (0.43 * self.gap).round()
+    }
+
+    /// How wide that many columns are with what lies between them.
+    pub fn width(&self, columns: usize) -> f32 {
+        let columns = columns as f32;
+        columns * self.column + (columns - 1.0) * self.gap
+    }
+}
+
+/// The color of the ground at a place. Light falls in from the upper left, and the edge below
+/// the title bar has one color, as that goes on with it.
+fn ground(window: Rect, at: Pos2) -> Color32 {
+    /// How far the title bar can be told.
+    const EDGE: f32 = 56.0;
+    let x = (at.x - window.left()) / window.width();
+    let y = (at.y - window.top()) / window.height();
+    let way = vec2(x - 0.16, 0.9 * y + 0.1).length() / 1.25;
+    let [light, middle, deep] = theme::CANVAS;
+    let color = if way < 0.5 {
+        light.lerp_to_gamma(middle, way * 2.0)
+    } else {
+        middle.lerp_to_gamma(deep, (way * 2.0 - 1.0).min(1.0))
+    };
+    let edge = ((at.y - window.top()) / EDGE).clamp(0.0, 1.0);
+    theme::CANVAS_TOP.lerp_to_gamma(color, edge)
+}
+
+/// Porcelain in soft light, the same on every page.
 pub fn canvas(painter: &Painter, window: Rect) {
+    const COLUMNS: usize = 16;
+    const ROWS: usize = 12;
+    let shares = (0..=ROWS).map(|i| i as f32 / ROWS as f32);
+    // The colors change fastest at the upper edge.
+    let heights: Vec<f32> = shares.map(|t| lerp(window.y_range(), t * t)).collect();
+    wash(painter, window, window, COLUMNS, &heights, |_| 1.0);
+}
+
+/// Paints the ground once more over a part of the page, more or less opaque at each height.
+fn wash(
+    painter: &Painter,
+    window: Rect,
+    area: Rect,
+    columns: usize,
+    heights: &[f32],
+    cover: impl Fn(f32) -> f32,
+) {
     let mut mesh = Mesh::default();
-    let rows = [
-        (window.top(), theme::CANVAS_TOP),
-        (window.top() + 0.45 * window.height(), theme::CANVAS),
-        (window.bottom(), theme::CANVAS_LOW),
-    ];
-    for (i, (y, color)) in rows.into_iter().enumerate() {
-        mesh.colored_vertex(pos2(window.left(), y), color);
-        mesh.colored_vertex(pos2(window.right(), y), color);
-        if i > 0 {
-            let n = i as u32 * 2;
-            mesh.add_triangle(n - 2, n - 1, n);
-            mesh.add_triangle(n - 1, n, n + 1);
+    for (row, &y) in heights.iter().enumerate() {
+        for column in 0..=columns {
+            let x = lerp(area.x_range(), column as f32 / columns as f32);
+            let at = pos2(x, y);
+            mesh.colored_vertex(at, ground(window, at).gamma_multiply(cover(y)));
+            if row > 0 && column > 0 {
+                let here = (row * (columns + 1) + column) as u32;
+                let above = here - columns as u32 - 1;
+                mesh.add_triangle(above - 1, above, here - 1);
+                mesh.add_triangle(above, here - 1, here);
+            }
         }
     }
     painter.add(Shape::mesh(mesh));
 }
 
-/// The color of the canvas at that height.
-fn canvas_at(window: Rect, y: f32) -> Color32 {
-    let t = ((y - window.top()) / window.height()).clamp(0.0, 1.0);
-    if t < 0.45 {
-        theme::CANVAS_TOP.lerp_to_gamma(theme::CANVAS, t / 0.45)
-    } else {
-        theme::CANVAS.lerp_to_gamma(theme::CANVAS_LOW, (t - 0.45) / 0.55)
-    }
-}
-
-/// The left and right edge of a page that doesn't get wider than that.
-pub fn centered(area: Rect, widest: f32) -> Rangef {
-    let width = area.width().min(widest);
-    let left = (area.center().x - width / 2.0).round();
-    Rangef::new(left, left + width)
-}
-
-/// Something that scrolls below the bar at the bottom, with its contents in the column. It
+/// What scrolls below the bar at the bottom, with its contents in these columns of the grid. It
 /// has its own position for each `salt`. The wheel turns it from everywhere in the window,
 /// also from the very edge, where the pointer often rests, and from the panel beside it.
 pub fn scroll<R>(
     ui: &mut Ui,
     salt: impl Hash,
-    area: Rect,
-    column: Rangef,
-    add: impl FnOnce(&mut Ui) -> R,
+    window: Rect,
+    columns: Range<usize>,
+    add: impl FnOnce(&mut Ui, &Grid) -> R,
 ) -> R {
-    const FADE: f32 = 26.0;
-    /// The bar that shows where the page is stands beside it.
-    const BAR: f32 = 12.0;
-    let window = ui.ctx().content_rect();
-    let whole = area.with_max_x(area.right() + BAR);
-    let is_beside = ui.rect_contains_pointer(window) && !ui.rect_contains_pointer(whole);
-    let builder = UiBuilder::new().id_salt("scrolling").max_rect(whole);
+    const FADE: f32 = 30.0;
+    let grid = Grid::of(window);
+    let column = grid.span(columns.clone());
+    // What lies beside it has its own glass, and the bar of a page belongs to its edge.
+    let end = if columns.end == 3 {
+        window.right()
+    } else {
+        grid.span(columns.end..3).min - grid.gap / 2.0
+    };
+    let area = window.with_max_x(end);
+    let is_beside = ui.rect_contains_pointer(window) && !ui.rect_contains_pointer(area);
+    let builder = UiBuilder::new().id_salt("scrolling").max_rect(area);
     ui.scope_builder(builder, |ui| {
-        let scrolled = scrolling(ui, salt)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let top = ui.available_rect_before_wrap().top();
-                let column = Rect::from_x_y_ranges(column, top..=top);
-                let builder = UiBuilder::new().max_rect(column);
-                ui.scope_builder(builder, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-                    ui.add_space(TOP);
-                    let result = add(ui);
-                    clicks::watch_height(ui.ctx(), ui.id(), ui.min_rect().height());
-                    ui.add_space(chrome::COVERED - GAP + 4.0);
-                    // Not before the contents, where a list would take it for itself.
-                    if is_beside {
-                        let way = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
-                        ui.scroll_with_delta_animation(vec2(0.0, way), ScrollAnimation::none());
-                    }
-                    result
-                })
-                .inner
-            });
+        let adjust = |area: ScrollArea| area.auto_shrink([false, false]);
+        let scrolled = scrolling(ui, salt, adjust, |ui| {
+            let top = ui.available_rect_before_wrap().top();
+            let column = Rect::from_x_y_ranges(column, top..=top);
+            let builder = UiBuilder::new().max_rect(column);
+            ui.scope_builder(builder, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                ui.add_space(grid.top);
+                let result = add(ui, &grid);
+                clicks::watch_height(ui.ctx(), ui.id(), ui.min_rect().height());
+                ui.add_space(chrome::COVERED + 12.0);
+                // Not before the contents, where a list would take it for itself.
+                if is_beside {
+                    let way = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+                    ui.scroll_with_delta_animation(vec2(0.0, way), ScrollAnimation::none());
+                }
+                result
+            })
+            .inner
+        });
         // What goes on above or below the window fades out.
         let hidden = (scrolled.state.offset.y / FADE).min(1.0);
-        let above = Rect::from_x_y_ranges(area.x_range(), area.top()..=area.top() + FADE);
-        fade_out(ui.painter(), window, above, [0.94 * hidden, 0.0]);
-        let below = area.with_min_y(area.bottom() - chrome::COVERED - 16.0);
-        fade_out(ui.painter(), window, below, [0.0, 0.5]);
+        let painter = ui.painter();
+        if hidden > 0.0 {
+            let heights = [window.top(), window.top() + 0.4 * FADE, window.top() + FADE];
+            wash(painter, window, area, 8, &heights, |y| {
+                hidden * (1.0 - (y - window.top()) / FADE).powf(0.7)
+            });
+        }
+        // Little is left of it below the bar, whose glass would mix it with the names there.
+        let below = window.bottom() - chrome::COVERED - 8.0;
+        let heights = [below, window.bottom()];
+        wash(painter, window, area, 8, &heights, |y| {
+            0.94 * (y - below) / (window.bottom() - below)
+        });
         scrolled.inner
     })
     .inner
 }
 
-/// Covers what is below, more or less at the upper and the lower edge.
-fn fade_out(painter: &Painter, window: Rect, rect: Rect, cover: [f32; 2]) {
-    if cover[0].max(cover[1]) <= 0.0 {
-        return;
-    }
-    let color = |y: f32, share: f32| canvas_at(window, y).gamma_multiply(share);
-    let ends = [color(rect.top(), cover[0]), color(rect.bottom(), cover[1])];
-    veil(painter, rect, ends);
-}
-
-/// Goes from the color at the upper edge to the one at the lower edge.
-fn veil(painter: &Painter, rect: Rect, [above, below]: [Color32; 2]) {
-    let mut mesh = Mesh::default();
-    for (at, color) in [
-        (rect.left_top(), above),
-        (rect.right_top(), above),
-        (rect.left_bottom(), below),
-        (rect.right_bottom(), below),
-    ] {
-        mesh.colored_vertex(at, color);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 2, 3);
-    painter.add(Shape::mesh(mesh));
-}
-
-/// The lower part of a tray, which scrolls by itself. The first and the last line that can be
-/// seen fade out as long as there is more above and below them.
-pub fn list<R>(ui: &mut Ui, salt: impl Hash, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    const ABOVE: f32 = 20.0;
-    const BELOW: f32 = 30.0;
-    let size = vec2(ui.available_width(), height);
-    let area = Rect::from_min_size(ui.cursor().min, size);
-    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-        let scrolled = scrolling(ui, salt)
-            .auto_shrink([false, false])
-            .show(ui, add);
-        let above = scrolled.state.offset.y;
-        let below = scrolled.content_size.y - above - area.height();
-        // Not over the round corners of the tray.
-        let place = area.shrink2(vec2(6.0, 0.0));
-        let solid = |share: f32| theme::TRAY.gamma_multiply(0.96 * share.min(1.0));
-        if above > 0.0 {
-            let place = place.with_max_y(area.top() + ABOVE);
-            let ends = [solid(above / ABOVE), Color32::TRANSPARENT];
-            veil(ui.painter(), place, ends);
-        }
-        if below > 0.0 {
-            let place = place.with_min_y(area.bottom() - BELOW);
-            let ends = [Color32::TRANSPARENT, solid(below / BELOW)];
-            veil(ui.painter(), place, ends);
-        }
-        scrolled.inner
-    })
-    .inner
-}
-
-/// Pressed into the canvas: shade at the upper edge, light on the lower one.
-pub fn tray_shape(rect: Rect) -> Shape {
-    let round = CornerRadius::from(theme::TRAY_RADIUS);
-    Shape::Vec(vec![
-        Shape::rect_filled(rect.translate(vec2(0.0, 1.0)), round, theme::TRAY_LIP),
-        Shape::rect_filled(rect, round, theme::TRAY_SHADE),
-        Shape::rect_filled(rect.with_min_y(rect.top() + 1.5), round, theme::TRAY),
-    ])
-}
-
-/// A tray as high as its contents, but at least that high.
-pub fn tray<R>(ui: &mut Ui, least: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let slot = ui.painter().add(Shape::Noop);
-    let width = ui.available_width();
-    let inner = ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        ui.set_width(width);
-        let result = add(ui);
-        let missing = least - ui.min_rect().height();
-        if missing > 0.0 {
-            ui.add_space(missing);
-        }
-        result
+/// Parts of a page next to each other, each as wide as that many columns. The highest one
+/// decides where the page goes on.
+pub fn columns<const N: usize, R>(
+    ui: &mut Ui,
+    grid: &Grid,
+    spans: [usize; N],
+    add: impl FnOnce([&mut Ui; N]) -> R,
+) -> R {
+    let top = ui.cursor().min;
+    let mut left = top.x;
+    let mut parts = spans.map(|span| {
+        let size = vec2(grid.width(span), 0.0);
+        let rect = Rect::from_min_size(pos2(left, top.y), size);
+        left += size.x + grid.gap;
+        let builder = UiBuilder::new().id_salt(("column", rect.left() as i32));
+        ui.new_child(builder.max_rect(rect).layout(Layout::top_down(Align::Min)))
     });
-    ui.painter().set(slot, tray_shape(inner.response.rect));
-    inner.inner
+    let result = add(parts.each_mut());
+    let bottom = parts.iter().map(|ui| ui.min_rect().bottom());
+    let bottom = bottom.fold(top.y, f32::max);
+    let whole = Rect::from_min_max(top, pos2(left - grid.gap, bottom));
+    ui.allocate_rect(whole, Sense::hover());
+    result
 }
 
-pub const HEADING: f32 = 48.0;
+/// The name of the part of a page that follows, and its controls at the other end.
+pub fn section(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) {
+    section_about(ui, title, "", false, controls);
+}
 
-/// The name of a tray, whether its contents are samples, and its controls at the end.
-pub fn heading(ui: &mut Ui, title: &str, is_sample: bool, controls: impl FnOnce(&mut Ui)) {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), HEADING), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
-    let inner = rect.shrink2(vec2(INSET, 0.0)).translate(vec2(0.0, 1.0));
-    let font = theme::semibold(15.0);
-    let at = inner.left_center();
-    let title = text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::TEXT);
-    if is_sample {
-        let place = Rect::from_min_max(pos2(title.right() + 9.0, inner.top()), inner.max);
-        let layout = Layout::left_to_right(Align::Center);
-        inside(ui, "mark", place, layout, sample_tag);
-    }
-    let place = inner.with_max_x(inner.right() + 6.0);
+/// The same with quiet words next to the name, and whether the contents are samples.
+pub fn section_about(
+    ui: &mut Ui,
+    title: &str,
+    about: &str,
+    is_sample: bool,
+    controls: impl FnOnce(&mut Ui),
+) {
+    let size = vec2(ui.available_width(), LABEL);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    label(ui, rect, title, about, is_sample);
+    // They are higher than the line.
+    let place = rect.expand2(vec2(0.0, 7.0));
     let layout = Layout::right_to_left(Align::Center);
-    inside(ui, "controls", place, layout, |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    inside(ui, ("controls", title), place, layout, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         controls(ui);
     });
+    ui.add_space(BELOW_LABEL);
 }
 
-/// Words that end a heading stand in line with what is below it. Only buttons reach a
-/// little farther.
-pub fn end_with_words(ui: &mut Ui) {
-    if ui.min_rect().width() < 1.0 {
-        ui.add_space(6.0);
+/// A name, quiet words about it, and the mark of samples. Returns where they end.
+pub fn label(ui: &mut Ui, rect: Rect, title: &str, about: &str, is_sample: bool) -> f32 {
+    const BETWEEN: f32 = 8.0;
+    /// What the mark takes with the space in front of it.
+    const MARK: f32 = 46.0;
+    let response = ui.interact(rect, ui.id().with(("label", title)), Sense::hover());
+    let words = format!("{title} {about}");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words.trim_end()));
+    let mark = if is_sample { MARK } else { 0.0 };
+    let about_width = match about {
+        "" => 0.0,
+        about => text::line(ui, about, theme::regular(14.0)).size().x + BETWEEN,
+    };
+    let room = (rect.width() - about_width - mark).max(0.5 * rect.width());
+    let at = rect.left_center();
+    let font = theme::semibold(15.0);
+    let (place, is_cut) = text::paint_elided(ui, at, room, title, font, theme::TEXT);
+    whole_on_hover(response, is_cut, title);
+    let mut end = place.right();
+    let room = rect.right() - mark - end - BETWEEN;
+    if !about.is_empty() && room > 24.0 {
+        let at = pos2(end + BETWEEN, rect.center().y);
+        let font = theme::regular(14.0);
+        end = text::paint_elided(ui, at, room, about, font, theme::MUTED)
+            .0
+            .right();
+    }
+    if is_sample {
+        let place = Rect::from_min_max(pos2(end + BETWEEN, rect.top()), rect.max);
+        let layout = Layout::left_to_right(Align::Center);
+        end = inside(ui, ("mark", title), place, layout, |ui| {
+            sample_tag(ui);
+            ui.min_rect().right()
+        });
+    }
+    end
+}
+
+/// What a page is about.
+pub struct Hero<'a> {
+    pub label: &'a str,
+    /// Quiet words next to it.
+    pub about: &'a str,
+    pub is_sample: bool,
+    /// The one thing to see first, as large as it fits.
+    pub number: &'a str,
+    /// What the line with the name keeps free at its end.
+    pub taken: f32,
+}
+
+/// The places around the big number.
+pub struct Around {
+    /// What is left of the line above it.
+    pub above: Rect,
+    /// The line below it.
+    pub below: Rect,
+}
+
+/// Between the line with the name and the number.
+const ABOVE_NUMBER: f32 = 8.0;
+const BELOW_NUMBER: f32 = 12.0;
+/// What stands below the number.
+const LAST_LINE: f32 = 22.0;
+
+/// How high the three lines at the top are.
+pub fn hero_height(grid: &Grid) -> f32 {
+    LABEL + ABOVE_NUMBER + grid.number + BELOW_NUMBER + LAST_LINE
+}
+
+/// The three lines that every page begins with, at the same place.
+pub fn hero(ui: &mut Ui, grid: &Grid, hero: &Hero) -> Around {
+    let words = [hero.label, hero.about];
+    let (around, number) = lines(ui, grid, words, hero.is_sample, hero.taken);
+    let response = ui.interact(number, ui.id().with("number"), Sense::hover());
+    let (words, color) = match hero.number {
+        format::UNKNOWN => ("알 수 없음", theme::MUTED),
+        number => (number, theme::TEXT),
+    };
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));
+    text::paint_display(ui, number, hero.number, grid.number, color);
+    around
+}
+
+/// The same as long as the number is on its way.
+pub fn waiting(ui: &mut Ui, grid: &Grid, label: &str, about: &str, taken: f32) -> Around {
+    let (around, number) = lines(ui, grid, [label, about], false, taken);
+    let height = 0.72 * number.height();
+    skeleton(ui, number.left_center(), 5.0 * height, height);
+    around
+}
+
+/// The places around the number, and its own.
+fn lines(
+    ui: &mut Ui,
+    grid: &Grid,
+    [name, about]: [&str; 2],
+    is_sample: bool,
+    taken: f32,
+) -> (Around, Rect) {
+    let size = vec2(ui.available_width(), hero_height(grid));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let above = rect.with_max_y(rect.top() + LABEL);
+    let free = above.with_max_x(above.right() - taken);
+    let end = label(ui, free, name, about, is_sample);
+    let number = Rect::from_min_size(
+        pos2(rect.left(), above.bottom() + ABOVE_NUMBER),
+        vec2(rect.width(), grid.number),
+    );
+    let around = Around {
+        // What can be pressed there is higher than the line.
+        above: above.with_min_x(end + 6.0).expand2(vec2(0.0, 8.0)),
+        below: rect.with_min_y(rect.bottom() - LAST_LINE),
+    };
+    (around, number)
+}
+
+/// The first line of a page whose one big thing is a sentence and not a number.
+pub fn first_line(ui: &mut Ui, grid: &Grid) -> Rect {
+    let size = vec2(ui.available_width(), LABEL);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    // Such letters stand closer below it than the large digits.
+    ui.add_space(ABOVE_NUMBER + 0.08 * grid.number);
+    rect
+}
+
+/// Lines longer than that are hard to follow.
+pub const READABLE: f32 = 560.0;
+
+/// A sentence in the place of the big number, and quiet words below it.
+pub fn statement(ui: &mut Ui, grid: &Grid, title: &str, words: &str) {
+    let width = ui.available_width();
+    let add = |ui: &mut Ui, text: &str, galley: Arc<Galley>, color| {
+        let size = vec2(width, galley.size().y);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+        ui.painter().galley(rect.min, galley, color);
+    };
+    let font = theme::semibold(grid.headline());
+    let galley = text::wrapped(ui, title, font, width, 3);
+    add(ui, title, galley, theme::TEXT);
+    if !words.is_empty() {
+        ui.add_space(10.0);
+        let galley = text::prose(ui, words, theme::regular(15.0), width.min(READABLE));
+        add(ui, words, galley, theme::MUTED);
     }
 }
 
-/// A quiet line at the end of a heading.
-pub fn aside(ui: &mut Ui, text: &str) -> Response {
-    end_with_words(ui);
-    let galley = text::line(ui, text, theme::regular(12.5));
-    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    ui.painter().galley(rect.min, galley, theme::QUIET);
-    response
+/// The top of a page that can't show what it is about yet: what is missing in large letters,
+/// why, and what to do. Returns whether the button was clicked.
+pub fn invitation(
+    ui: &mut Ui,
+    grid: &Grid,
+    name: &str,
+    [title, words]: [&str; 2],
+    action: &str,
+) -> bool {
+    let line = first_line(ui, grid);
+    label(ui, line, name, "", false);
+    statement(ui, grid, title, words);
+    ui.add_space(18.0);
+    Button::new(action)
+        .emphasis(Emphasis::Primary)
+        .show(ui)
+        .clicked()
 }
 
 /// A name and what belongs to it at the other end of the line.
 pub fn fact(ui: &mut Ui, label: &str, value: &str, color: Color32) -> Rect {
-    let size = vec2(ui.available_width(), 27.0);
+    let size = vec2(ui.available_width(), 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| {
         let text = format!("{label} {value}");
         WidgetInfo::labeled(WidgetType::Label, true, text)
     });
     let at = rect.left_center();
-    let font = theme::regular(13.5);
+    let font = theme::regular(14.0);
     let label = text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::MUTED);
     let room = rect.right() - label.right() - 16.0;
-    let galley = text::fitted_number(ui, value, theme::semibold, 14.0, 10.0, room);
+    let galley = text::fitted_number(ui, value, theme::semibold, 14.5, 10.0, room);
     let at = rect.right_center();
     text::put(ui.painter(), at, Align2::RIGHT_CENTER, galley, color);
     rect
 }
 
-/// A line between two parts of a tray.
-pub fn separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect.shrink2(vec2(INSET, 0.0)), 0.0, theme::LINE);
+/// What a line with a sign in front of it is about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    /// What to do next.
+    Hint,
+    /// Something to know before going on.
+    Warning,
+    /// Something hasn't worked.
+    Problem,
+    /// Why it can't be done.
+    Block,
 }
 
-/// A row that can be clicked. Its contents are painted into the place between the insets.
+/// A few words that somebody should read. What is wrong has a stronger sign, but no color.
+pub fn note(ui: &mut Ui, text: &str, note: Note) {
+    let (icon, color) = match note {
+        Note::Hint => (Icon::Info, theme::MUTED),
+        Note::Warning | Note::Problem => (Icon::Warning, theme::TEXT),
+        Note::Block => (Icon::Blocked, theme::TEXT),
+    };
+    signed(ui, icon, text, color);
+}
+
+/// A line of an explanation.
+pub fn point(ui: &mut Ui, icon: Icon, text: &str) {
+    signed(ui, icon, text, theme::MUTED);
+}
+
+fn signed(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
+    const LEFT: f32 = 27.0;
+    let width = ui.available_width();
+    let galley = text::prose(ui, text, theme::regular(14.0), width - LEFT);
+    let size = vec2(width, galley.size().y);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    // In the middle of the first line.
+    let at = pos2(rect.left() + 8.0, rect.top() + text::leading(14.0) / 2.0);
+    paint_icon(ui.painter(), at, 16.0, icon, color);
+    let at = pos2(rect.left() + LEFT, rect.top());
+    ui.painter().galley(at, galley, theme::TEXT);
+}
+
+/// A row that can be clicked. Its contents are painted into the given place.
 pub fn row(
     ui: &mut Ui,
     id: impl Hash,
@@ -275,16 +498,61 @@ pub fn row(
     name: &str,
     add: impl FnOnce(&mut Ui, Rect, Touch),
 ) -> Response {
+    let info = || WidgetInfo::labeled(WidgetType::Button, true, name);
+    row_with(ui, id, height, info, add)
+}
+
+/// One of several rows of which one is chosen. That one has a mark of ink.
+pub fn choice_row(
+    ui: &mut Ui,
+    id: impl Hash,
+    height: f32,
+    name: &str,
+    is_chosen: bool,
+    add: impl FnOnce(&mut Ui, Rect, Touch),
+) -> Response {
+    let info = || WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name);
+    row_with(ui, id, height, info, |ui, rect, touch| {
+        if is_chosen {
+            paint_chosen(ui, rect);
+        }
+        add(ui, rect, touch);
+    })
+}
+
+fn row_with(
+    ui: &mut Ui,
+    id: impl Hash,
+    height: f32,
+    info: impl Fn() -> WidgetInfo,
+    add: impl FnOnce(&mut Ui, Rect, Touch),
+) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let lit = rect.shrink2(vec2(ROW_INSET, 0.5));
+    let lit = rect.expand2(vec2(ROW_INSET, -0.5));
     let response = ui.interact(lit, ui.id().with(id), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    response.widget_info(info);
     let touch = Touch::of(ui, &response);
-    let round = CornerRadius::from(theme::RADIUS + 1.0);
-    ui.painter().rect_filled(lit, round, touch.shade());
-    add(ui, rect.shrink2(vec2(INSET, 0.0)), touch);
+    let round = CornerRadius::from(theme::RADIUS);
+    ui.painter().rect_filled(lit, round, touch.light());
+    add(ui, rect, touch);
     focus_ring(ui, &response, lit.shrink(1.0), theme::RADIUS);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Whether something of that height can be seen if it comes next, or is so near that the
+/// keyboard can reach it. Of a long list the rest only needs its space.
+pub fn is_near(ui: &Ui, height: f32) -> bool {
+    const AROUND: f32 = 400.0;
+    let top = ui.cursor().top();
+    let seen = ui.clip_rect().y_range().expand(AROUND);
+    seen.intersects(Rangef::new(top, top + height))
+}
+
+/// Marks the one row that is chosen.
+fn paint_chosen(ui: &Ui, row: Rect) {
+    let at = pos2(row.left() - 10.5, row.center().y);
+    let mark = Rect::from_center_size(at, vec2(3.0, 16.0));
+    ui.painter().rect_filled(mark, 1.5, theme::TEXT);
 }
 
 /// Rows of the same height. Of many only those are laid out that can be seen, and a few
@@ -316,64 +584,14 @@ fn seen(clip: Rect, top: f32, height: f32, count: usize, around: usize) -> Range
 
 /// Says why there is nothing to see, and what could be done about it. Returns whether the
 /// button was clicked.
-pub fn empty(ui: &mut Ui, height: f32, icon: Icon, text: &str, action: Option<&str>) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    let width = (rect.width() - 2.0 * INSET).min(380.0);
-    let galley = text::centered(ui, text, theme::regular(13.5), width, 4);
-    // Where there is much room it lies in a dent, like something that has been taken out.
-    let (dent, size) = if height >= 240.0 {
-        (64.0, 26.0)
-    } else {
-        (22.0, 22.0)
-    };
-    let button = if action.is_some() { 46.0 } else { 0.0 };
-    let whole = dent + 12.0 + galley.size().y + button;
-    let top = rect.center().y - whole / 2.0;
-    let x = rect.center().x;
-    let middle = pos2(x, top + dent / 2.0);
-    if dent > size {
-        let painter = ui.painter();
-        let radius = dent / 2.0;
-        painter.circle_filled(middle + vec2(0.0, 1.0), radius, theme::TRAY_LIP);
-        painter.circle_filled(middle, radius, theme::TRAY_SHADE);
-    }
-    paint_icon(ui.painter(), middle, size, icon, theme::FAINT);
-    let at = pos2(x, top + dent + 12.0);
-    ui.painter().galley(at, galley, theme::MUTED);
+pub fn empty(ui: &mut Ui, text: &str, action: Option<&str>) -> bool {
+    ui.add_space(4.0);
+    text::paragraph(ui, text, 14.0, theme::MUTED);
     let Some(action) = action else {
         return false;
     };
-    let button = Button::new(action);
-    let size = vec2(button.wanted(ui), theme::CONTROL_HEIGHT);
-    let place = Align2::CENTER_BOTTOM.anchor_size(pos2(x, top + whole), size);
-    let salt = ("empty", text);
-    inside(ui, salt, place, Layout::default(), |ui| {
-        button.show(ui).clicked()
-    })
-}
-
-/// Columns of a page next to each other, as high as the highest.
-pub fn columns<R>(ui: &mut Ui, widths: &[f32], add: impl FnOnce(&mut [Ui]) -> R) -> R {
-    let top = ui.cursor().min;
-    let mut left = top.x;
-    let mut all: Vec<Ui> = widths
-        .iter()
-        .enumerate()
-        .map(|(i, width)| {
-            let rect = Rect::from_min_size(pos2(left, top.y), vec2(*width, 0.0));
-            left += width + GAP;
-            let builder = UiBuilder::new().id_salt(("column", i)).max_rect(rect);
-            ui.new_child(builder.layout(Layout::top_down(Align::Min)))
-        })
-        .collect();
-    let result = add(&mut all);
-    let bottom = all.iter().map(|ui| ui.min_rect().bottom());
-    let bottom = bottom.fold(top.y, f32::max);
-    let right = left - GAP;
-    ui.allocate_rect(Rect::from_min_max(top, pos2(right, bottom)), Sense::hover());
-    result
+    ui.add_space(12.0);
+    Button::new(action).show(ui).clicked()
 }
 
 /// The place for something at the end of a row, which has controls of its own.

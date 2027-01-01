@@ -6,20 +6,26 @@ use eframe::glow::{self, HasContext};
 
 use super::contrast::contrast;
 use super::*;
-use crate::ui::chrome;
 use crate::ui::glass::{self, Look};
 
 const SIDE: f32 = 240.0;
 
-/// What may be behind glass: everything bright that this app has, and the brightest there is.
-const BEHIND: [Color32; 7] = [
+/// What may be behind glass: everything dark that this app has, and the darkest there is.
+const DARK: [Color32; 7] = [
+    Color32::BLACK,
+    theme::TEXT,
+    theme::SOLID,
+    theme::UP_FILL,
+    theme::DOWN_FILL,
+    theme::UP_MARK,
+    theme::CANVAS[2],
+];
+/// The same for glass that is full of ink.
+const BRIGHT: [Color32; 4] = [
     Color32::WHITE,
     theme::KNOB,
-    theme::ACCENT,
-    theme::LIVE,
-    theme::CAUTION,
-    theme::UP_FILL,
-    theme::CANVAS_TOP,
+    theme::CANVAS[0],
+    theme::UP_MARK,
 ];
 
 /// Paints on that color. Returns the pixels in rows.
@@ -74,32 +80,34 @@ fn panel_on(
 /// What is written on it, and how well it has to be readable.
 type Words = &'static [(Color32, f32)];
 
-const ON_BARS: Words = &[
-    (theme::TEXT, 7.0),
-    (theme::MUTED, 4.5),
-    (theme::ACCENT, 4.5),
-];
+const ON_BARS: Words = &[(theme::TEXT, 7.0), (theme::MUTED, 4.5)];
 const ON_SHEETS: Words = &[
     (theme::TEXT, 7.0),
     (theme::MUTED, 4.5),
-    (theme::ACCENT, 4.5),
-    (theme::QUIET, 4.5),
     (theme::UP, 4.5),
     (theme::DOWN, 4.5),
-    (theme::CAUTION, 4.5),
 ];
+const ON_INK: Words = &[(theme::ON_INK, 7.0)];
 
-const LOOKS: [(&str, Look, Words); 4] = [
-    ("a bar", Look::BAR, ON_BARS),
-    ("a panel", Look::PANEL, ON_SHEETS),
-    ("a sheet", Look::SHEET, ON_SHEETS),
-    ("a menu", Look::MENU, ON_SHEETS),
+const LOOKS: [(&str, Look, &[Color32], Words); 5] = [
+    ("a bar", Look::BAR, &DARK, ON_BARS),
+    ("a panel", Look::PANEL, &DARK, ON_SHEETS),
+    ("a sheet", Look::SHEET, &DARK, ON_SHEETS),
+    ("a menu", Look::MENU, &DARK, ON_SHEETS),
+    ("real money", Look::INK, &BRIGHT, ON_INK),
 ];
 
 /// Returns whether this system can draw.
-fn check(what: &str, look: Look, has_shaders: bool, above: &[Color32], text: Words) -> bool {
-    for behind in BEHIND {
-        let Some(colors) = panel_on(behind, look, has_shaders, above) else {
+fn check(
+    what: &str,
+    look: Look,
+    has_shaders: bool,
+    above: &[Color32],
+    behind: &[Color32],
+    text: Words,
+) -> bool {
+    for behind in behind {
+        let Some(colors) = panel_on(*behind, look, has_shaders, above) else {
             eprintln!("skipped, there is no EGL");
             return false;
         };
@@ -118,8 +126,8 @@ fn check(what: &str, look: Look, has_shaders: bool, above: &[Color32], text: Wor
 
 #[test]
 fn text_can_be_read_on_glass_before_anything() {
-    for (what, look, text) in LOOKS {
-        if !check(what, look, true, &[], text) {
+    for (what, look, behind, text) in LOOKS {
+        if !check(what, look, true, &[], behind, text) {
             return;
         }
     }
@@ -127,54 +135,67 @@ fn text_can_be_read_on_glass_before_anything() {
 
 #[test]
 fn panels_are_plain_without_shaders() {
-    for (what, look, text) in LOOKS {
-        if !check(what, look, false, &[], text) {
+    for (what, look, behind, text) in LOOKS {
+        if !check(what, look, false, &[], behind, text) {
             return;
         }
     }
 }
 
-/// The capsule behind the chosen tab, and what is there while real money is used.
+/// The drop under the chosen tab, and the button that ends everything.
 #[test]
 fn text_can_be_read_on_what_lies_on_the_bars() {
-    let chosen: Words = &[(theme::ACCENT, 4.5)];
-    let live: Words = &[
-        (theme::LIVE, 4.5),
-        (theme::MUTED, 4.5),
-        (theme::CAUTION, 4.5),
-    ];
-    let stop: Words = &[(theme::TEXT, 7.0)];
-    let shade = chrome::LIVE_SHADE;
+    let ink: Words = &[(theme::TEXT, 4.5)];
+    let light: Words = &[(theme::ON_INK, 4.5)];
     for has_shaders in [true, false] {
-        for (what, above, words) in [
-            ("the chosen tab", &[theme::FILL][..], chosen),
-            ("the sign of real money", &[shade], live),
-            ("the button that stops", &[shade, theme::FILL], stop),
+        for (what, look, above, behind, words) in [
+            ("the chosen tab", Look::BAR, theme::FILL, &DARK[..], ink),
+            (
+                "stop, in paper mode",
+                Look::BAR,
+                theme::FILL_HOVER,
+                &DARK,
+                ink,
+            ),
+            ("stop", Look::INK, theme::INK_FILL_HOVER, &BRIGHT, light),
         ] {
-            if !check(what, Look::BAR, has_shaders, above, words) {
+            if !check(what, look, has_shaders, &[above], behind, words) {
                 return;
             }
         }
     }
 }
 
+/// Nobody should have to look into a lamp at night.
+#[test]
+fn no_glass_is_nearly_white() {
+    for (what, look, ..) in LOOKS {
+        let Some(colors) = panel_on(theme::CANVAS[0], look, true, &[]) else {
+            return eprintln!("skipped, there is no EGL");
+        };
+        let [middle, _] = colors;
+        assert!(middle.g() <= 0xea, "{what} is {middle:?}");
+    }
+}
+
 #[test]
 fn glass_shows_what_is_behind_it() {
-    let dark = panel_on(theme::CANVAS, Look::BAR, true, &[]);
-    let amber = panel_on(theme::LIVE, Look::BAR, true, &[]);
-    let (Some([dark, _]), Some([amber, _])) = (dark, amber) else {
+    let light = panel_on(theme::CANVAS[1], Look::BAR, true, &[]);
+    let red = panel_on(theme::UP_MARK, Look::BAR, true, &[]);
+    let (Some([light, _]), Some([red, _])) = (light, red) else {
         return eprintln!("skipped, there is no EGL");
     };
-    assert!(amber.r() > dark.r() + 8, "{amber:?} instead of {dark:?}");
-    assert!(amber.r() > amber.b() + 20, "{amber:?} has lost its color");
+    assert!(red.g() + 8 < light.g(), "{red:?} instead of {light:?}");
+    assert!(red.r() > red.b() + 12, "{red:?} has lost its color");
 }
 
 #[test]
 fn a_lens_shows_everything_only_once() {
+    let mut places = Vec::new();
     for strength in [0.02, 0.2, 0.4, 0.6, 0.8, 1.0] {
-        let pixels = painted_on(theme::CANVAS_LOW, true, move |painter, window| {
+        let pixels = painted_on(theme::CANVAS[2], true, move |painter, window| {
             let middle = window.center();
-            let line = Stroke::new(1.0, Color32::WHITE);
+            let line = Stroke::new(1.0, Color32::BLACK);
             painter.vline(middle.x + 20.5, window.y_range(), line);
             let place = Rect::from_center_size(middle, vec2(100.0, 80.0));
             glass::lens(painter, place, 40.0, strength);
@@ -185,12 +206,16 @@ fn a_lens_shows_everything_only_once() {
         // From the middle to where the edge of the lens begins to shine.
         let side = SIDE as usize;
         let row = &pixels[side * side / 2 + side / 2..][..42];
-        let is_bright: Vec<bool> = row.iter().map(|color| color.g() > 130).collect();
-        let lines = is_bright.windows(2).filter(|pair| !pair[0] && pair[1]);
+        let is_dark: Vec<bool> = row.iter().map(|color| color.g() < 110).collect();
+        let lines = is_dark.windows(2).filter(|pair| !pair[0] && pair[1]);
         assert_eq!(lines.count(), 1, "with a strength of {strength}: {row:?}");
-        let place = is_bright.iter().position(|is_bright| *is_bright).unwrap();
-        assert_eq!(place > 20, strength > 0.3, "it moves with the strength");
+        places.push(is_dark.iter().position(|is_dark| *is_dark).unwrap());
     }
+    let has_moved = places[0] == 20 && places[5] > 22;
+    assert!(
+        has_moved && places.is_sorted(),
+        "it moves with the strength: {places:?}"
+    );
 }
 
 #[test]

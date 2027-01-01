@@ -5,22 +5,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Context, CornerRadius, CursorIcon, Galley, Pos2, Rect, Sense, Stroke, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Context, CornerRadius, CursorIcon, Galley, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2,
+    WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{AiAnswer, AiJob, AiPoint, AiSection, AiState, AiTask, Command, Store, Time};
 
-use super::ticket::{Note, note};
 use super::{Act, Cx, Page};
 use crate::format;
 use crate::theme;
+use crate::ui::chrome;
 use crate::ui::glass;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::motion::{self, Spring};
-use crate::ui::page::{self, INSET};
+use crate::ui::page::{self, Note, note};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Emphasis, Touch, focus_ring, icon_button, put_tag, skeleton, tag_width, whole_on_hover,
+    Button, Emphasis, Touch, focus_ring, icon_button, more, put_tag, skeleton, tag_width,
+    whole_on_hover,
 };
 
 /// Without a tool nothing on the pages mentions any of this.
@@ -72,85 +73,74 @@ pub(super) struct Ask<'a> {
     pub task: AiTask,
     /// Whether the answer is shown.
     pub is_open: bool,
-    /// One of many in a list, which do without the icon.
-    pub is_plain: bool,
 }
 
 impl Ask<'_> {
-    const HEIGHT: f32 = 28.0;
-    const PADDING: f32 = 11.0;
-    const FRONT: f32 = 20.0;
-    const SIZE: f32 = 12.5;
+    const HEIGHT: f32 = 30.0;
+    const PADDING: f32 = 12.0;
+    const SIZE: f32 = 13.5;
 
-    fn front(&self) -> f32 {
-        if self.is_plain { 0.0 } else { Self::FRONT }
-    }
-
+    /// How wide the one in a list is.
     pub fn width(&self, ui: &Ui) -> f32 {
         let words = text::line(ui, self.text, theme::semibold(Self::SIZE));
-        words.size().x + self.front() + 2.0 * Self::PADDING
+        words.size().x + 2.0 * Self::PADDING
     }
 
-    /// Returns whether it was clicked. It has asked already if there was no answer yet.
-    pub fn show(self, ui: &mut Ui, cx: &mut Cx) -> bool {
+    /// How long it has been working on that, and whether it has or will have an answer.
+    fn state(&self, ui: &Ui, cx: &Cx) -> (Option<String>, bool) {
         let job = find(cx.store, &self.task);
-        let font = theme::semibold(Self::SIZE);
-        let words = text::line(ui, self.text, font.clone());
+        match job.map(|job| (job, &job.state)) {
+            Some((job, AiState::Working)) => (Some(duration(seconds(ui.ctx(), cx.now, job))), true),
+            Some((_, AiState::Done(_))) => (None, true),
+            _ => (None, false),
+        }
+    }
+
+    fn name(&self, passed: Option<&String>) -> String {
+        match passed {
+            Some(passed) => format!("{}, {passed}째 작성 중", self.name),
+            None => self.name.to_owned(),
+        }
+    }
+
+    /// One of many in a list. Returns whether it was clicked, and whether it has the focus.
+    /// It has asked already if there was no answer yet.
+    pub fn show(self, ui: &mut Ui, cx: &mut Cx) -> (bool, bool) {
         let size = vec2(self.width(ui), Self::HEIGHT);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-        let passed = match job.map(|job| (job, &job.state)) {
-            Some((job, AiState::Working)) => Some(duration(seconds(ui.ctx(), cx.now, job))),
-            _ => None,
-        };
+        let (passed, is_known) = self.state(ui, cx);
         response.widget_info(|| {
-            let name = match &passed {
-                Some(passed) => format!("{}, {passed}째 작성 중", self.name),
-                None => self.name.to_owned(),
-            };
+            let name = self.name(passed.as_ref());
             WidgetInfo::selected(WidgetType::Button, true, self.is_open, name)
         });
         let touch = Touch::of(ui, &response);
-        let open = motion::on(
-            ui.ctx(),
-            response.id.with("open"),
-            self.is_open,
-            Spring::QUICK,
-        );
-        let is_known = matches!(
-            job.map(|job| &job.state),
-            Some(AiState::Working | AiState::Done(_))
-        );
         // It keeps its width, so nothing next to it moves while the seconds pass.
-        let words = match &passed {
-            Some(passed) => text::number(ui, passed, font),
-            None => words,
-        };
+        let text = passed.as_deref().unwrap_or(self.text);
+        let words = text::number(ui, text, theme::semibold(Self::SIZE));
         motion::scaled(ui, rect.center(), 1.0 - 0.03 * touch.press, |ui| {
             let round = CornerRadius::from(Self::HEIGHT / 2.0);
-            let fill = touch.fill().lerp_to_gamma(theme::FILL_PRESSED, open);
             let painter = ui.painter();
-            painter.rect_filled(rect, round, fill);
-            let color = if is_known { theme::TEXT } else { theme::MUTED };
-            let mut color_of_words = theme::TEXT;
-            if self.is_plain {
-                color_of_words = color.lerp_to_gamma(theme::TEXT, touch.hover);
-            } else {
-                let at = rect.left_center() + vec2(Self::PADDING + 7.0, 0.0);
-                paint_icon(painter, at, 14.0, Icon::Sparkle, color);
-            }
-            let area = rect.with_min_x(rect.left() + self.front());
-            let (at, anchor) = match self.is_plain {
-                true => (area.center(), Align2::CENTER_CENTER),
-                false => (
-                    area.left_center() + vec2(Self::PADDING, 0.0),
-                    Align2::LEFT_CENTER,
-                ),
-            };
-            text::put(painter, at, anchor, words, color_of_words);
+            painter.rect_filled(rect, round, touch.fill());
+            let center = Align2::CENTER_CENTER;
+            text::put(painter, rect.center(), center, words, theme::TEXT);
         });
         focus_ring(ui, &response, rect, Self::HEIGHT / 2.0);
-        let is_clicked = response.clicked();
+        let (is_clicked, has_focus) = (response.clicked(), response.has_focus());
         response.on_hover_cursor(CursorIcon::PointingHand);
+        if is_clicked && !is_known {
+            cx.act(Act::Explain(self.task));
+        }
+        (is_clicked, has_focus)
+    }
+
+    /// The one that a page has, on glass of its own. What lies below it was captured before.
+    /// Returns whether it was clicked.
+    pub fn float(self, ui: &mut Ui, cx: &mut Cx, rect: Rect) -> bool {
+        let (passed, is_known) = self.state(ui, cx);
+        let text = passed.as_deref().unwrap_or(self.text);
+        let name = self.name(passed.as_ref());
+        let response = chrome::capsule(ui, rect, Icon::Sparkle, text, &name, self.is_open);
+        let is_clicked = response.clicked();
         if is_clicked && !is_known {
             cx.act(Act::Explain(self.task));
         }
@@ -158,7 +148,7 @@ impl Ask<'_> {
     }
 }
 
-/// An answer on a page, in a tray of its own.
+/// An answer on a page.
 #[derive(Default)]
 pub(super) struct Place<'a> {
     pub title: &'a str,
@@ -166,58 +156,40 @@ pub(super) struct Place<'a> {
     pub leave: &'a str,
     /// What it was made from is made up.
     pub is_sample: bool,
-    /// The document it is about: its title, something about it, and its address.
+    /// The document it is about: its title, and something about it.
     pub about: Option<[String; 2]>,
+    /// Where that is.
     pub address: Option<&'a str>,
-    /// What does not fit scrolls. Otherwise the tray is as high as the answer.
-    pub height: Option<f32>,
     /// Sections can stand next to each other.
     pub is_wide: bool,
 }
 
 /// Returns whether the user wants to close it.
-pub(super) fn tray(ui: &mut Ui, cx: &mut Cx, job: &AiJob, place: &Place) -> bool {
+pub(super) fn section(ui: &mut Ui, cx: &mut Cx, job: &AiJob, place: &Place) -> bool {
     let mut is_left = false;
-    page::tray(ui, place.height.unwrap_or(0.0), |ui| {
-        page::heading(ui, place.title, place.is_sample, |ui| {
-            is_left = icon_button(ui, Icon::Close, place.leave, true).clicked();
-            let is_done = matches!(job.state, AiState::Done(_));
-            if is_done && icon_button(ui, Icon::Refresh, "새로 작성", true).clicked() {
-                cx.act(Act::Explain(job.task.clone()));
-            }
-            if let Some(address) = place.address {
-                let original = Button::new("원문").icon(Icon::Out).small();
-                if original.emphasis(Emphasis::Quiet).show(ui).clicked() {
-                    cx.act(Act::Browse(address.into()));
-                }
-            }
-        });
-        let Some(height) = place.height else {
-            inset(ui, cx, job, place);
-            return;
-        };
-        let room = height - page::HEADING - 8.0;
-        page::list(ui, ("answer", job.id), room, |ui| {
-            inset(ui, cx, job, place);
-        });
-    });
-    is_left
-}
-
-fn inset(ui: &mut Ui, cx: &mut Cx, job: &AiJob, place: &Place) {
-    let inner = ui.available_rect_before_wrap().shrink2(vec2(INSET, 0.0));
-    let builder = UiBuilder::new().id_salt(("inset", job.id)).max_rect(inner);
-    ui.scope_builder(builder, |ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        if let Some([title, about]) = &place.about {
-            paragraph(ui, title, 15.0, true);
-            ui.add_space(3.0);
-            text::paragraph(ui, about, 12.5, theme::QUIET);
-            ui.add_space(14.0);
+    page::section_about(ui, place.title, "", place.is_sample, |ui| {
+        ui.add_space(-8.0);
+        is_left = icon_button(ui, Icon::Close, place.leave, true).clicked();
+        let is_done = matches!(job.state, AiState::Done(_));
+        if is_done && icon_button(ui, Icon::Refresh, "새로 작성", true).clicked() {
+            cx.act(Act::Explain(job.task.clone()));
         }
-        show(ui, cx, job, place.is_wide);
+        if let Some(address) = place.address {
+            ui.add_space(6.0);
+            if more(ui, "원문", "브라우저에서 원문 열기").clicked() {
+                cx.act(Act::Browse(address.into()));
+            }
+        }
     });
-    ui.add_space(INSET - 4.0);
+    if let Some([title, about]) = &place.about {
+        ui.add_space(2.0);
+        paragraph(ui, title, 17.0, true);
+        ui.add_space(4.0);
+        text::paragraph(ui, about, 13.5, theme::MUTED);
+        ui.add_space(16.0);
+    }
+    ui.push_id(("answer", job.id), |ui| show(ui, cx, job, place.is_wide));
+    is_left
 }
 
 /// Text with room between its lines.
@@ -269,7 +241,7 @@ fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
     text::paint_number(ui, at, left, &time, theme::regular(13.5), theme::MUTED);
     ui.add_space(3.0);
     let about = "보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다.";
-    text::paragraph(ui, about, 13.0, theme::QUIET);
+    text::paragraph(ui, about, 13.0, theme::MUTED);
     ui.add_space(12.0);
     if Button::new("취소").named("작성 취소").show(ui).clicked() {
         cx.send(Command::CancelAi(job.id));
@@ -353,9 +325,9 @@ impl Cited {
 }
 
 const BARE: &str = "근거 없음";
-const SIZE: f32 = 14.0;
+const SIZE: f32 = 15.0;
 /// Between two sections next to each other.
-const BETWEEN: f32 = 40.0;
+const BETWEEN: f32 = 56.0;
 
 /// A point, with the numbers of its sources behind the last word.
 struct Said {
@@ -408,9 +380,15 @@ impl Said {
         }
     }
 
-    fn show(&self, ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, at: Pos2) {
+    fn show(
+        &self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        answer: &AiAnswer,
+        cited: &Cited,
+        (at, id): (Pos2, Id),
+    ) {
         let size = vec2(self.galley.size().x + Self::FRONT, self.height);
-        let id = ui.id().with(("point", at.x as i32, at.y as i32));
         let response = ui.interact(Rect::from_min_size(at, size), id, Sense::hover());
         response.widget_info(|| {
             let text = self.galley.text();
@@ -452,7 +430,7 @@ fn mark(
     answer: &AiAnswer,
     (place, source): (usize, usize),
     rect: Rect,
-    id: eframe::egui::Id,
+    id: Id,
 ) {
     let source = &answer.sources[source];
     let response = ui.interact(rect.expand(2.0), id, Sense::click());
@@ -502,13 +480,13 @@ struct Laid {
 }
 
 impl Laid {
-    const TITLE: f32 = 26.0;
-    const SPACE: f32 = 9.0;
+    const TITLE: f32 = 30.0;
+    const SPACE: f32 = 10.0;
     /// Below the last point.
-    const END: f32 = 22.0;
+    const END: f32 = 30.0;
 
     fn new(ui: &Ui, section: &AiSection, cited: &Cited, width: f32) -> Self {
-        let title = text::elided(ui, &section.title, theme::semibold(13.0), width);
+        let title = text::elided(ui, &section.title, theme::semibold(15.0), width);
         let points = section.points.iter();
         let points: Vec<Said> = points.map(|p| Said::new(ui, p, cited, width)).collect();
         let heights: f32 = points.iter().map(|p| p.height + Self::SPACE).sum();
@@ -519,11 +497,19 @@ impl Laid {
         }
     }
 
-    fn show(&self, ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, at: Pos2) {
-        ui.painter().galley(at, self.title.clone(), theme::MUTED);
+    fn show(
+        &self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        answer: &AiAnswer,
+        cited: &Cited,
+        (at, id): (Pos2, Id),
+    ) {
+        ui.painter().galley(at, self.title.clone(), theme::TEXT);
         let mut y = at.y + Self::TITLE;
-        for point in &self.points {
-            point.show(ui, cx, answer, cited, pos2(at.x, y));
+        for (i, point) in self.points.iter().enumerate() {
+            let place = (pos2(at.x, y), id.with(i));
+            point.show(ui, cx, answer, cited, place);
             y += point.height + Self::SPACE;
         }
     }
@@ -545,9 +531,9 @@ fn split(heights: &[f32]) -> usize {
 
 fn answer(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, is_wide: bool) {
     byline(ui, cx, answer);
-    ui.add_space(13.0);
-    paragraph(ui, &answer.summary, 15.5, false);
-    ui.add_space(20.0);
+    ui.add_space(14.0);
+    paragraph(ui, &answer.summary, 17.0, false);
+    ui.add_space(26.0);
     let cited = Cited::of(answer);
     let whole = ui.available_width();
     let is_wide = is_wide && whole > 700.0 && answer.sections.len() > 1;
@@ -567,7 +553,8 @@ fn answer(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, is_wide: bool) {
         if i == first {
             at = pos2(rect.left() + width + BETWEEN, rect.top());
         }
-        section.show(ui, cx, answer, &cited, at);
+        let id = ui.id().with(("section", i));
+        section.show(ui, cx, answer, &cited, (at, id));
         at.y += section.height;
     }
     sources(ui, cx, answer, &cited, count);
@@ -585,7 +572,7 @@ fn byline(ui: &mut Ui, cx: &Cx, answer: &AiAnswer) {
     );
     let text = format!("{who} · {WARNING}");
     let width = ui.available_width();
-    let font = theme::regular(12.5);
+    let font = theme::regular(13.5);
     let galley = match text::line(ui, &text, font.clone()) {
         line if line.size().x <= width - FRONT => line,
         // Two whole lines read better than one that breaks somewhere.
@@ -597,7 +584,7 @@ fn byline(ui: &mut Ui, cx: &Cx, answer: &AiAnswer) {
     let at = rect.min + vec2(7.0, 7.5);
     paint_icon(ui.painter(), at, 13.0, Icon::Sparkle, theme::MUTED);
     let at = rect.min + vec2(FRONT, 0.0);
-    ui.painter().galley(at, galley, theme::QUIET);
+    ui.painter().galley(at, galley, theme::MUTED);
 }
 
 fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: usize) {
@@ -633,7 +620,7 @@ fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: 
         });
         let touch = Touch::of(ui, &response);
         let round = CornerRadius::from(9.0);
-        ui.painter().rect_filled(lit, round, touch.shade());
+        ui.painter().rect_filled(lit, round, touch.light());
         let digits = (place + 1).to_string().len() as f32;
         let mark =
             Align2::LEFT_CENTER.anchor_size(row.left_center(), vec2(11.0 + 7.5 * digits, 17.0));

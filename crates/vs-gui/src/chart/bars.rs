@@ -1,6 +1,6 @@
 //! Columns for figures of several years or days.
 
-use eframe::egui::{Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2};
+use eframe::egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2};
 use vs_core::{Currency, Decimal};
 
 use crate::format;
@@ -44,7 +44,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             Align2::CENTER_CENTER,
             "자료 없음",
             font,
-            theme::QUIET,
+            theme::MUTED,
         );
         return;
     }
@@ -115,7 +115,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                     Align2::CENTER_CENTER,
                     "?",
                     font,
-                    theme::QUIET,
+                    theme::MUTED,
                 );
             }
         }
@@ -123,7 +123,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         let every = if slot < 26.0 { 2 } else { 1 };
         if (count - 1 - i).is_multiple_of(every) {
             let at = pos2(x, rect.bottom() - 7.0);
-            let color = theme::QUIET.lerp_to_gamma(theme::TEXT, on);
+            let color = theme::MUTED.lerp_to_gamma(theme::TEXT, on);
             // Two years next to each other would touch.
             let next = figure.values.get(i + every);
             let is_year_next = next.is_some_and(|(period, _)| period.ends_with(" Q1"));
@@ -138,7 +138,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             );
         }
     }
-    let line = Stroke::new(1.0, Color32::from_white_alpha(0x26));
+    let line = Stroke::new(1.0, theme::ink(0x40));
     let y = ui.painter().round_to_pixel_center(zero);
     ui.painter().hline(plot.x_range(), y, line);
 }
@@ -164,12 +164,12 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
     let at = pos2(rect.right(), rect.top() + 9.0);
     if name.right() + 60.0 < rect.right() {
         let font = theme::regular(12.0);
-        text::paint_number(ui, at, Align2::RIGHT_CENTER, period, font, theme::QUIET);
+        text::paint_number(ui, at, Align2::RIGHT_CENTER, period, font, theme::MUTED);
     }
     let at = pos2(rect.left(), rect.top() + 29.0);
     let Some(value) = value else {
         let font = theme::semibold(15.0);
-        text::paint(ui, at, Align2::LEFT_CENTER, "자료 없음", font, theme::QUIET);
+        text::paint(ui, at, Align2::LEFT_CENTER, "자료 없음", font, theme::MUTED);
         return;
     };
     let text = format::amount(figure.currency, *value);
@@ -179,7 +179,8 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
     // A change from or to a loss can't be told in percent.
     if let Some(before) = before.filter(|b| *b > Decimal::ZERO && *value > Decimal::ZERO) {
         let rate = (value - before) / before;
-        let text = format::signed_percent(rate);
+        // The arrow says which way it went.
+        let text = format::percent_fine(rate.abs());
         if end.right() + 74.0 < rect.right() {
             let trend = Trend::of(rate.round_dp(4));
             let at = pos2(rect.right(), at.y);
@@ -232,7 +233,7 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
         ui.painter()
             .rect_filled(bar, 1.5, color.gamma_multiply(strength));
     }
-    let line = Stroke::new(1.0, Color32::from_white_alpha(0x26));
+    let line = Stroke::new(1.0, theme::ink(0x40));
     let y = ui.painter().round_to_pixel_center(middle);
     ui.painter().hline(rect.x_range(), y, line);
     pointed
@@ -243,7 +244,7 @@ pub fn balance(ui: &mut Ui, id: Id, rect: Rect, values: &[Option<Decimal>]) -> O
 pub fn place_on_scale(ui: &Ui, rect: Rect, share: f32) {
     let painter = ui.painter();
     let round = CornerRadius::from(rect.height() / 2.0);
-    painter.rect_filled(rect, round, Color32::from_white_alpha(0x16));
+    painter.rect_filled(rect, round, theme::WELL);
     let share = share.clamp(0.0, 1.0);
     let filled = rect.with_max_x(rect.left() + (rect.width() * share).max(rect.height()));
     painter.rect_filled(filled, round, theme::DATA.gamma_multiply(0.8));

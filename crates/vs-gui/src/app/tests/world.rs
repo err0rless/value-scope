@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use vs_core::chrono::Duration;
+use vs_core::chrono::{Days, Duration};
 use vs_core::rust_decimal::dec;
 use vs_core::sample::{self, SampleService};
 use vs_core::*;
@@ -146,6 +146,10 @@ impl Service for Engine {
         self.0.sent.borrow_mut().push(command.clone());
         match (self.0.world, &command) {
             (World::Broken, Command::SetAi(settings)) => self.push(Event::AiSettings(*settings)),
+            (World::Broken, Command::Open(symbol)) => {
+                self.push(Event::NoFundamentals(symbol.clone(), OFFLINE.into()));
+                self.push(Event::Filings(symbol.clone(), Vec::new()));
+            }
             (World::Empty | World::Broken, _) => {}
             (_, Command::CheckOrder(_) | Command::CheckRule(_)) if self.0.is_thinking.get() => {}
             (World::Live, Command::CheckRule(draft)) => {
@@ -355,10 +359,11 @@ fn live() -> Vec<Event> {
     events
 }
 
+const OFFLINE: &str = "인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.";
+
 fn broken() -> Vec<Event> {
-    let why = "인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.";
     let mut events: Vec<Event> = [Source::Dart, Source::Sec, Source::News]
-        .map(|s| Event::Link(s, Link::Failed(why.into())))
+        .map(|s| Event::Link(s, Link::Failed(OFFLINE.into())))
         .into();
     events.push(Event::Link(
         Source::Toss,
@@ -711,18 +716,24 @@ fn extreme() -> Vec<Event> {
         at: None,
         origin: Origin::Sample,
     }));
+    let day = |i: u64| sample::now().date_naive() - Days::new(3 - i);
     events.push(Event::Indicators(
-        (0..9)
-            .map(|i| Indicator {
-                id: format!("X{i}"),
+        (INDICATORS.iter().enumerate())
+            .map(|(i, kind)| Indicator {
+                id: kind.id.into(),
                 name: LONG.into(),
                 value: huge,
-                group: IndicatorGroup::ALL[i % 6],
-                unit: IndicatorUnit::Number,
+                group: kind.group,
+                unit: kind.unit,
                 change: (i % 2 == 0).then_some(-huge),
                 change_rate: (i % 2 == 0).then_some(dec!(-99)),
-                history: Vec::new(),
-                date: None,
+                history: match i % 4 {
+                    0 => vec![(day(0), f32::NAN), (day(1), 1.0), (day(2), f32::INFINITY)],
+                    1 => vec![(day(0), 1e-20), (day(1), 1e30)],
+                    2 => vec![(day(0), 7.0)],
+                    _ => Vec::new(),
+                },
+                date: (i % 3 == 0).then(|| day(0)),
                 source: LONG.into(),
                 trend: if i % 3 == 0 {
                     vec![f32::NAN, 1.0, f32::INFINITY]

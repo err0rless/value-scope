@@ -2,66 +2,71 @@
 
 ## The idea
 
-**Sea glass on graphite.** The canvas is a gray without a tint, lighter than most dark themes. What is read lies in trays that are pressed into it, what is used floats above it as glass. Depth is drawn with light: a tray has shade at its upper edge and a lit lip below, glass bends what is behind it and has a rim. The lens is the mark of the app: in the logo, as the drop that flows between tabs, and as the ruler on the chart. The assistant has a sparkle instead, as people know it from elsewhere.
+**Porcelain in soft light.** The ground is a warm gray between dark and light: brighter than a dark theme, well below white, so nothing glares at night. Everything on it is ink, thinned where it matters less.
 
-**Raised is lighter, recessed is darker.** Only what can be clicked is lighter than what it lies on. Information is deeper than its surroundings, and so are a chosen row and a button that can't be used yet, whose text says what is missing. Rows of text sink under the pointer, as small text would lose contrast on something lighter.
+**One number, three columns, no boxes.** Every page has one big number or sentence at the same place, the upper left, which says what the page is about. The rest stands right on the ground in three equal columns. Edges that line up, size and space tell what belongs together. There are no cards, and no lines around or between things. Before a page gets a box, a line or a color, give it a better order or more space.
 
-**No outlines.** Depth tells surfaces apart. Only three things have a line around them: glass at its rim, what has the keyboard focus, and bars that are hollow because something is missing or lost.
+**Glass is what floats or is pressed:** the bar with the pages, the corners next to it, the order panel, sheets, menus, messages, the buttons of the assistant, and a knob under the finger. It bends what is behind it, has a rim of light and a soft shadow. What is only read stands on the ground.
+
+**Little is hollowed out.** Only what is written into or pressed is a shade darker than what it lies on: fields, buttons, and the choice between buying and selling.
 
 ## Colors
 
-**Everything is neutral unless a color tells something.** There are four of them, and each has one meaning:
-
-| Color | Tells | Where |
-| --- | --- | --- |
-| Red and blue (`UP`, `DOWN`) | Where a price goes, buying and selling, as everywhere in Korea | Text, candles, faint bars in the order book, the chosen side and the button that orders |
-| Sea glass (`ACCENT`) | The open page, and the main action of a place | A tab, one button at most |
-| Amber (`LIVE`) | Real money | The sign and the word `실거래` in the corner, the first line of the order panel and of the rule form, the slider that moves the money |
-| Pale yellow (`CAUTION`) | Something has failed or can't be done | An icon or a word, never a surface. If all is well, nothing is yellow |
-
-The results of a company are no price, so their changes only have an arrow. And no color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. Everything else that differs does so by words, shape or brightness, without a color:
+Red and blue tell where a price goes, buying and selling, as everywhere in Korea. There are no others. Everything else differs by words, by shape, or by how much ink it has:
 
 | What | How it is seen |
 | --- | --- |
-| Paper trading | A hatched disc and `모의투자`. Real money has a full one |
-| A critical filing | A bright disc among dark ones, and `중요` |
-| A loss | `적자`, and a hollow bar |
-| What is chosen | Pressed in, with a check or a bright bar at its left |
-| How important news are | The number of lit bars, and the reasons in words |
-| Averages in the chart | Muted tones. The longer the time, the thicker the line |
-| A connection | A full dot, or a hollow one without it |
-| The session of a market | A full dot for regular hours, a ring for the others, a faint dot if it is closed |
-| A point of the assistant without a source | A hollow dot and `근거 없음` |
-| Made-up data | `예시` in the heading |
-| Something unknown | `–`, with the reason on hover |
+| Paper trading | A hatched disc and `모의투자` |
+| Real money | A full disc, `실거래`, and solid ink with light text: the corner that shows the mode, and the first line of everything that orders |
+| The main action of a place | A button of solid ink, one at most. One that orders is red or blue |
+| What is chosen | Darker and bolder among words, a short bar at the left of a row, a shade below a tab |
+| A critical filing | `중요` in front of its kind, and a larger dot on the chart |
+| A loss of a company | `적자`, and a hollow bar |
+| The results of a company | They are no price, so their changes only have an arrow |
+| How important news are | The number of full bars, and the reasons in words |
+| Averages in the chart | The longer the time, the paler and thicker the line |
+| A connection | A full dot, or a ring without it |
+| Something that failed | An icon, and a sentence that says what to do |
+| A point of the assistant without a source | A ring and `근거 없음` |
+| Made-up data | `예시` next to the title |
+| Something unknown | `–`, with the reason on hover. Screen readers say `알 수 없음` |
 
-Before something new gets a color, ask what it tells that words or a shape can't. `colors_only_say_what_they_mean` checks that amber is there whenever real money is used and never otherwise, and that nothing is yellow without a problem.
+No color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. In live mode there is no frame around the window and no color of its own. `colors_only_say_what_they_mean` and `nothing_is_white` watch over this.
 
 ## Contrast
-
-A mid-tone has a trap: on grays from 90 to 148 no color of text reaches 7:1, neither white nor black. So the brightest surface stays right below that gap, and everything that is small or colored lies in trays, which are a little deeper.
 
 | Text | Least contrast | Where it may be used |
 | --- | --- | --- |
 | `TEXT` | 7:1, and 4.5:1 on a control | Everywhere |
-| `MUTED` | 4.5:1 | Everywhere |
-| `QUIET`, `UP`, `DOWN` | 4.5:1 | In trays, on panels and sheets. Not on the canvas, the bars at the bottom or anything raised |
-| `ACCENT`, `CAUTION` | 4.5:1 | Everywhere |
-| `LIVE` | 4.5:1 | On panels and sheets, and above its own shade on the bar |
-| `FAINT` | – | Never for something that has to be read |
+| `MUTED`, `UP`, `DOWN` | 4.5:1 | Everywhere |
+| `ON_INK` | 4.5:1 | On solid ink, red and blue |
+| `FAINT`, `DATA`, `UP_MARK`, `DOWN_MARK` | – | Marks, bars and lines. Never for something that has to be read |
 
-Glass limits how bright what shines through can get, so text stays readable over anything. Tests watch over this: `every_text_can_be_read` visits every page, dialog and state of the tour (`src/app/tests/tour.rs`), draws it and measures each text against the pixels below it. Those in `glass.rs` next to it put the brightest contents behind every kind of glass.
+Rows get lighter under the pointer, as small text would lose contrast on something darker. Glass limits how dark what shines through can get. Tests watch over this, too: `every_text_can_be_read` visits every page, sheet and state of the tour (`src/app/tests/tour.rs`), draws it and measures each text against the pixels below it. Those in `glass.rs` next to it put the darkest contents behind every kind of glass, and check that none is nearly white.
 
 ## Layout
 
+`Grid` in `ui/page.rs` has the columns, the margins and the size of the big number for every window. The pages are drawn for 1360 × 860 points, and the smallest window is 1080 × 680. In a very wide one the columns stop growing and stay in the middle, and a higher one gives more room to the curves.
+
+| Page | Big number | Below and beside it |
+| --- | --- | --- |
+| 홈 | What everything is worth, in won or dollars | How that came about, my stocks, the cash, what it all consists of, my watch list. Nothing else |
+| 종목 | The price | Chart, key figures, filings, results, flows and news. The order panel is the third column |
+| 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
+| 시장 | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
+| 뉴스 | The most important article | The others, by importance or by time |
+| 설정 | How the account is connected | Keys, the assistant, limits, paper trading |
+
 - The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way. The corner on the right opens the search, with the question to the assistant next to it.
-- Pages end with room for the bar, so nothing stays hidden behind it.
-- The stock page has the price, the chart, the key figures and the filings above the fold, and the order panel always at the right. In very wide windows the panel stays next to the page, not at the far edge.
-- The rule form has what to wait for on the left, and the values, the whole rule as a sentence and the button on the right.
-- American stocks come first wherever both markets appear: lists, filters, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
+- Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
+- An overview shows what matters, and `모두 보기` the rest at the same place: all figures with their formulas and notes, all filings by kind.
+- American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
-- The smallest window is 1080 × 680 points. Long lists lay out only the rows near the window.
-- The wheel turns the page from everywhere in the window, also from its edges, the bars and the order panel. What goes on above or below the place that can be seen fades out there.
+- The curve on the first page is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known.
+- An indicator that isn't live names its day or month and who publishes it. A fund that stands in for an index says so. What is a percentage itself changes in `%p`.
+- Nothing waits for something that isn't on its way. Without a connection a place says so instead of pulsing.
+- Long lists lay out only the rows near the window.
+- The wheel turns the page from everywhere in the window, also from its edges, the bars and the order panel. Scroll bars are only there while something moves and under the pointer.
 
 Numbers have digits of the same width and Korean units (`3,251억`, `$3.45조`). A loss is not an unknown number.
 
@@ -69,14 +74,15 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 
 ## Glass
 
-`ui/glass.rs` draws it with a shader: a blurred picture of the page, refraction and a little dispersion at the edges, a limit for the brightness, a rim of light and a shadow. `capture` takes the picture of what has been painted so far, `panel` draws on it.
+`ui/glass.rs` draws it with a shader: a blurred picture of the page, refraction and a little dispersion at the edges, a limit for the darkness, a rim of light and a shadow. `capture` takes the picture of what has been painted so far, `panel` draws on it.
 
 | Look | For |
 | --- | --- |
-| `BAR` | The bars at the bottom |
+| `BAR` | The bar with the pages, the corners, the buttons of the assistant |
+| `INK` | The corner with the mode while orders use real money |
 | `PANEL` | The order panel, which has more text and covers more |
-| `SHEET`, `MENU` | Dialogs, messages and explanations |
-| Lens, ruler | The chosen tab on its way, knobs. The ruler on the chart only bends at its edges, as prices have to stay at their height |
+| `SHEET`, `MENU` | Sheets, messages, menus and explanations |
+| Lens, ruler | The chosen tab on its way, knobs. The ruler on a chart only bends at its edges, as prices have to stay at their height |
 
 If the shaders don't work, everything is opaque and looks the same otherwise.
 
@@ -100,8 +106,8 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 See [ai.md](ai.md) for what it may do. It helps where the user already is, and is no chat:
 
 - Until a tool is chosen, only the settings mention it.
-- `AI 정리` is next to the key figures, `요약` at every filing, `내 종목 브리핑` above the news. The answer about a stock takes the place of the filings, and closing it brings them back. A question from anywhere is a sheet with the stock on screen as its subject.
-- While it works, lines of text wait under a moving lens, with the time and a button to cancel. The rest of the app stays usable. An answer that is ready elsewhere is a message that leads there, and a dot at the button.
+- `AI 정리` is next to the name of a stock, `요약` at every filing, `내 종목 브리핑` above the news. The answer takes the place of what is below, and closing it brings that back. A question from anywhere is a sheet with the stock on screen as its subject.
+- While it works, lines of text pulse where the answer will be, with the time and a button to cancel. The rest of the app stays usable. An answer that is ready elsewhere is a message that leads there, and a dot at the button.
 - Every answer names the tool, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
 - Answers are plain text. Only the addresses of the sources open, in the browser.
 - A sentence only fills in the rule form. The user checks it and creates the rule as always. What a live rule is confirmed with no longer changes: going on from the form ends the question, and an answer that comes later is ignored.
@@ -110,7 +116,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 
 | Keys | What they do |
 | --- | --- |
-| `Ctrl+1` to `Ctrl+5`, `Ctrl+Tab` | Another page |
+| `Ctrl+1` to `Ctrl+6`, `Ctrl+Tab` | Another page |
 | `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
 | `F5`, `Ctrl+R` | Get everything again |
@@ -128,4 +134,4 @@ VS_SHOTS=$PWD/shots VS_SCRIPT='page 종목; move 400 330; rest; shot chart' \
   cargo test -p vs-gui --lib -- --ignored --exact app::tests::pictures::pictures
 ```
 
-`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest. `time_for_a_frame` measures the processor time of every page; run it with `--release`.
+`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls; run it with `--release`.
