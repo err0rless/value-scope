@@ -1,0 +1,29 @@
+# Development
+
+## Commands
+
+| Purpose | Command |
+| --- | --- |
+| Format | `cargo fmt` |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Test | `cargo test --workspace` |
+| Lint for Windows | `scripts/windows-cargo.sh clippy --workspace --all-targets -- -D warnings` |
+| Build for Windows | `scripts/build-windows.sh` (`dist/value-scope.exe`) |
+
+Building for Windows from WSL needs the Visual Studio C++ tools and the Windows SDK on the host, and the Rust target `x86_64-pc-windows-msvc`. Linux and Windows builds have separate target folders and can run at the same time.
+
+## Conventions
+
+- Rust 1.89, edition 2024. Add a dependency only when it is really needed, with only the features in use. It has to build for Windows from WSL without a C compiler for Windows, so use the TLS of the system there.
+- Money is a `Decimal`, never a float. Floats are only for drawing.
+- Comments give the reasons that the code can't. The purpose of a file is in the `//!` at its top.
+- Test names are sentences about the behavior to keep: `a_ticket_counts_once`.
+- Every `unsafe` has a `// SAFETY:` comment.
+- Texts on screen are in Korean, in polite style (존댓말), short and plain. An error says what is wrong and what the user can do.
+- Anything from outside (server, feeds, saved files) can be missing, late or malformed. It must not cause a panic.
+
+## Commits
+
+English Conventional Commits titles without a body or trailers, such as `feat(toss): cancel open orders on stop`. The scope is `core`, `toss`, `data` or `gui`, and is left out if several are involved. No AI agent is credited anywhere.
+
+The remote is `git@github.com:err0rless/value-scope.git`, a public repository.
