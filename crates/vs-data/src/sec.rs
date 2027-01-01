@@ -1,0 +1,693 @@
+//! The figures and filings of American companies, from SEC EDGAR.
+//!
+//! Companies choose among many names for the same figure and report quarters as sums since
+//! the start of the business year. This turns them into the last four quarters.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use chrono::{Duration, NaiveDate};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use vs_core::{Currency, Figures, Filing, FilingKind, Origin, Symbol};
+
+use crate::statements::{Statements, UNKNOWN_EBITDA, add, derive, subtract};
+
+#[derive(Deserialize)]
+pub struct Facts {
+    #[serde(default)]
+    facts: HashMap<String, HashMap<String, Concept>>,
+}
+
+#[derive(Deserialize)]
+struct Concept {
+    #[serde(default)]
+    units: HashMap<String, Vec<Fact>>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Fact {
+    start: Option<NaiveDate>,
+    end: NaiveDate,
+    val: serde_json::Number,
+    #[serde(default)]
+    filed: Option<NaiveDate>,
+    #[serde(default)]
+    form: String,
+}
+
+/// From the first to the last day.
+type Span = (NaiveDate, NaiveDate);
+
+/// One figure over time.
+#[derive(Default)]
+struct Series {
+    flows: BTreeMap<Span, Decimal>,
+    levels: BTreeMap<NaiveDate, Decimal>,
+    /// The ends of business years. Some companies report the last twelve months every
+    /// quarter, which are as long as a year but aren't one.
+    year_ends: BTreeSet<NaiveDate>,
+}
+
+fn days((start, end): Span) -> i64 {
+    (end - start).num_days() + 1
+}
+
+/// Business years of 52 or 53 weeks are years, too.
+fn is_year(span: Span) -> bool {
+    (350..=380).contains(&days(span))
+}
+
+fn is_quarter(span: Span) -> bool {
+    (80..=100).contains(&days(span))
+}
+
+fn near(a: NaiveDate, b: NaiveDate, by: i64) -> bool {
+    (a - b).num_days().abs() <= by
+}
+
+impl Series {
+    fn new(facts: &[Fact]) -> Self {
+        let mut facts: Vec<&Fact> = facts.iter().collect();
+        // Corrections come later and win.
+        facts.sort_by_key(|f| f.filed);
+        let mut series = Self::default();
+        for fact in facts {
+            let text = fact.val.to_string();
+            let Ok(value) = text.parse().or_else(|_| Decimal::from_scientific(&text)) else {
+                continue;
+            };
+            let is_annual = ["10-K", "20-F", "40-F"]
+                .iter()
+                .any(|form| fact.form.starts_with(form));
+            if is_annual && fact.start.is_some_and(|start| is_year((start, fact.end))) {
+                series.year_ends.insert(fact.end);
+            }
+            match fact.start {
+                Some(start) => series.flows.insert((start, fact.end), value),
+                None => series.levels.insert(fact.end, value),
+            };
+        }
+        series
+    }
+
+    fn last_end(&self) -> Option<NaiveDate> {
+        self.flows.keys().map(|span| span.1).max()
+    }
+
+    /// The four quarters up to the last report.
+    fn last_year(&self) -> Option<(NaiveDate, Decimal)> {
+        let end = self.last_end()?;
+        let ending = self.flows.iter().filter(|(span, _)| span.1 == end);
+        let ending: Vec<_> = ending.map(|(span, value)| (*span, *value)).collect();
+        if let Some((_, value)) = ending.iter().find(|(span, _)| is_year(*span)) {
+            return Some((end, *value));
+        }
+        // This year so far, the year before, without what was the year before at this time.
+        let (so_far, value) = *ending
+            .iter()
+            .filter(|(span, _)| days(*span) < 350)
+            .max_by_key(|(span, _)| days(*span))?;
+        let year = self
+            .flows
+            .iter()
+            .find(|(span, _)| is_year(**span) && near(span.1, so_far.0, 8))?;
+        let before = self.flows.iter().find(|(span, _)| {
+            near(span.0, year.0.0, 8) && (days(**span) - days(so_far)).abs() <= 10
+        })?;
+        Some((end, value.checked_add(*year.1)?.checked_sub(*before.1)?))
+    }
+
+    fn years(&self) -> BTreeMap<NaiveDate, Decimal> {
+        let years = self.flows.iter().filter(|(span, _)| is_year(**span));
+        let years = years.filter(|(span, _)| self.year_ends.contains(&span.1));
+        years.map(|(span, value)| (span.1, *value)).collect()
+    }
+
+    fn quarters(&self) -> BTreeMap<NaiveDate, Decimal> {
+        let single = self.flows.iter().filter(|(span, _)| is_quarter(**span));
+        let mut quarters: BTreeMap<_, _> = single.map(|(span, v)| (span.1, *v)).collect();
+        // Sums since the start of the year give the quarters that weren't reported alone,
+        // the last one of each year above all.
+        for (span, value) in &self.flows {
+            if days(*span) < 170 || quarters.keys().any(|end| near(*end, span.1, 8)) {
+                continue;
+            }
+            let shorter = self.flows.iter().find(|(other, _)| {
+                near(other.0, span.0, 8) && (80..=100).contains(&(span.1 - other.1).num_days())
+            });
+            if let Some(quarter) = shorter.and_then(|(_, before)| value.checked_sub(*before)) {
+                quarters.insert(span.1, quarter);
+            }
+        }
+        quarters
+    }
+}
+
+/// Names of a figure, the best one first.
+const REVENUE: &[&str] = &[
+    "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "Revenues",
+    "RevenuesNetOfInterestExpense",
+    "RevenueFromContractWithCustomerIncludingAssessedTax",
+    "SalesRevenueNet",
+];
+const OPERATING: &[&str] = &["OperatingIncomeLoss"];
+const INCOME: &[&str] = &[
+    "NetIncomeLossAvailableToCommonStockholdersBasic",
+    "NetIncomeLoss",
+    "ProfitLoss",
+];
+const DEPRECIATION: &[&str] = &[
+    "DepreciationDepletionAndAmortization",
+    "DepreciationAmortizationAndAccretionNet",
+    "DepreciationAndAmortization",
+];
+const CASH_FLOW: &[&str] = &[
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+];
+const INVESTED: &[&str] = &[
+    "PaymentsToAcquirePropertyPlantAndEquipment",
+    "PaymentsToAcquireProductiveAssets",
+];
+const DIVIDENDS: &[&str] = &["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"];
+
+struct Book(HashMap<String, Series>);
+
+impl Book {
+    fn series(&self, name: &str) -> Option<&Series> {
+        self.0.get(name)
+    }
+
+    /// The last four quarters under any of these names. They must end on the same day as
+    /// everything else, or the company stopped using the name.
+    fn last_year(&self, names: &[&str], end: NaiveDate) -> Option<Decimal> {
+        names.iter().find_map(|name| {
+            let (last, value) = self.series(name)?.last_year()?;
+            near(last, end, 8).then_some(value)
+        })
+    }
+
+    fn at(&self, names: &[&str], when: NaiveDate, of: Period) -> Option<Decimal> {
+        names.iter().find_map(|name| {
+            let series = self.series(name)?;
+            let values = match of {
+                Period::Year => series.years(),
+                Period::Quarter => series.quarters(),
+            };
+            values
+                .into_iter()
+                .find(|(end, _)| near(*end, when, 8))
+                .map(|(_, value)| value)
+        })
+    }
+
+    fn level(&self, name: &str, when: NaiveDate) -> Option<Decimal> {
+        self.series(name)?.levels.get(&when).copied()
+    }
+
+    fn figures(&self, when: NaiveDate, of: Period) -> Figures {
+        let get = |names: &[&str]| self.at(names, when, of);
+        let depreciation = get(DEPRECIATION)
+            .or_else(|| {
+                add(
+                    get(&["Depreciation"]),
+                    get(&["AmortizationOfIntangibleAssets"]),
+                )
+            })
+            .or_else(|| get(&["Depreciation"]));
+        let mut figures = Figures {
+            period: when.format("%Y.%m").to_string(),
+            revenue: get(REVENUE),
+            operating_income: get(OPERATING),
+            net_income: get(INCOME),
+            depreciation,
+            operating_cash_flow: get(CASH_FLOW),
+            capital_expenditure: get(INVESTED),
+            ..Figures::default()
+        };
+        derive(&mut figures);
+        figures
+    }
+
+    fn debt(&self, when: NaiveDate, notes: &mut Vec<String>) -> Option<Decimal> {
+        let level = |name| self.level(name, when);
+        let long = level("LongTermDebtNoncurrent")
+            .or_else(|| level("LongTermDebtAndCapitalLeaseObligations"));
+        let borrowed = level("ShortTermBorrowings").or_else(|| level("CommercialPaper"));
+        if let Some(long) = long {
+            // This one holds everything that is due within a year.
+            if let Some(short) = level("DebtCurrent") {
+                return long.checked_add(short);
+            }
+            let due = level("LongTermDebtCurrent")
+                .or_else(|| level("LongTermDebtAndCapitalLeaseObligationsCurrent"));
+            if due.is_none() && borrowed.is_none() {
+                notes.push("단기차입금이 확인되지 않아 순차입금에서 제외했습니다.".into());
+            }
+            let short = due.unwrap_or_default() + borrowed.unwrap_or_default();
+            return long.checked_add(short);
+        }
+        level("LongTermDebt")?.checked_add(borrowed.unwrap_or_default())
+    }
+
+    /// All classes together.
+    fn shares(&self, end: NaiveDate) -> Option<Decimal> {
+        let recent = |name: &str| {
+            let (when, value) = self.series(name)?.levels.last_key_value()?;
+            (*when >= end - Duration::days(10)).then_some(*value)
+        };
+        let average = || {
+            let series = self.series("WeightedAverageNumberOfDilutedSharesOutstanding")?;
+            let last = series.flows.iter().filter(|(span, _)| span.1 == end);
+            last.min_by_key(|(span, _)| days(**span)).map(|(_, v)| *v)
+        };
+        recent("EntityCommonStockSharesOutstanding").or_else(average)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Period {
+    Year,
+    Quarter,
+}
+
+pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
+    let mut facts = facts.facts;
+    let Some(gaap) = facts.remove("us-gaap").filter(|g| !g.is_empty()) else {
+        return Err(
+            "미국 회계기준(US-GAAP)으로 공시하지 않는 기업이라 아직 지원하지 않습니다.".into(),
+        );
+    };
+    let dei = facts.remove("dei").unwrap_or_default();
+    let book = Book(
+        gaap.into_iter()
+            .chain(dei)
+            .filter_map(|(name, mut concept)| {
+                let units = &mut concept.units;
+                let facts = units.remove("USD").or_else(|| units.remove("shares"))?;
+                Some((name, Series::new(&facts)))
+            })
+            .collect(),
+    );
+
+    let end = INCOME
+        .iter()
+        .filter_map(|name| book.series(name)?.last_end())
+        .max()
+        .ok_or("달러로 공시된 손익계산서를 찾지 못했습니다.")?;
+    let mut notes = Vec::new();
+
+    let last = |names: &[&str]| book.last_year(names, end);
+    let mut depreciation = last(DEPRECIATION).or_else(|| {
+        add(
+            last(&["Depreciation"]),
+            last(&["AmortizationOfIntangibleAssets"]),
+        )
+    });
+    if depreciation.is_none() {
+        depreciation = last(&["Depreciation"]);
+        if depreciation.is_some() {
+            notes.push(
+                "무형자산상각비가 따로 공시되지 않아 EBITDA에는 유형자산 감가상각비만 더했습니다."
+                    .into(),
+            );
+        }
+    }
+    let mut latest = Figures {
+        period: "최근 4분기".into(),
+        revenue: last(REVENUE),
+        operating_income: last(OPERATING),
+        net_income: last(INCOME),
+        depreciation,
+        operating_cash_flow: last(CASH_FLOW),
+        capital_expenditure: last(INVESTED),
+        ..Figures::default()
+    };
+    derive(&mut latest);
+    if latest.operating_income.is_none() {
+        notes.push(
+            "영업이익을 공시하지 않습니다. 은행과 보험사는 EBITDA를 쓰지 않는 것이 일반적입니다."
+                .into(),
+        );
+    } else if latest.depreciation.is_none() {
+        notes.push(UNKNOWN_EBITDA.into());
+    }
+
+    let ends = |of: Period, count: usize| {
+        let mut ends = Vec::<NaiveDate>::new();
+        for series in INCOME.iter().filter_map(|name| book.series(name)) {
+            let values = match of {
+                Period::Year => series.years(),
+                Period::Quarter => series.quarters(),
+            };
+            for end in values.into_keys() {
+                if !ends.iter().any(|known| near(*known, end, 8)) {
+                    ends.push(end);
+                }
+            }
+        }
+        ends.sort();
+        ends.split_off(ends.len().saturating_sub(count))
+    };
+    let years = ends(Period::Year, 6);
+    let quarters = ends(Period::Quarter, 8);
+    let level = |name| book.level(name, end);
+    let assets = level("Assets");
+    let liabilities = level("Liabilities").or_else(|| {
+        let whole = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+        subtract(assets, level(whole).or_else(|| level("StockholdersEquity")))
+    });
+    let debt = book.debt(end, &mut notes);
+    let is_two_priced = matches!(symbol.as_str(), "BRK.B" | "BRK.A");
+    if is_two_priced {
+        notes.push("종류별로 가치가 다른 주식이 있어 주당 지표가 정확하지 않습니다.".into());
+    }
+    Ok(Statements {
+        currency: Currency::Usd,
+        latest,
+        years: years
+            .into_iter()
+            .map(|end| book.figures(end, Period::Year))
+            .collect(),
+        quarters: quarters
+            .into_iter()
+            .map(|end| book.figures(end, Period::Quarter))
+            .collect(),
+        equity: level("StockholdersEquity"),
+        assets,
+        liabilities,
+        current_assets: level("AssetsCurrent"),
+        current_liabilities: level("LiabilitiesCurrent"),
+        debt,
+        cash: level("CashAndCashEquivalentsAtCarryingValue"),
+        dividends: last(DIVIDENDS),
+        dividend_per_share: None,
+        shares: if is_two_priced {
+            None
+        } else {
+            book.shares(end)
+        },
+        source: "SEC EDGAR".into(),
+        as_of: Some(end),
+        notes,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Submissions {
+    filings: Recent,
+}
+
+#[derive(Deserialize)]
+struct Recent {
+    recent: Columns,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Columns {
+    accession_number: Vec<String>,
+    filing_date: Vec<String>,
+    form: Vec<String>,
+    #[serde(default)]
+    items: Vec<String>,
+    #[serde(default)]
+    primary_document: Vec<String>,
+}
+
+/// Newest first.
+pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filing> {
+    let all = submissions.filings.recent;
+    let text = |column: &Vec<String>, i: usize| column.get(i).cloned().unwrap_or_default();
+    let mut filings = Vec::new();
+    let mut insiders = 0;
+    for (i, form) in all.form.iter().enumerate() {
+        let (Some(number), Some(date)) = (all.accession_number.get(i), all.filing_date.get(i))
+        else {
+            continue;
+        };
+        let Ok(date) = date.parse() else { continue };
+        let (kind, title, is_critical) = describe(form, &text(&all.items, i));
+        // Managers sell a few shares all the time. They would push out everything else.
+        if kind == FilingKind::Ownership {
+            insiders += 1;
+            if insiders > 10 {
+                continue;
+            }
+        }
+        let folder = number.replace('-', "");
+        let document = text(&all.primary_document, i);
+        filings.push(Filing {
+            id: number.clone(),
+            symbol: symbol.clone(),
+            title,
+            kind,
+            date,
+            source: "SEC".into(),
+            submitter: None,
+            form: Some(form.clone()),
+            url: Some(format!(
+                "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{document}"
+            )),
+            is_critical,
+            origin: Origin::Live,
+        });
+        if filings.len() == 80 {
+            break;
+        }
+    }
+    filings
+}
+
+/// What a form is about, in plain words.
+fn describe(form: &str, items: &str) -> (FilingKind, String, bool) {
+    use FilingKind::*;
+    let base = form.trim_end_matches("/A");
+    let (kind, title, is_critical) = match base {
+        "10-K" | "20-F" | "40-F" => (Periodic, "연간 보고서", false),
+        "10-Q" => (Periodic, "분기 보고서", false),
+        "NT 10-K" | "NT 10-Q" | "NT 20-F" => (Periodic, "정기보고서 제출 지연 통지", true),
+        "8-K" => return event(form, items),
+        "6-K" => (Material, "해외기업 수시 보고", false),
+        "3" | "4" | "5" => (Ownership, "임원·주요주주 지분 변동", false),
+        "144" => (Ownership, "임원·주요주주 매도 예정", false),
+        "SC 13D" | "SCHEDULE 13D" => (Ownership, "5% 이상 보유 (경영 참여)", false),
+        "SC 13G" | "SCHEDULE 13G" | "13F-HR" => (Ownership, "5% 이상 보유 (단순 투자)", false),
+        "S-1" | "S-3" | "S-3ASR" | "F-1" | "F-3" => (Capital, "증권 발행 등록", true),
+        "424B2" | "424B3" | "424B4" | "424B5" | "424B7" | "FWP" => {
+            (Capital, "증권 발행 조건", false)
+        }
+        "S-8" => (Capital, "임직원 주식보상용 등록", false),
+        "S-4" | "425" => (Material, "합병·교환 관련 서류", true),
+        "25" | "25-NSE" | "15-12B" | "15-12G" => (Notice, "상장 폐지 또는 등록 말소", true),
+        "DEF 14A" | "DEFA14A" | "PRE 14A" => (Other, "주주총회 안내", false),
+        "ARS" => (Periodic, "주주용 연차 보고서", false),
+        _ => return (Other, format!("기타 서류 ({form})"), false),
+    };
+    let correction = if form.ends_with("/A") { " 정정" } else { "" };
+    (kind, format!("{title}{correction}"), is_critical)
+}
+
+/// The numbers of what happened, the weightiest first.
+const EVENTS: &[(&str, &str, FilingKind, bool)] = &[
+    ("1.03", "파산 또는 법정관리", FilingKind::Material, true),
+    ("3.01", "상장 유지 요건 미달 통지", FilingKind::Notice, true),
+    (
+        "4.02",
+        "과거 재무제표 신뢰 불가",
+        FilingKind::Material,
+        true,
+    ),
+    (
+        "2.04",
+        "채무 조기상환 사유 발생",
+        FilingKind::Material,
+        true,
+    ),
+    (
+        "1.05",
+        "중대한 사이버 보안 사고",
+        FilingKind::Material,
+        true,
+    ),
+    ("5.01", "경영권 변동", FilingKind::Material, true),
+    ("2.06", "중대한 자산 손상", FilingKind::Material, true),
+    ("2.02", "실적 발표", FilingKind::Earnings, false),
+    ("2.01", "인수 또는 매각 완료", FilingKind::Material, false),
+    ("3.02", "미등록 지분증권 발행", FilingKind::Capital, true),
+    ("1.01", "중요 계약 체결", FilingKind::Material, false),
+    ("1.02", "중요 계약 해지", FilingKind::Material, false),
+    ("2.03", "대규모 채무 발생", FilingKind::Capital, false),
+    ("2.05", "구조조정", FilingKind::Material, false),
+    ("4.01", "감사인 변경", FilingKind::Material, true),
+    ("5.02", "임원 선임·퇴임", FilingKind::Other, false),
+    ("5.07", "주주총회 표결 결과", FilingKind::Other, false),
+    ("5.03", "정관 변경", FilingKind::Other, false),
+    ("7.01", "공정공시", FilingKind::Material, false),
+    ("8.01", "기타 주요 사항", FilingKind::Material, false),
+];
+
+fn event(form: &str, items: &str) -> (FilingKind, String, bool) {
+    let items: Vec<&str> = items.split(',').map(str::trim).collect();
+    let mut found = EVENTS.iter().filter(|(number, ..)| items.contains(number));
+    let Some((_, title, kind, is_critical)) = found.next() else {
+        return (FilingKind::Material, "수시 보고".into(), false);
+    };
+    let mut title = (*title).to_owned();
+    if let Some((_, second, ..)) = found.next() {
+        title = format!("{title}, {second}");
+    }
+    if form.ends_with("/A") {
+        title.push_str(" 정정");
+    }
+    (*kind, title, *is_critical)
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_decimal::dec;
+    use serde_json::json;
+
+    use super::*;
+
+    fn flow(start: &str, end: &str, val: i64) -> serde_json::Value {
+        let form = if end.ends_with("12-31") {
+            "10-K"
+        } else {
+            "10-Q"
+        };
+        json!({ "start": start, "end": end, "val": val, "filed": end, "form": form })
+    }
+
+    fn facts(concepts: serde_json::Value) -> Facts {
+        serde_json::from_value(json!({ "facts": { "us-gaap": concepts } })).unwrap()
+    }
+
+    fn usd(facts: Vec<serde_json::Value>) -> serde_json::Value {
+        json!({ "units": { "USD": facts } })
+    }
+
+    #[test]
+    fn the_last_four_quarters_come_from_sums_since_new_year() {
+        let income = usd(vec![
+            flow("2025-01-01", "2025-09-30", 70),
+            flow("2025-01-01", "2025-12-31", 100),
+            flow("2026-01-01", "2026-09-30", 90),
+            flow("2026-07-01", "2026-09-30", 35),
+        ]);
+        let s = statements(facts(json!({ "NetIncomeLoss": income })), &Symbol::new("X")).unwrap();
+        assert_eq!(s.latest.net_income, Some(dec!(120)));
+        assert_eq!(s.as_of, NaiveDate::from_ymd_opt(2026, 9, 30));
+        // The fourth quarter is never reported alone.
+        let quarter = s.quarters.iter().find(|q| q.period == "2025.12").unwrap();
+        assert_eq!(quarter.net_income, Some(dec!(30)));
+    }
+
+    #[test]
+    fn twelve_months_in_the_middle_of_a_year_are_not_a_business_year() {
+        let income = usd(vec![
+            flow("2025-01-01", "2025-12-31", 100),
+            flow("2025-07-01", "2026-06-30", 130),
+        ]);
+        let s = statements(facts(json!({ "NetIncomeLoss": income })), &Symbol::new("X")).unwrap();
+        assert_eq!(s.latest.net_income, Some(dec!(130)));
+        assert_eq!(s.years.len(), 1);
+    }
+
+    #[test]
+    fn names_that_are_no_longer_used_do_not_count() {
+        let s = statements(
+            facts(json!({
+                "NetIncomeLoss": usd(vec![flow("2025-01-01", "2025-12-31", 10)]),
+                "RevenueFromContractWithCustomerExcludingAssessedTax":
+                    usd(vec![flow("2019-01-01", "2019-12-31", 999)]),
+                "Revenues": usd(vec![flow("2025-01-01", "2025-12-31", 50)]),
+            })),
+            &Symbol::new("X"),
+        )
+        .unwrap();
+        assert_eq!(s.latest.revenue, Some(dec!(50)));
+    }
+
+    #[test]
+    fn corrections_replace_what_was_reported_first() {
+        let first = json!({"start":"2025-01-01","end":"2025-12-31","val":10,"filed":"2026-02-01"});
+        let later = json!({"start":"2025-01-01","end":"2025-12-31","val":7,"filed":"2026-08-01"});
+        let s = statements(
+            facts(json!({ "NetIncomeLoss": usd(vec![later, first]) })),
+            &Symbol::new("X"),
+        )
+        .unwrap();
+        assert_eq!(s.latest.net_income, Some(dec!(7)));
+    }
+
+    #[test]
+    fn a_bank_has_no_ebitda_and_says_why() {
+        let s = statements(
+            facts(json!({
+                "NetIncomeLoss": usd(vec![flow("2025-01-01", "2025-12-31", 10)]),
+                "DepreciationAndAmortization": usd(vec![flow("2025-01-01", "2025-12-31", 3)]),
+            })),
+            &Symbol::new("X"),
+        )
+        .unwrap();
+        assert_eq!(s.latest.ebitda, None);
+        assert!(s.notes.iter().any(|n| n.contains("영업이익")));
+    }
+
+    #[test]
+    fn events_are_named_by_what_weighs_most() {
+        let (kind, title, is_critical) = describe("8-K", "9.01,5.02,2.02");
+        assert_eq!((kind, is_critical), (FilingKind::Earnings, false));
+        assert_eq!(title, "실적 발표, 임원 선임·퇴임");
+        assert!(describe("8-K", "4.02").2);
+        assert_eq!(describe("10-K/A", "").1, "연간 보고서 정정");
+    }
+
+    /// Looks at real companies: `VS_FACTS=/folder cargo test -p vs-data real -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs downloaded files"]
+    fn real_companies_look_right() {
+        let folder = std::env::var("VS_FACTS").unwrap();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if !entry.file_name().to_string_lossy().starts_with('f') {
+                continue;
+            }
+            let facts = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let s = statements(facts, &Symbol::new("X")).unwrap();
+            let m = |v: Option<Decimal>| v.map(|v| (v / dec!(1_000_000)).round());
+            let f = |f: &Figures| {
+                format!(
+                    "{} rev {:?} op {:?} net {:?} da {:?} ebitda {:?} fcf {:?}",
+                    f.period,
+                    m(f.revenue),
+                    m(f.operating_income),
+                    m(f.net_income),
+                    m(f.depreciation),
+                    m(f.ebitda),
+                    m(f.free_cash_flow)
+                )
+            };
+            println!(
+                "== {} as of {:?} shares {:?}",
+                path.display(),
+                s.as_of,
+                m(s.shares)
+            );
+            println!("   {}", f(&s.latest));
+            println!(
+                "   equity {:?} liab {:?} debt {:?} cash {:?} div {:?}",
+                m(s.equity),
+                m(s.liabilities),
+                m(s.debt),
+                m(s.cash),
+                m(s.dividends)
+            );
+            s.years.iter().for_each(|y| println!("   Y {}", f(y)));
+            s.quarters.iter().for_each(|q| println!("   Q {}", f(q)));
+            println!("   {:?}", s.notes);
+        }
+    }
+}
