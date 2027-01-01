@@ -718,6 +718,7 @@ impl Core {
         } else if self.settings.limits != limits {
             self.settings.limits = limits;
             self.save_settings();
+            self.compare_rules();
         }
         self.tell(Event::Limits(self.settings.limits.clone()));
     }

@@ -3,7 +3,8 @@
 //!
 //! Prices are watched by conditional orders of the broker and daily averages by its
 //! strategies. A strategy runs again every day, so each one also checks that the number of
-//! shares is still what it was when the rule was made: after its order it isn't.
+//! shares is still what it was when the rule was made: after its order it isn't. One that
+//! buys at the market price checks that price, too.
 
 use chrono::{Days, Months, NaiveDate};
 use rust_decimal::prelude::ToPrimitive;
@@ -21,6 +22,9 @@ use crate::wire::{Fields, grouped, money, number, side, side_name, side_word};
 
 /// What the broker may charge more for a market order than the price that starts it.
 const MARGIN: Decimal = dec!(1.01);
+/// How far a daily rule that buys at the market price follows the one of its start. Its signal
+/// may come months later, and so much of the limits is kept free for it all the time.
+const ROOM: Decimal = dec!(1.3);
 /// An RSI needs five times as many days.
 const LONGEST_RSI: u16 = 200;
 
@@ -163,6 +167,59 @@ pub fn warnings(draft: &RuleDraft) -> Vec<String> {
     }
 }
 
+/// What else is good to know before a rule starts at the broker. `held` and `cap` are what its
+/// strategy would check, and `others` is how many daily rules for the same stock there are.
+pub fn live_warnings(
+    draft: &RuleDraft,
+    held: Decimal,
+    cap: Option<Decimal>,
+    others: usize,
+) -> Vec<String> {
+    let mut all = Vec::new();
+    if draft.trigger.is_daily() {
+        all.push(format!(
+            "보유 수량이 지금({}주)과 달라지면 이 규칙은 주문하지 않습니다. 직접 거래했거나 같은 \
+             종목의 다른 규칙이 먼저 주문한 경우도 같습니다.",
+            grouped(held)
+        ));
+        if limit_of(draft.price).is_some() {
+            all.push(
+                "지정가 주문이 하나도 체결되지 않으면, 앱이 꺼져 있는 동안에는 다음 거래일에 다시 \
+                 주문할 수 있습니다."
+                    .into(),
+            );
+        }
+    }
+    if let Some(cap) = cap {
+        let currency = draft.symbol.country().currency();
+        all.push(format!(
+            "시장가라서 금액이 늘어날 수 있으므로, 실행할 때 현재가가 {} 이하일 때만 주문합니다. \
+             금액은 최대 약 {}입니다.",
+            money(cap, currency),
+            money(draft.quantity.saturating_mul(cap), currency)
+        ));
+    }
+    if others > 0 {
+        all.push(format!(
+            "이 규칙이 주문하면 보유 수량이 바뀌어 같은 종목의 다른 지표 규칙 {others}개가 멈춥니다."
+        ));
+    }
+    all
+}
+
+/// The highest price at which a daily rule still buys at the market price: never for more than
+/// `most`, and not far above the price of now. Nothing for all others. A limit is enough by
+/// itself, and a sale isn't held back by a good price.
+pub fn cap(draft: &RuleDraft, price: Decimal, most: Decimal, scale: Scale) -> Option<Decimal> {
+    let is_open = (draft.side, draft.price) == (Side::Buy, OrderPrice::Market);
+    if !is_open || !draft.trigger.is_daily() {
+        return None;
+    }
+    let fitting = most.checked_div(draft.quantity.saturating_mul(MARGIN))?;
+    let (below, _) = scale.around(fitting.min(price.saturating_mul(ROOM)));
+    Some(below.max(price))
+}
+
 fn limit_of(price: OrderPrice) -> Option<Decimal> {
     match price {
         OrderPrice::Limit(price) => Some(price),
@@ -179,7 +236,8 @@ pub fn order_price(draft: &RuleDraft, price: Decimal) -> OrderPrice {
 }
 
 /// What the order of a rule may be worth, in the currency of the stock. `price` is the one
-/// of now. Of a bracket it is the larger one, which takes the profit.
+/// of now, or the highest at which it buys. Of a bracket it is the larger one, which takes the
+/// profit.
 pub fn worth(draft: &RuleDraft, price: Option<Decimal>) -> Option<Decimal> {
     let (trigger, order) = match draft.trigger {
         Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => (Some(at), draft.price),
@@ -258,17 +316,39 @@ pub fn action(draft: &RuleDraft) -> String {
     format!("{} {}주", side_word(draft.side), grouped(draft.quantity))
 }
 
+/// What a strategy checks besides the condition of its rule. It goes on every day, but the rule
+/// is for one order, and for about the amount that somebody has agreed to.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Guard {
+    /// Whole shares at the start. Every order is for whole ones, so after the one of the rule
+    /// there are more or fewer. Nothing says whether the broker counts parts of a share as well,
+    /// and this way it doesn't matter.
+    pub shares: Decimal,
+    /// The highest price at which it buys.
+    pub cap: Option<Decimal>,
+}
+
+impl Guard {
+    /// `held` is how many shares there are now.
+    pub fn new(held: Decimal, cap: Option<Decimal>) -> Self {
+        Self {
+            shares: held.floor(),
+            cap,
+        }
+    }
+}
+
 /// The request that makes a rule at the broker, and the field of the answer with its id.
-/// `held` is how many shares there are now.
+/// The guard is for a daily rule. The others are over after one order anyway.
 pub fn registration(
     draft: &RuleDraft,
     key: &str,
-    held: Decimal,
+    guard: Guard,
     is_large: bool,
     account: i64,
 ) -> (Call, &'static str) {
     if draft.trigger.is_daily() {
-        let body = strategy(draft, key, held, is_large);
+        let body = strategy(draft, key, guard, is_large);
         let call = Call::post(Group::Strategy, "/api/v1/strategies", &body);
         (call.of(account), "strategyId")
     } else {
@@ -322,6 +402,9 @@ fn order_type(price: OrderPrice) -> &'static str {
     }
 }
 
+const SHARES: &str = "POSITION_QUANTITY";
+const CLOSE: &str = "CLOSE_PRICE";
+
 /// Numbers in the tree of a strategy are numbers, unlike everywhere else.
 fn plain(value: Decimal) -> Value {
     if value.fract().is_zero()
@@ -332,17 +415,7 @@ fn plain(value: Decimal) -> Value {
     json!(value.to_f64())
 }
 
-/// Up to how many shares a strategy buys, or from how many on it sells, if there were `held` at
-/// its start. Nothing says whether the broker counts parts of a share there. A sale is of whole
-/// ones, so leaving out the parts is right either way.
-pub fn bound(side: Side, held: Decimal) -> Decimal {
-    match side {
-        Side::Buy => held,
-        Side::Sell => held.floor(),
-    }
-}
-
-fn strategy(draft: &RuleDraft, key: &str, held: Decimal, is_large: bool) -> Value {
+fn strategy(draft: &RuleDraft, key: &str, guard: Guard, is_large: bool) -> Value {
     let symbol = draft.symbol.as_str();
     let constant = |value| json!({"type": "CONST", "value": plain(value)});
     let average = |period| json!({"type": "SMA", "symbol": symbol, "period": period});
@@ -360,12 +433,17 @@ fn strategy(draft: &RuleDraft, key: &str, held: Decimal, is_large: bool) -> Valu
         // Those are conditional orders.
         _ => Value::Null,
     };
-    let guard = match draft.side {
-        Side::Buy => "LTE",
-        Side::Sell => "GTE",
-    };
-    let position = json!({"type": "POSITION_QUANTITY", "symbol": symbol});
-    let guard = compare(guard, position, constant(bound(draft.side, held)));
+    let of = |kind: &str| json!({"type": kind, "symbol": symbol});
+    let next = guard.shares + Decimal::ONE;
+    let mut all = vec![
+        condition,
+        compare("GTE", of(SHARES), constant(guard.shares)),
+        compare("LT", of(SHARES), constant(next)),
+    ];
+    if let Some(cap) = guard.cap {
+        // On the day itself that is the price of the moment.
+        all.push(compare("LTE", of(CLOSE), constant(cap)));
+    }
     let mut order = json!({"type": "ORDER", "side": side_name(draft.side), "symbol": symbol,
         "orderType": order_type(draft.price), "quantity": constant(draft.quantity)});
     if let OrderPrice::Limit(price) = draft.price {
@@ -383,7 +461,7 @@ fn strategy(draft: &RuleDraft, key: &str, held: Decimal, is_large: bool) -> Valu
         "confirmHighValueOrder": is_large,
         "tradingRules": {"rules": [{
             "type": "IF",
-            "condition": {"type": "AND", "children": [condition, guard]},
+            "condition": {"type": "AND", "children": all},
             "then": [order],
         }]},
     })
@@ -483,7 +561,7 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
 pub fn read_strategy(v: &Value) -> Option<Listed> {
     Some(Listed {
         remote: Remote::Strategy(v.text("strategyId")?.into()),
-        draft: read_tree(v),
+        draft: read_tree(v).map(|(draft, _)| draft),
         state: match v.text("status").unwrap_or_default() {
             "PAUSED" => RuleState::Paused,
             "FINISHED" | "DELETED" => RuleState::Expired,
@@ -495,10 +573,46 @@ pub fn read_strategy(v: &Value) -> Option<Listed> {
     })
 }
 
+/// What keeps a strategy from ordering more than once and for more than was agreed to. `None` if
+/// nothing does, as with those of older versions, or if it can't be read.
+pub fn read_guard(v: &Value) -> Option<Guard> {
+    let (draft, checks) = read_tree(v)?;
+    let at = |kind: &str, op: &str| {
+        let check = checks.iter().find(|c| (c.kind, c.op) == (kind, op));
+        check.map(|c| c.value)
+    };
+    let (shares, next) = (at(SHARES, "GTE")?, at(SHARES, "LT")?);
+    let cap = at(CLOSE, "LTE");
+    let is_open = (draft.side, draft.price) == (Side::Buy, OrderPrice::Market);
+    let is_enough = next - shares == Decimal::ONE && (cap.is_some() || !is_open);
+    is_enough.then_some(Guard { shares, cap })
+}
+
+/// A comparison that a strategy makes besides the condition of its rule.
+struct Check<'a> {
+    kind: &'a str,
+    op: &'a str,
+    value: Decimal,
+}
+
 /// Only trees that this app could have made. Anything else would be shown wrongly.
-fn read_tree(v: &Value) -> Option<RuleDraft> {
+fn read_tree(v: &Value) -> Option<(RuleDraft, Vec<Check<'_>>)> {
     fn is(node: &Value, kind: &str) -> bool {
         node.text("type") == Some(kind)
+    }
+    fn constant(node: &Value) -> Option<Decimal> {
+        is(node, "CONST")
+            .then(|| number(node.field("value")?))
+            .flatten()
+    }
+    fn check<'a>(node: &'a Value, symbol: &str) -> Option<Check<'a>> {
+        let left = node.field("left")?;
+        let (kind, op) = (left.text("type")?, node.text("op")?);
+        let value = constant(node.field("right")?)?;
+        let is_it = is(node, "COMPARE") && left.text("symbol") == Some(symbol);
+        let is_latest = left.number("offsetFromLatest").is_none_or(|n| n.is_zero());
+        let is_known = is_it && is_latest && matches!(kind, SHARES | CLOSE);
+        is_known.then_some(Check { kind, op, value })
     }
     fn only(list: &[Value]) -> Option<&Value> {
         match list {
@@ -512,23 +626,15 @@ fn read_tree(v: &Value) -> Option<RuleDraft> {
         return None;
     }
     let condition = node.field("condition")?;
-    let condition = match condition.list("children") {
-        [first, guard] if is(condition, "AND") => {
-            let left = guard.field("left")?;
-            (is(guard, "COMPARE") && is(left, "POSITION_QUANTITY")).then_some(first)?
-        }
-        _ => condition,
+    let (condition, checks) = match condition.list("children") {
+        [first, checks @ ..] if is(condition, "AND") => (first, checks),
+        _ => (condition, &[][..]),
     };
     let symbol = order.text("symbol")?;
     let period = |node: &Value, kind: &str| {
         let is_latest = node.number("offsetFromLatest").is_none_or(|n| n.is_zero());
         let is_it = is(node, kind) && node.text("symbol") == Some(symbol) && is_latest;
         is_it.then(|| node.number("period")?.to_u16()).flatten()
-    };
-    let constant = |node: &Value| {
-        is(node, "CONST")
-            .then(|| number(node.field("value")?))
-            .flatten()
     };
     let (left, right) = (condition.field("left")?, condition.field("right")?);
     let trigger = match (condition.text("type")?, condition.text("direction")) {
@@ -550,7 +656,9 @@ fn read_tree(v: &Value) -> Option<RuleDraft> {
         }
         _ => return None,
     };
-    Some(RuleDraft {
+    let checks = checks.iter().map(|node| check(node, symbol));
+    let checks = checks.collect::<Option<Vec<_>>>()?;
+    let draft = RuleDraft {
         name: v.text("name").unwrap_or("토스증권 전략").into(),
         symbol: Symbol::new(symbol),
         trigger,
@@ -563,7 +671,8 @@ fn read_tree(v: &Value) -> Option<RuleDraft> {
         },
         profit_limit: None,
         until: v.date("endDate").unwrap_or(NaiveDate::MAX),
-    })
+    };
+    Some((draft, checks))
 }
 
 /// What a strategy did on a day.
@@ -650,6 +759,10 @@ mod tests {
 
     fn rsi_below(value: Decimal) -> Trigger {
         Trigger::RsiAtMost { period: 14, value }
+    }
+
+    fn guard(held: Decimal) -> Guard {
+        Guard::new(held, None)
     }
 
     fn why(draft: &RuleDraft, price: Decimal, is_live: bool) -> String {
@@ -781,20 +894,22 @@ mod tests {
                     {"type": "CROSS", "direction": "UP",
                         "left": {"type": "SMA", "symbol": "AAPL", "period": 20},
                         "right": {"type": "SMA", "symbol": "AAPL", "period": 60}},
-                    {"type": "COMPARE", "op": "LTE",
+                    {"type": "COMPARE", "op": "GTE",
                         "left": {"type": "POSITION_QUANTITY", "symbol": "AAPL"},
-                        "right": {"type": "CONST", "value": 10.5}}]},
+                        "right": {"type": "CONST", "value": 10}},
+                    {"type": "COMPARE", "op": "LT",
+                        "left": {"type": "POSITION_QUANTITY", "symbol": "AAPL"},
+                        "right": {"type": "CONST", "value": 11}}]},
                 "then": [{"type": "ORDER", "side": "BUY", "symbol": "AAPL",
                     "orderType": "LIMIT", "price": {"type": "CONST", "value": 200.5},
                     "quantity": {"type": "CONST", "value": 3}}]}]}});
-        assert_eq!(strategy(&rule, "k", dec!(10.5), false), expected);
+        assert_eq!(strategy(&rule, "k", guard(dec!(10.5)), false), expected);
         let trigger = Trigger::RsiAtLeast {
             period: 14,
             value: dec!(70),
         };
         let rule = draft("005930", trigger, Side::Sell, OrderPrice::Market);
-        // Parts of a share may not be counted, so they aren't waited for.
-        let body = strategy(&rule, "k", dec!(20.5), false);
+        let body = strategy(&rule, "k", guard(dec!(20)), false);
         assert_eq!(body["baseMarket"], "KR");
         let node = &body["tradingRules"]["rules"][0];
         let children = &node["condition"]["children"];
@@ -806,6 +921,38 @@ mod tests {
             (&json!("GTE"), &json!(20))
         );
         assert!(node["then"][0].get("price").is_none());
+        let rule = draft("005930", GOLDEN, Side::Buy, OrderPrice::Market);
+        let guard = Guard::new(dec!(0), Some(dec!(91_000)));
+        let body = strategy(&rule, "k", guard, false);
+        let children = &body["tradingRules"]["rules"][0]["condition"]["children"];
+        let highest = json!({"type": "COMPARE", "op": "LTE",
+            "left": {"type": "CLOSE_PRICE", "symbol": "005930"},
+            "right": {"type": "CONST", "value": 91_000}});
+        assert_eq!(children[3], highest);
+    }
+
+    #[test]
+    fn a_daily_rule_buys_up_to_a_price_that_the_limits_allow() {
+        let rule = |trigger, side, price| draft("005930", trigger, side, price);
+        let golden = rule(GOLDEN, Side::Buy, OrderPrice::Market);
+        let korean = scale("005930");
+        let most = |rule: &RuleDraft, won| cap(rule, dec!(70_000), won, korean);
+        // Three of them and one percent more, in steps of a hundred won.
+        assert_eq!(most(&golden, dec!(250_000)), Some(dec!(82_500)));
+        assert_eq!(most(&golden, dec!(212_101)), Some(dec!(70_000)));
+        assert_eq!(most(&golden, dec!(50_000_000)), Some(dec!(91_000)));
+        let limited = OrderPrice::Limit(dec!(71_000));
+        for other in [
+            rule(GOLDEN, Side::Buy, limited),
+            rule(GOLDEN, Side::Sell, OrderPrice::Market),
+            rule(
+                Trigger::PriceAtMost(dec!(60_000)),
+                Side::Buy,
+                OrderPrice::Market,
+            ),
+        ] {
+            assert_eq!(most(&other, dec!(250_000)), None, "{other:?}");
+        }
     }
 
     #[test]
@@ -820,13 +967,34 @@ mod tests {
             },
         ] {
             let rule = draft("AAPL", trigger, Side::Sell, OrderPrice::Limit(dec!(200.5)));
-            let mut body = strategy(&rule, "k", dec!(1), false);
+            let guard = guard(dec!(3.5));
+            let mut body = strategy(&rule, "k", guard, false);
             body["strategyId"] = json!("s");
             body["status"] = json!("ACTIVE");
             body["createdAt"] = json!("2026-07-02T09:00:00+09:00");
             let listed = read_strategy(&body).unwrap();
             assert_eq!(listed.draft, Some(rule));
             assert_eq!(listed.state, RuleState::Watching);
+            assert_eq!(read_guard(&body), Some(guard));
+        }
+    }
+
+    #[test]
+    fn a_strategy_that_could_order_again_is_known_by_its_checks() {
+        let rule = draft("AAPL", GOLDEN, Side::Buy, OrderPrice::Market);
+        let guard = Guard::new(dec!(10.5), Some(dec!(260)));
+        let whole = json!({"strategyId": "s", "createdAt": "2026-07-02T09:00:00+09:00",
+            "tradingRules": strategy(&rule, "k", guard, false)["tradingRules"]});
+        assert_eq!(read_guard(&whole), Some(guard));
+        const CHILDREN: &str = "/tradingRules/rules/0/condition/children";
+        // The fewest shares, the most shares, the highest price.
+        for missing in 1..=3 {
+            let mut other = whole.clone();
+            let children = other.pointer_mut(CHILDREN).unwrap();
+            children.as_array_mut().unwrap().remove(missing);
+            assert_eq!(read_guard(&other), None, "without {missing}");
+            // But it can be shown.
+            assert!(read_strategy(&other).unwrap().draft.is_some());
         }
     }
 
@@ -858,15 +1026,23 @@ mod tests {
     fn a_strategy_of_another_shape_isnt_shown_wrongly() {
         let rule = draft("AAPL", GOLDEN, Side::Buy, OrderPrice::Market);
         let whole = json!({"strategyId": "s", "createdAt": "2026-07-02T09:00:00+09:00",
-            "tradingRules": strategy(&rule, "k", dec!(0), false)["tradingRules"]});
+            "tradingRules": strategy(&rule, "k", guard(dec!(0)), false)["tradingRules"]});
         assert!(read_strategy(&whole).unwrap().draft.is_some());
-        let changes: [(&str, Value); 5] = [
+        let changes: [(&str, Value); 7] = [
             ("/tradingRules/rules/0/then/0/symbol", json!("MSFT")),
             ("/tradingRules/rules/0/then/0/orderType", json!("LOC")),
             ("/tradingRules/rules/0/condition/type", json!("OR")),
             (
                 "/tradingRules/rules/0/condition/children/0/left/type",
                 json!("EMA"),
+            ),
+            (
+                "/tradingRules/rules/0/condition/children/1/left/type",
+                json!("VOLUME"),
+            ),
+            (
+                "/tradingRules/rules/0/condition/children/2/left/symbol",
+                json!("MSFT"),
             ),
             (
                 "/tradingRules/rules/0/then/0/quantity",

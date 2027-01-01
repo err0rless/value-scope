@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
 use vs_core::{
-    Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, Time, TradeMode, Trigger,
+    Command, Limits, OrderPrice, OrderState, RuleDraft, RuleState, Side, Time, TradeMode, Trigger,
 };
 
-use super::screen::{Screen, buy, rule, sell, won};
+use super::screen::{Screen, buy, rule, sell, symbol, won};
 use super::server::{ACCOUNT, Act, MORNING, Seen, refusal};
+use crate::wire::number;
 
 const CONDITIONALS: &str = "/api/v1/conditional-orders";
 const STRATEGIES: &str = "/api/v1/strategies";
@@ -70,6 +71,65 @@ fn twin(id: &str, created: Time) -> Value {
         "first": {"type": "STOP", "status": "WATCHING", "orderSide": "BUY",
             "triggerPrice": "190", "orderPrice": null, "triggeredOrderId": null},
         "second": null, "createdAt": created.to_rfc3339()})
+}
+
+/// What a stock is like when the broker looks at a strategy.
+#[derive(Clone, Copy)]
+struct Moment {
+    price: Decimal,
+    held: Decimal,
+    strength: Decimal,
+    is_crossed: bool,
+}
+
+/// A day on which everything speaks for an order, apart from what is changed here.
+const DUE: Moment = Moment {
+    price: dec!(200),
+    held: dec!(10.5),
+    strength: dec!(50),
+    is_crossed: true,
+};
+
+impl Moment {
+    fn value(&self, node: &Value) -> Decimal {
+        match node["type"].as_str().unwrap() {
+            "CONST" => number(&node["value"]).unwrap(),
+            "POSITION_QUANTITY" => self.held,
+            "CLOSE_PRICE" => self.price,
+            "RSI" => self.strength,
+            other => panic!("{other}"),
+        }
+    }
+
+    fn holds(&self, node: &Value) -> bool {
+        let value = |side: &str| self.value(&node[side]);
+        match (node["type"].as_str().unwrap(), node["op"].as_str()) {
+            ("AND", _) => node["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| self.holds(n)),
+            ("CROSS", _) => self.is_crossed,
+            ("COMPARE", Some("GT")) => value("left") > value("right"),
+            ("COMPARE", Some("GTE")) => value("left") >= value("right"),
+            ("COMPARE", Some("LT")) => value("left") < value("right"),
+            ("COMPARE", Some("LTE")) => value("left") <= value("right"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// How many shares a strategy buys then, as the documents say, or sells.
+    fn order(&self, body: &Value) -> Option<Decimal> {
+        let rule = &body["tradingRules"]["rules"][0];
+        let order = &rule["then"][0];
+        let count = self.value(&order["quantity"]);
+        let count = if order["side"] == "BUY" {
+            count
+        } else {
+            -count
+        };
+        self.holds(&rule["condition"]).then_some(count)
+    }
 }
 
 fn has_history(screen: &Screen, name: &str, text: &str) -> bool {
@@ -260,6 +320,7 @@ fn a_cross_is_a_strategy_that_orders_once() {
     let all = sent(&screen, STRATEGIES);
     assert_eq!(all.len(), 1);
     let average = |n: u8| json!({"type": "SMA", "symbol": "AAPL", "period": n});
+    let of = |kind: &str| json!({"type": kind, "symbol": "AAPL"});
     let expected = json!({
         "clientStrategyId": all[0].body["clientStrategyId"], "name": "골든크로스",
         "baseMarket": "US", "endDate": "2026-09-10", "confirmHighValueOrder": false,
@@ -268,13 +329,322 @@ fn a_cross_is_a_strategy_that_orders_once() {
             "condition": {"type": "AND", "children": [
                 {"type": "CROSS", "direction": "UP", "left": average(2), "right": average(3)},
                 // After its order there are more shares.
-                {"type": "COMPARE", "op": "LTE",
-                    "left": {"type": "POSITION_QUANTITY", "symbol": "AAPL"},
-                    "right": {"type": "CONST", "value": 10.5}}]},
+                {"type": "COMPARE", "op": "GTE", "left": of("POSITION_QUANTITY"),
+                    "right": {"type": "CONST", "value": 10}},
+                {"type": "COMPARE", "op": "LT", "left": of("POSITION_QUANTITY"),
+                    "right": {"type": "CONST", "value": 11}},
+                {"type": "COMPARE", "op": "LTE", "left": of("CLOSE_PRICE"),
+                    "right": {"type": "CONST", "value": 260}}]},
             "then": [{"type": "ORDER", "side": "BUY", "symbol": "AAPL", "orderType": "MARKET",
                 "quantity": {"type": "CONST", "value": 2}}]}]}});
     assert_eq!(all[0].body, expected);
     assert!(!screen.seen().has_told("정규장이 아닐 때"));
+}
+
+/// The broker looks at each of them once on every trading day, and nobody deletes one after its
+/// order.
+#[test]
+fn daily_rules_order_once_while_the_app_is_off() {
+    let screen = Screen::live();
+    let (period, symbol) = (14, "005930");
+    let low = Trigger::RsiAtMost {
+        period,
+        value: dec!(30),
+    };
+    let high = Trigger::RsiAtLeast {
+        period,
+        value: dec!(70),
+    };
+    create(&screen, rule("저점", symbol, low, Side::Buy, 10));
+    create(&screen, rule("고점", symbol, high, Side::Sell, 10));
+    let bodies = sent(&screen, STRATEGIES);
+    let (mut held, mut orders) = (dec!(20), [0, 0]);
+    for strength in [45, 29, 28, 41, 71, 74, 73, 52, 29, 27, 71, 26] {
+        for (order, body) in orders.iter_mut().zip(&bodies) {
+            let moment = Moment {
+                price: dec!(70_000),
+                held,
+                strength: strength.into(),
+                is_crossed: false,
+            };
+            if let Some(count) = moment.order(&body.body) {
+                held += count;
+                *order += 1;
+            }
+        }
+    }
+    // The other one waits, as the number of shares isn't the one of its start any more.
+    assert_eq!((orders, held), ([1, 0], dec!(30)));
+}
+
+/// Otherwise a rule that buys would do so until there are as many again.
+#[test]
+fn a_daily_rule_doesnt_order_after_the_shares_were_sold_elsewhere() {
+    let screen = Screen::live();
+    let low = Trigger::RsiAtMost {
+        period: 14,
+        value: dec!(30),
+    };
+    create(&screen, rule("저점 매수", "005930", low, Side::Buy, 10));
+    let body = sent(&screen, STRATEGIES).remove(0).body;
+    let due = Moment {
+        price: dec!(70_000),
+        held: dec!(20),
+        strength: dec!(25),
+        is_crossed: false,
+    };
+    assert_eq!(due.order(&body), Some(dec!(10)));
+    for held in [0, 10, 19, 21, 30].map(Decimal::from) {
+        assert_eq!(Moment { held, ..due }.order(&body), None, "with {held}");
+    }
+    screen.server.world().holdings.remove("005930");
+    screen.hear("규칙이 멈춤: '저점 매수': 이 종목의 보유 수량이 20주에서 0주로 바뀌어");
+    screen.wait_rule("저점 매수", RuleState::Paused);
+    assert_eq!(deleted(&screen, STRATEGIES), 1);
+}
+
+/// Whether the broker counts parts of a share isn't known, so both have to come to the same.
+#[test]
+fn parts_of_a_share_dont_matter_to_a_daily_rule() {
+    let screen = Screen::live();
+    create(&screen, cross("골든크로스"));
+    let body = sent(&screen, STRATEGIES).remove(0).body;
+    for (held, is_due) in [
+        (dec!(10.5), true),
+        (dec!(10), true),
+        (dec!(12.5), false),
+        (dec!(12), false),
+        (dec!(8.5), false),
+        (dec!(8), false),
+    ] {
+        let order = Moment { held, ..DUE }.order(&body);
+        assert_eq!(order.is_some(), is_due, "with {held}");
+    }
+}
+
+/// A rule of an older version, as it is found at the next start.
+fn age(screen: &mut Screen, name: &str) {
+    screen.stop();
+    let file = screen.dir.join("rules.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for rule in kept.as_array_mut().unwrap() {
+        if rule["rule"]["draft"]["name"] == name {
+            rule.as_object_mut().unwrap().remove("guard");
+        }
+    }
+    std::fs::write(&file, kept.to_string()).unwrap();
+}
+
+#[test]
+fn a_daily_rule_of_an_older_version_that_could_order_again_is_taken_back() {
+    let mut screen = Screen::live();
+    create(&screen, cross("옛 규칙"));
+    create(&screen, rule("새 규칙", "NVDA", GOLDEN, Side::Buy, 1));
+    age(&mut screen, "옛 규칙");
+    for strategy in &mut screen.server.world().strategies {
+        if strategy["name"] == "옛 규칙" {
+            let condition = &mut strategy["tradingRules"]["rules"][0]["condition"];
+            let cross = condition["children"][0].take();
+            let guard = json!({"type": "COMPARE", "op": "LTE",
+                "left": {"type": "POSITION_QUANTITY", "symbol": "AAPL"},
+                "right": {"type": "CONST", "value": 10.5}});
+            condition["children"] = json!([cross, guard]);
+        }
+    }
+    screen.connect();
+    screen.hear("규칙이 멈춤: '옛 규칙': 토스증권에 등록된 조건으로는 여러 번 주문할 수 있어");
+    screen.wait_rule("옛 규칙", RuleState::Paused);
+    screen.wait_rule("새 규칙", RuleState::Watching);
+    assert_eq!(deleted(&screen, STRATEGIES), 1);
+    // The next registration is right.
+    screen.go_live(50_000_000, 50_000_000, 9);
+    let id = screen.seen().rule("옛 규칙").unwrap().id.clone();
+    screen.send(Command::SetRuleActive(id, true));
+    screen.hear("규칙 등록: '옛 규칙'");
+    let body = sent(&screen, STRATEGIES).remove(2).body;
+    assert_eq!(DUE.order(&body), Some(dec!(2)));
+    let fewer = Moment {
+        held: dec!(8.5),
+        ..DUE
+    };
+    assert_eq!(fewer.order(&body), None);
+}
+
+/// The broker still knows what its strategies check.
+#[test]
+fn a_daily_rule_whose_file_was_lost_still_follows_the_shares() {
+    let mut screen = Screen::live();
+    create(&screen, cross("기억"));
+    screen.stop();
+    for file in ["rules.json", "rules.json.bak"] {
+        let _ = std::fs::remove_file(screen.dir.join(file));
+    }
+    screen.connect();
+    screen.wait_rule("기억", RuleState::Watching);
+    std::thread::sleep(Duration::from_millis(1_500));
+    screen.wait_rule("기억", RuleState::Watching);
+    let fewer = (dec!(8.5), dec!(150));
+    screen.server.world().holdings.insert("AAPL".into(), fewer);
+    screen.hear("규칙이 멈춤: '기억': 이 종목의 보유 수량이 10주에서 8.5주로 바뀌어");
+    screen.wait_rule("기억", RuleState::Paused);
+}
+
+#[test]
+fn what_keeps_a_daily_rule_from_its_order_is_told_before_it_starts() {
+    let screen = Screen::live();
+    let has = |draft: RuleDraft, text: &str| {
+        let ticket = screen.check_rule(draft);
+        assert_eq!(ticket.blocks, [""; 0]);
+        ticket.warnings.iter().any(|w| w.contains(text))
+    };
+    let shares = "보유 수량이 지금(10.5주)과 달라지면 이 규칙은 주문하지 않습니다";
+    let others = "같은 종목의 다른 지표 규칙 1개가 멈춥니다";
+    let again = "다음 거래일에 다시 주문할 수 있습니다";
+    assert!(has(cross("하나"), shares));
+    assert!(!has(cross("하나"), others));
+    assert!(!has(cross("하나"), again));
+    // One with a limit may find nobody, and then the number of shares stays as it is.
+    let limited = RuleDraft {
+        price: OrderPrice::Limit(dec!(199)),
+        ..cross("하나")
+    };
+    assert!(has(limited, again));
+    assert!(!has(dip("가격", dec!(190)), shares));
+    create(&screen, cross("하나"));
+    assert!(has(cross("둘"), others));
+    assert!(has(dip("가격", dec!(190)), others));
+    let elsewhere = rule("엔비디아", "NVDA", GOLDEN, Side::Buy, 1);
+    assert!(!has(elsewhere, others));
+}
+
+/// The signal of a daily rule may come weeks later and at another price.
+#[test]
+fn a_daily_rule_buys_at_the_market_price_within_the_limits() {
+    let screen = Screen::connected_at(MORNING);
+    screen.go_live(1_000_000, 1_000_000, 9);
+    let draft = rule("골든", "005930", GOLDEN, Side::Buy, 14);
+    let ticket = screen.check_rule(draft.clone());
+    let text = "실행할 때 현재가가 70,700원 이하일 때만 주문합니다. 금액은 최대 약 989,800원입니다";
+    assert!(
+        ticket.warnings.iter().any(|w| w.contains(text)),
+        "{ticket:?}"
+    );
+    create(&screen, draft);
+    assert!(
+        screen
+            .seen()
+            .has_told("현재가가 70,700원보다 높으면 주문하지 않습니다")
+    );
+    assert!(has_history(&screen, "골든", "현재가가 70,700원보다 높으면"));
+    let body = sent(&screen, STRATEGIES).remove(0).body;
+    let now = Moment {
+        price: dec!(70_700),
+        held: dec!(20),
+        ..DUE
+    };
+    assert_eq!(now.order(&body), Some(dec!(14)));
+    for price in [70_800, 95_000].map(Decimal::from) {
+        assert_eq!(Moment { price, ..now }.order(&body), None, "at {price}");
+    }
+    // All of it is kept free, not only what it would cost now.
+    let ticket = screen.check(buy("005930", dec!(70_000), 1));
+    assert!(
+        ticket.blocks[0].contains("켜 둔 규칙 몫 약 999,698원"),
+        "{ticket:?}"
+    );
+}
+
+#[test]
+fn a_daily_rule_doesnt_buy_far_above_the_price_of_its_start() {
+    let screen = Screen::live();
+    create(&screen, cross("골든크로스"));
+    let body = sent(&screen, STRATEGIES).remove(0).body;
+    let at = |price| Moment { price, ..DUE }.order(&body);
+    assert_eq!(at(dec!(260)), Some(dec!(2)));
+    assert_eq!(at(dec!(260.01)), None);
+    // A limit is enough by itself, and a sale isn't held back by a good price.
+    let dead = Trigger::DeadCross { short: 2, long: 3 };
+    let limited = RuleDraft {
+        price: OrderPrice::Limit(dec!(201)),
+        ..rule("지정가", "NVDA", GOLDEN, Side::Buy, 1)
+    };
+    create(&screen, limited);
+    create(&screen, rule("매도", "005930", dead, Side::Sell, 5));
+    let all = sent(&screen, STRATEGIES);
+    for (body, held) in [(&all[1].body, dec!(0)), (&all[2].body, dec!(20))] {
+        let price = dec!(900_000);
+        assert!(Moment { price, held, ..DUE }.order(body).is_some());
+    }
+}
+
+/// What was confirmed is what the broker gets, also if something has moved in between.
+#[test]
+fn a_daily_rule_starts_with_what_its_confirmation_has_named() {
+    let screen = Screen::live();
+    let ticket = screen.check_rule(cross("상한"));
+    assert!(ticket.warnings.iter().any(|w| w.contains("$260.00 이하")));
+    let higher = ("AAPL".to_owned(), dec!(210));
+    screen.server.world().prices.extend([higher]);
+    screen.wait("the new price", |s| {
+        s.store.quotes[&symbol("AAPL")].price == dec!(210)
+    });
+    create(&screen, cross("상한"));
+    assert!(has_history(&screen, "상한", "현재가가 $260.00보다 높으면"));
+    let body = sent(&screen, STRATEGIES).remove(0).body;
+    let at = |price| Moment { price, ..DUE }.order(&body).is_some();
+    assert!(at(dec!(260)) && !at(dec!(260.01)));
+    // Another number of shares isn't what was confirmed.
+    screen.check_rule(cross("수량"));
+    let more = (dec!(11.5), dec!(150));
+    screen.server.world().holdings.insert("AAPL".into(), more);
+    screen.send(Command::CreateRule(cross("수량")));
+    screen.hear("규칙을 만들지 않음: 확인하는 사이에 보유 수량이 10.5주에서 11.5주로 바뀌었습니다");
+    assert_eq!(sent(&screen, STRATEGIES).len(), 1);
+    screen.check_rule(cross("수량"));
+    create(&screen, cross("수량"));
+}
+
+#[test]
+fn rules_that_are_larger_than_new_limits_are_named() {
+    let screen = Screen::connected();
+    screen.go_live(600_000, 1_000_000, 9);
+    create(&screen, dip("큰 규칙", dec!(190)));
+    create(
+        &screen,
+        rule(
+            "작은 규칙",
+            "PENY",
+            Trigger::PriceAtMost(dec!(0.4)),
+            Side::Buy,
+            1,
+        ),
+    );
+    let set = |per_order: i64, per_day: i64, orders_per_day| {
+        screen.send(Command::SetLimits(Limits {
+            per_order: per_order.into(),
+            per_day: per_day.into(),
+            orders_per_day,
+        }));
+    };
+    const TITLE: &str = "켜 둔 규칙에는 새 한도가 적용되지 않음";
+    let count = || {
+        let told = screen.seen().messages();
+        told.iter().filter(|m| m.starts_with(TITLE)).count()
+    };
+    // Higher ones, and lower ones that everything fits into.
+    set(700_000, 1_000_000, 9);
+    set(540_000, 600_000, 2);
+    screen.rest();
+    assert_eq!(count(), 0);
+    set(100_000, 600_000, 2);
+    screen.hear("'큰 규칙'(약 539,239원)은 1회 한도보다 많이 주문할 수 있습니다");
+    assert!(!screen.seen().has_told("작은 규칙'(약"));
+    set(540_000, 500_000, 2);
+    screen.hear("켜 둔 규칙이 모두 주문하면 약 539,807원으로 하루 매수 한도를 넘습니다");
+    set(540_000, 600_000, 1);
+    screen.hear("켜 둔 규칙 2개가 모두 주문하면 하루 주문 횟수를 넘습니다");
+    assert_eq!(count(), 3);
+    screen.wait_rule("큰 규칙", RuleState::Watching);
 }
 
 #[test]
@@ -994,36 +1364,28 @@ fn a_rule_that_the_price_has_passed_on_the_way_is_taken_back() {
 fn a_daily_rule_stops_if_other_trades_have_changed_the_shares() {
     let screen = Screen::live();
     let dead = Trigger::DeadCross { short: 2, long: 3 };
-    create(&screen, cross("줄어도 됨"));
-    // Of 10.5 shares only the whole ones count, as it isn't known whether the broker counts more.
-    create(&screen, rule("조금 줄어도 됨", "AAPL", dead, Side::Sell, 1));
-    screen.hear("다른 거래로 이 종목의 보유 수량이 줄면 주문하지 않습니다");
-    create(&screen, rule("늘면 안 됨", "NVDA", GOLDEN, Side::Buy, 1));
-    create(&screen, rule("줄면 안 됨", "005930", dead, Side::Sell, 5));
-    let guard =
-        &sent(&screen, STRATEGIES)[1].body["tradingRules"]["rules"][0]["condition"]["children"][1];
-    assert_eq!(
-        (&guard["op"], &guard["right"]["value"]),
-        (&json!("GTE"), &json!(10))
-    );
+    create(&screen, cross("줄어듦"));
+    create(&screen, rule("조금 줄어듦", "AAPL", dead, Side::Sell, 1));
+    screen.hear("보유 수량이 10.5주에서 바뀌면 주문하지 않습니다");
+    create(&screen, rule("늘어남", "NVDA", GOLDEN, Side::Buy, 1));
+    create(&screen, rule("그대로", "005930", dead, Side::Sell, 5));
     let mut world = screen.server.world();
-    for (symbol, shares) in [
-        ("AAPL", dec!(10.2)),
-        ("NVDA", dec!(1)),
-        ("005930", dec!(15)),
-    ] {
+    for (symbol, shares) in [("AAPL", dec!(10.2)), ("NVDA", dec!(1))] {
         world.holdings.insert(symbol.into(), (shares, dec!(100)));
     }
     drop(world);
-    screen.hear("규칙이 멈춤: '늘면 안 됨': 이 종목의 보유 수량이 0주에서 1주로 바뀌어");
-    screen.hear("규칙이 멈춤: '줄면 안 됨': 이 종목의 보유 수량이 20주에서 15주로 바뀌어");
-    for name in ["늘면 안 됨", "줄면 안 됨"] {
+    for (name, change) in [
+        ("줄어듦", "10.5주에서 10.2주로"),
+        ("조금 줄어듦", "10.5주에서 10.2주로"),
+        ("늘어남", "0주에서 1주로"),
+    ] {
+        screen.hear(&format!(
+            "규칙이 멈춤: '{name}': 이 종목의 보유 수량이 {change} 바뀌어"
+        ));
         screen.wait_rule(name, RuleState::Paused);
     }
-    for name in ["줄어도 됨", "조금 줄어도 됨"] {
-        screen.wait_rule(name, RuleState::Watching);
-    }
-    assert_eq!(deleted(&screen, STRATEGIES), 2);
+    screen.wait_rule("그대로", RuleState::Watching);
+    assert_eq!(deleted(&screen, STRATEGIES), 3);
 }
 
 #[test]
