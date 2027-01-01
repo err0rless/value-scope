@@ -26,7 +26,7 @@ use vs_core::{
 };
 
 use crate::client::{Addresses, Call, Client, Keys, Pace};
-use crate::deliver::{Outcome, deliver};
+use crate::deliver::{Outcome, Start, deliver};
 use crate::disk::{self, Folder, Found};
 use crate::failure::Failure;
 use crate::journal::Journal;
@@ -666,11 +666,12 @@ impl Core {
         then: impl FnOnce(&mut Self, Outcome) + Send + 'static,
     ) {
         let (halts, inbox) = (self.halts.clone(), self.inbox.clone());
-        let start = halts.load(Ordering::SeqCst);
+        let (start, before) = (Start::now(), halts.load(Ordering::SeqCst));
         self.sending += 1;
         self.traders.run(move || {
-            let still = || halts.load(Ordering::SeqCst) == start;
-            let outcome = catch_unwind(AssertUnwindSafe(|| deliver(&client, &call, id, &still)));
+            let still = || halts.load(Ordering::SeqCst) == before;
+            let job = || deliver(&client, &call, id, start, &still);
+            let outcome = catch_unwind(AssertUnwindSafe(job));
             // It may have left before whatever went wrong.
             let outcome = outcome.unwrap_or(Outcome::Unknown);
             let then: Then = Box::new(move |core| {

@@ -157,6 +157,10 @@ pub struct Pace {
     pub retry: Duration,
     /// Before each time that a request without an answer is sent again.
     pub resend: Vec<Duration>,
+    /// The API knows the id of a request for ten minutes. Later the same one would be a second
+    /// order.
+    pub memory: Duration,
+    /// How long the user may think, and then how long the order may take to leave.
     pub ticket: Duration,
     /// What counts as a second between two looks at anything.
     pub second: Duration,
@@ -169,6 +173,7 @@ impl Default for Pace {
             answer: Duration::from_secs(20),
             retry: Duration::from_secs(1),
             resend: [1, 3, 7, 15, 30].map(Duration::from_secs).into(),
+            memory: Duration::from_secs(8 * 60),
             ticket: Duration::from_secs(30),
             second: Duration::from_secs(1),
         }
@@ -445,7 +450,7 @@ impl Client {
                 Failure::Offline | Failure::Lost => 0,
                 // A page of something on the way, not of the API.
                 Failure::Strange(status) => (*status).max(500),
-                Failure::Stopped | Failure::Contested => return Err(failure),
+                Failure::Stopped | Failure::Late | Failure::Contested => return Err(failure),
             };
             if status == 401 {
                 self.refuse(token.1);

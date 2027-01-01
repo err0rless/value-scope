@@ -53,6 +53,7 @@ pub fn hurry() -> Pace {
         answer: Duration::from_secs(5),
         retry: Duration::from_millis(10),
         resend: [10, 30, 70].map(Duration::from_millis).into(),
+        memory: Duration::from_secs(8 * 60),
         ticket: Duration::from_secs(30),
         second: Duration::from_millis(10),
     }

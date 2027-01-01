@@ -9,9 +9,6 @@ use crate::client::{Call, Client};
 use crate::failure::{Failure, Refusal};
 use crate::wire::Fields;
 
-/// The API knows an id for ten minutes. Later the same request would be a second order.
-const MEMORY: Duration = Duration::from_secs(8 * 60);
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     /// With the id that the broker gave it.
@@ -23,12 +20,41 @@ pub enum Outcome {
     Unknown,
 }
 
+/// When something was asked for, by both clocks, as one of them may stand still while the
+/// computer sleeps.
+#[derive(Clone, Copy, Debug)]
+pub struct Start(Instant, SystemTime);
+
+impl Start {
+    pub fn now() -> Self {
+        Self(Instant::now(), SystemTime::now())
+    }
+
+    fn age(self) -> Duration {
+        let wall = match self.1.elapsed() {
+            Ok(age) => age,
+            // The clock is corrected a little all the time.
+            Err(e) if e.duration() < Duration::from_secs(1) => Duration::ZERO,
+            // It was set back, so nobody knows how long ago that was.
+            Err(_) => Duration::MAX,
+        };
+        wall.max(self.0.elapsed())
+    }
+}
+
 /// `id` is the field of the answer with the id of what was made. Nothing leaves any more
-/// once `still` is false.
-pub fn deliver(client: &Client, call: &Call, id: &str, still: &dyn Fn() -> bool) -> Outcome {
+/// once `still` is false, or if it is too long since the start. That is looked at right before a
+/// request leaves, as it may have to wait for a token, and the computer may sleep meanwhile.
+pub fn deliver(
+    client: &Client,
+    call: &Call,
+    id: &str,
+    start: Start,
+    still: &dyn Fn() -> bool,
+) -> Outcome {
     let made = |value: Value| value.text(id).map(|id| Outcome::Accepted(id.into()));
-    let start = (Instant::now(), SystemTime::now());
-    match client.send(call, still) {
+    let (fresh, memory) = (client.pace.ticket, client.pace.memory);
+    match client.send(call, &|| still() && start.age() < fresh) {
         Ok(value) => {
             if let Some(outcome) = made(value) {
                 return outcome;
@@ -37,15 +63,16 @@ pub fn deliver(client: &Client, call: &Call, id: &str, still: &dyn Fn() -> bool)
         Err(Failure::Lost | Failure::Strange(_)) => {}
         Err(Failure::Refused(r)) if leaves_doubt(&r) => return Outcome::Unknown,
         Err(failure @ Failure::Refused(_)) => return Outcome::Refused(failure),
+        Err(Failure::Stopped) if still() && start.age() >= fresh => {
+            return Outcome::Unsent(Failure::Late);
+        }
         Err(failure) => return Outcome::Unsent(failure),
     }
     for wait in &client.pace.resend {
-        // By both clocks, as one of them stands still while the computer sleeps.
-        let age = start.1.elapsed().unwrap_or(MEMORY);
-        if !rest(client, *wait, still) || age.max(start.0.elapsed()) + *wait >= MEMORY {
+        if !rest(client, *wait, still) || start.age() >= memory {
             break;
         }
-        match client.send(call, still) {
+        match client.send(call, &|| still() && start.age() < memory) {
             Ok(value) => {
                 if let Some(outcome) = made(value) {
                     return outcome;
@@ -88,5 +115,21 @@ fn rest(client: &Client, time: Duration, still: &dyn Fn() -> bool) -> bool {
         if client.rest(left.min(Duration::from_millis(50))).is_err() {
             return false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_age_of_a_request_survives_sleep_and_changes_of_the_clock() {
+        let (now, clock) = (Instant::now(), SystemTime::now());
+        let hour = Duration::from_secs(3600);
+        // The computer has slept.
+        assert!(Start(now, clock - hour).age() >= hour);
+        assert_eq!(Start(now, clock + hour).age(), Duration::MAX);
+        let little = Duration::from_millis(500);
+        assert!(Start(now, clock + little).age() < hour);
     }
 }

@@ -11,6 +11,8 @@ pub enum Failure {
     /// The app closes, the keys have changed or the user has stopped everything. Nothing
     /// was sent.
     Stopped,
+    /// It took too long until it could leave, so it hasn't. Prices may have changed since.
+    Late,
     /// There was no connection, so nothing has arrived.
     Offline,
     /// The request may have arrived, but there was no answer.
@@ -47,7 +49,7 @@ impl Failure {
     /// About the connection or the keys, not about what was asked.
     pub fn is_general(&self) -> bool {
         match self {
-            Self::Stopped => false,
+            Self::Stopped | Self::Late => false,
             Self::Offline | Self::Lost | Self::Strange(_) | Self::Contested => true,
             Self::Refused(r) => {
                 matches!(r.status, 401 | 500..)
@@ -80,6 +82,11 @@ impl Failure {
     pub fn text(&self) -> String {
         match self {
             Self::Stopped => "중지되어 보내지 않았습니다.".into(),
+            Self::Late => {
+                "보내기까지 너무 오래 걸려 보내지 않았습니다. 가격을 확인하고 다시 시도해 \
+                           주세요."
+                    .into()
+            }
             Self::Offline => "토스증권에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.".into(),
             Self::Lost => "토스증권에서 응답이 오지 않습니다. 잠시 후 다시 시도해 주세요.".into(),
             Self::Strange(status) => format!(

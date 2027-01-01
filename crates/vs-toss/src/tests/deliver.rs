@@ -7,8 +7,8 @@ use serde_json::json;
 
 use super::hurry;
 use super::server::{ACCOUNT, Act, Server, keys, refusal};
-use crate::client::{Call, Client};
-use crate::deliver::{Outcome, deliver};
+use crate::client::{Call, Client, Pace};
+use crate::deliver::{Outcome, Start, deliver};
 use crate::failure::Failure;
 use crate::limiter::Group;
 
@@ -22,7 +22,7 @@ fn order() -> Call {
 
 fn send(server: &Server) -> Outcome {
     let client = Client::new(server.addresses.clone(), keys(), hurry()).unwrap();
-    deliver(&client, &order(), "orderId", &|| true)
+    deliver(&client, &order(), "orderId", Start::now(), &|| true)
 }
 
 #[test]
@@ -115,10 +115,54 @@ fn stopping_ends_the_repetition() {
     let asked = AtomicUsize::new(0);
     let still = || asked.fetch_add(1, Ordering::Relaxed) == 0;
     assert_eq!(
-        deliver(&client, &order(), "orderId", &still),
+        deliver(&client, &order(), "orderId", Start::now(), &still),
         Outcome::Unknown
     );
     assert_eq!(server.world().calls("POST", ORDERS).len(), 1);
+}
+
+/// A connection whose next token takes this long.
+fn slow_token(server: &Server, pace: Pace, millis: u64) -> Client {
+    let client = Client::new(server.addresses.clone(), keys(), pace).unwrap();
+    client.token().unwrap();
+    let slow = Act::Wait(Duration::from_millis(millis));
+    server.world().trouble("POST", "/oauth2/token", slow, 1);
+    client
+}
+
+#[test]
+fn an_order_that_waits_too_long_for_a_token_isnt_sent() {
+    let server = Server::start();
+    let pace = Pace {
+        ticket: Duration::from_millis(60),
+        ..hurry()
+    };
+    let client = slow_token(&server, pace, 150);
+    let (_, serial) = client.token().unwrap();
+    client.refuse(serial);
+    let outcome = deliver(&client, &order(), "orderId", Start::now(), &|| true);
+    assert_eq!(outcome, Outcome::Unsent(Failure::Late));
+    assert!(server.world().calls("POST", ORDERS).is_empty());
+}
+
+#[test]
+fn nothing_is_repeated_once_the_broker_may_have_forgotten_the_id() {
+    let server = Server::start();
+    let pace = Pace {
+        memory: Duration::from_millis(700),
+        ..hurry()
+    };
+    let client = slow_token(&server, pace, 900);
+    let mut world = server.world();
+    world.trouble("POST", ORDERS, Act::DoAndHangUp, 1);
+    // So the next one has to wait for a token.
+    world.trouble("POST", ORDERS, Act::Revoke, 1);
+    drop(world);
+    let outcome = deliver(&client, &order(), "orderId", Start::now(), &|| true);
+    assert_eq!(outcome, Outcome::Unknown);
+    let world = server.world();
+    assert_eq!(world.calls("POST", ORDERS).len(), 2);
+    assert_eq!(world.issued, 2);
 }
 
 #[test]
@@ -128,7 +172,7 @@ fn an_order_that_is_on_its_way_when_the_app_closes_may_exist() {
     server.world().trouble("POST", ORDERS, slow, 1);
     let client = Client::new(server.addresses.clone(), keys(), hurry()).unwrap();
     let outcome = std::thread::scope(|scope| {
-        let sent = scope.spawn(|| deliver(&client, &order(), "orderId", &|| true));
+        let sent = scope.spawn(|| deliver(&client, &order(), "orderId", Start::now(), &|| true));
         server.wait("the order", |w| !w.calls("POST", ORDERS).is_empty());
         client.close();
         sent.join().unwrap()
