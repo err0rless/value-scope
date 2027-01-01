@@ -162,11 +162,16 @@ impl Hand {
 
     /// Every text that was painted in the last frame.
     fn texts(&self) -> Vec<String> {
-        fn find(shape: &Shape, clip: Rect, found: &mut Vec<String>) {
+        self.words().into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// The same with where it stands.
+    fn words(&self) -> Vec<(String, Pos2)> {
+        fn find(shape: &Shape, clip: Rect, found: &mut Vec<(String, Pos2)>) {
             match shape {
                 Shape::Vec(list) => list.iter().for_each(|shape| find(shape, clip, found)),
                 Shape::Text(text) if text.visual_bounding_rect().intersects(clip) => {
-                    found.push(text.galley.text().to_owned());
+                    found.push((text.galley.text().to_owned(), text.pos));
                 }
                 _ => {}
             }
@@ -245,6 +250,16 @@ impl Hand {
             delta: eframe::egui::vec2(0.0, lines),
             modifiers: Modifiers::NONE,
         });
+    }
+
+    /// Whether the page is somewhere else after the wheel was used at that place.
+    fn turns(&mut self, at: Pos2, lines: f32) -> bool {
+        self.point(at);
+        self.rest();
+        let before = self.words();
+        self.wheel(lines);
+        self.rest();
+        self.words() != before
     }
 
     fn write(&mut self, text: &str) {

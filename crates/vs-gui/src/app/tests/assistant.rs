@@ -58,6 +58,16 @@ fn who_wrote_it_is_always_said() {
 }
 
 #[test]
+fn a_message_about_an_answer_goes_as_soon_as_it_is_read() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 홈; answer 9 ask NVDA 이유?; rest");
+    assert!(hand.has("답변이 준비됐습니다"));
+    hand.play("read ask NVDA 이유?; rest");
+    assert!(hand.has("이유?"));
+    assert!(!hand.has("답변이 준비됐습니다"));
+}
+
+#[test]
 fn a_point_without_a_source_says_so() {
     let mut hand = Hand::new(World::Sample);
     hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");

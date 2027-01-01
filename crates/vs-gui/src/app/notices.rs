@@ -89,8 +89,8 @@ impl Notices {
         ctx.request_repaint();
     }
 
-    /// Returns what the user wants to read.
-    pub fn show(&mut self, ctx: &Context) -> Option<AiTask> {
+    /// Returns what the user wants to read. A message about what is read already goes away.
+    pub fn show(&mut self, ctx: &Context, is_read: impl Fn(&AiTask) -> bool) -> Option<AiTask> {
         let (now, is_looking) = ctx.input(|i| (i.time, i.focused));
         let passed = now - std::mem::replace(&mut self.last, now);
         let window = ctx.content_rect();
@@ -109,7 +109,8 @@ impl Notices {
             if is_running {
                 notice.left -= passed.min(0.5);
             }
-            let stays = !is_closed && notice.left > 0.0;
+            let is_known = notice.link.as_ref().is_some_and(&is_read);
+            let stays = !is_closed && !is_known && notice.left > 0.0;
             is_gone |= !stays;
             if stays && is_running {
                 let wait = Duration::from_secs_f64(notice.left.min(0.4));

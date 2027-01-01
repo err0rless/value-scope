@@ -1,5 +1,7 @@
 //! Every page with every kind of data.
 
+use eframe::egui::pos2;
+
 use super::tour::tour;
 use super::*;
 
@@ -39,6 +41,64 @@ fn everything_can_be_shown_and_read_aloud() {
             }
             wrong
         });
+    }
+}
+
+/// Also from the very edge of the window, from the bar where a tab has just been clicked, and
+/// from the panel. In a wide window there is a lot of room beside the page.
+#[test]
+fn the_wheel_turns_the_page_from_everywhere() {
+    for size in [crate::LEAST, [2560.0, 680.0]] {
+        let window = Rect::from_min_size(Pos2::ZERO, size.into());
+        let (middle, low) = (window.center().y, window.bottom() - 30.0);
+        for (page, ..) in PAGES {
+            for at in [
+                pos2(0.5, middle),
+                pos2(window.right() - 0.5, middle),
+                pos2(window.right() - 120.0, middle),
+                pos2(window.center().x, low),
+                pos2(window.right() - 60.0, low),
+            ] {
+                let mut hand = Hand::with(World::Sample, size, 1.0, None);
+                hand.app().go(page);
+                hand.rest();
+                assert!(hand.turns(at, -3.0), "{page:?} in {size:?} from {at:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sheet_that_fits_stays_where_it_is() {
+    for (world, script) in [
+        (World::Sample, "page 홈; click 거래 방식: 모의투자"),
+        (World::Live, "page 홈; click 거래 방식: 실거래"),
+        (
+            World::Live,
+            "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인",
+        ),
+        (World::Live, "page 매매; enter 규칙 만들기"),
+        (
+            World::Live,
+            "page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인",
+        ),
+        (World::Live, "page 매매; enter 애플 손절·익절 삭제"),
+    ] {
+        let mut hand = Hand::new(world);
+        hand.play(script);
+        hand.rest();
+        let middle = pos2(540.0, 300.0);
+        assert!(!hand.turns(middle, -3.0), "{script}");
+    }
+}
+
+#[test]
+fn the_wheel_leaves_what_is_below_a_sheet_alone() {
+    for page in [Page::Home, Page::Stock] {
+        let mut hand = Hand::new(World::Sample);
+        hand.app().go(page);
+        hand.play("rest; key ctrl+K; rest");
+        assert!(!hand.turns(pos2(1.0, 300.0), -3.0), "{page:?}");
     }
 }
 

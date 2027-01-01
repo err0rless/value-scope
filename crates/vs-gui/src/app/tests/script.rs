@@ -71,16 +71,14 @@ impl Hand {
                 "release" => self.button(at(0), false),
                 "drag" => self.drag(at(0), at(2) - at(0)),
                 "wheel" => self.wheel(numbers[0]),
-                // The page, where there is nothing else that the wheel could scroll.
+                // The page, from where there is nothing else that the wheel could scroll.
                 "scroll" => {
                     let window = self.harness.ctx.content_rect();
-                    let x = match self.app().page {
-                        Page::Stock | Page::Trade => stock::places(window).area.right() + 4.0,
-                        _ => window.left() + 10.0,
-                    };
-                    self.point(pos2(x, window.center().y));
-                    self.wheel(numbers[0]);
-                    self.rest();
+                    let at = pos2(window.left() + 1.0, window.center().y);
+                    let has_turned = self.turns(at, numbers[0]);
+                    // A larger window may have room for all of it.
+                    let must = window.size() == crate::LEAST.into();
+                    assert!(has_turned || !must, "nothing scrolls: {script}");
                 }
                 "text" => self.write(rest),
                 "key" => {

@@ -515,7 +515,10 @@ impl App {
         }
         self.show_sheets(ctx);
         self.stop_above_sheets(ctx);
-        if let Some(task) = self.notices.show(ctx) {
+        let mut notices = std::mem::take(&mut self.notices);
+        let wanted = notices.show(ctx, |task| self.is_read(task));
+        self.notices = notices;
+        if let Some(task) = wanted {
             self.read(task);
         }
         self.forget_read();

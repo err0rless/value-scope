@@ -31,7 +31,7 @@ pub const TOUR: &[Stop] = &[
     (
         "a figure and what it means",
         World::Sample,
-        "open NVDA; move 120 540; rest; run 60",
+        "open NVDA; hover PER; rest; run 60",
     ),
     (
         "a large chart",

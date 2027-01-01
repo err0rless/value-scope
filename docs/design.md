@@ -61,10 +61,11 @@ Glass limits how bright what shines through can get, so text stays readable over
 - American stocks come first wherever both markets appear: lists, filters, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
 - The smallest window is 1080 × 680 points. Long lists lay out only the rows near the window.
+- The wheel turns the page from everywhere in the window, also from its edges, the bars and the order panel. What goes on above or below the place that can be seen fades out there.
 
 Numbers have digits of the same width and Korean units (`3,251억`, `$3.45조`). A loss is not an unknown number.
 
-Messages drop out of the upper edge and leave by themselves. Problems and long ones stay longer, and their time only runs while the window is in use.
+Messages drop out of the upper edge and leave by themselves. Problems and long ones stay longer, and their time only runs while the window is in use. One about an answer leaves as soon as the answer is read.
 
 ## Glass
 

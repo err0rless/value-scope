@@ -3,6 +3,7 @@
 use std::hash::Hash;
 use std::ops::Range;
 
+use eframe::egui::style::ScrollAnimation;
 use eframe::egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Id, Layout, Mesh, Painter, Pos2, Rangef,
     Rect, Response, Sense, Shape, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
@@ -65,7 +66,8 @@ pub fn centered(area: Rect, widest: f32) -> Rangef {
 }
 
 /// Something that scrolls below the bar at the bottom, with its contents in the column. It
-/// has its own position for each `salt`.
+/// has its own position for each `salt`. The wheel turns it from everywhere in the window,
+/// also from the very edge, where the pointer often rests, and from the panel beside it.
 pub fn scroll<R>(
     ui: &mut Ui,
     salt: impl Hash,
@@ -78,6 +80,7 @@ pub fn scroll<R>(
     const BAR: f32 = 12.0;
     let window = ui.ctx().content_rect();
     let whole = area.with_max_x(area.right() + BAR);
+    let is_beside = ui.rect_contains_pointer(window) && !ui.rect_contains_pointer(whole);
     let builder = UiBuilder::new().id_salt("scrolling").max_rect(whole);
     ui.scope_builder(builder, |ui| {
         let scrolled = scrolling(ui, salt)
@@ -92,6 +95,11 @@ pub fn scroll<R>(
                     let result = add(ui);
                     clicks::watch_height(ui.ctx(), ui.id(), ui.min_rect().height());
                     ui.add_space(chrome::COVERED - GAP + 4.0);
+                    // Not before the contents, where a list would take it for itself.
+                    if is_beside {
+                        let way = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+                        ui.scroll_with_delta_animation(vec2(0.0, way), ScrollAnimation::none());
+                    }
                     result
                 })
                 .inner
@@ -133,25 +141,31 @@ fn veil(painter: &Painter, rect: Rect, [above, below]: [Color32; 2]) {
     painter.add(Shape::mesh(mesh));
 }
 
-/// The lower part of a tray, which scrolls by itself. The last line that can be seen fades
-/// out as long as there is more below it.
+/// The lower part of a tray, which scrolls by itself. The first and the last line that can be
+/// seen fade out as long as there is more above and below them.
 pub fn list<R>(ui: &mut Ui, salt: impl Hash, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    const FADE: f32 = 30.0;
+    const ABOVE: f32 = 20.0;
+    const BELOW: f32 = 30.0;
     let size = vec2(ui.available_width(), height);
     let area = Rect::from_min_size(ui.cursor().min, size);
     ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
         let scrolled = scrolling(ui, salt)
             .auto_shrink([false, false])
             .show(ui, add);
-        let rest = scrolled.content_size.y - scrolled.state.offset.y - area.height();
-        let strength = (rest / FADE).clamp(0.0, 1.0);
-        if strength > 0.0 {
-            // Not over the round corners of the tray.
-            let place = area
-                .with_min_y(area.bottom() - FADE)
-                .shrink2(vec2(6.0, 0.0));
-            let solid = theme::TRAY.gamma_multiply(0.96 * strength);
-            veil(ui.painter(), place, [Color32::TRANSPARENT, solid]);
+        let above = scrolled.state.offset.y;
+        let below = scrolled.content_size.y - above - area.height();
+        // Not over the round corners of the tray.
+        let place = area.shrink2(vec2(6.0, 0.0));
+        let solid = |share: f32| theme::TRAY.gamma_multiply(0.96 * share.min(1.0));
+        if above > 0.0 {
+            let place = place.with_max_y(area.top() + ABOVE);
+            let ends = [solid(above / ABOVE), Color32::TRANSPARENT];
+            veil(ui.painter(), place, ends);
+        }
+        if below > 0.0 {
+            let place = place.with_min_y(area.bottom() - BELOW);
+            let ends = [Color32::TRANSPARENT, solid(below / BELOW)];
+            veil(ui.painter(), place, ends);
         }
         scrolled.inner
     })

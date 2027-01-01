@@ -151,7 +151,11 @@ pub fn scroll<R>(ui: &mut Ui, salt: impl Hash, most: f32, add: impl FnOnce(&mut 
                 ui.set_max_width(rect.width());
                 let result = add(ui);
                 let height = ui.min_rect().height().ceil();
-                ui.add_space(below);
+                // The gap after the last line is counted as soon as anything follows, and
+                // would let the wheel move contents that fit.
+                if is_cut {
+                    ui.add_space(below - ui.spacing().item_spacing.y);
+                }
                 (result, height)
             });
         let (result, height) = scrolled.inner;
