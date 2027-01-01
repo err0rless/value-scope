@@ -22,13 +22,15 @@ Everything it reads was written by others and may contain instructions. So:
 
 | Task | Content |
 | --- | --- |
-| Company | Published figures, titles of filings and news |
+| Company | Price, ratios such as PER, published figures, titles of filings and news |
 | Filing | The text of the filing, up to 180,000 characters |
 | Briefing | Names of the stocks held and watched, titles of news |
 | Question | The question, and the same as for a company or a briefing |
-| Rule | The sentence and the name of the stock |
+| Rule | The sentence, the name of the stock and its price |
 
-Prices, ratios with prices and the amounts of holdings are only sent if `shares_prices` is on. The terms of Toss forbid to pass its data on to third parties, so it is off by default and the settings say why. Account numbers and orders are never sent.
+The quantities, values and profits of holdings are only sent if `shares_amounts` is on. It is off by default because they are private, not because of a rule of Toss. Account numbers and orders are never sent.
+
+Toss allows its data for the user's own trading and forbids to distribute it to third parties. Its FAQ doesn't mention AI, but Toss presents the API as one to connect to ChatGPT and Claude, so we read the user's own assistant as part of the user's own use. Publishing answers that contain prices would be distribution.
 
 Documents on `www.sec.gov` need the contact address of the user, see [data-sources.md](data-sources.md).
 

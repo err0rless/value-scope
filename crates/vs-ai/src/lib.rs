@@ -338,7 +338,7 @@ mod tests {
         for tool in AiTool::ALL {
             assistant.send(&Command::SetAi(AiSettings {
                 tool: Some(tool),
-                shares_prices: false,
+                shares_amounts: false,
             }));
             for task in &tasks {
                 next += 1;

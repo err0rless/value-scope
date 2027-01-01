@@ -934,7 +934,7 @@ impl SampleService {
                 Event::Limits(Limits::default()),
                 Event::AiSettings(AiSettings {
                     tool: Some(AiTool::Claude),
-                    shares_prices: false,
+                    shares_amounts: false,
                 }),
                 Event::AiLink(AiTool::Claude, Link::Connected),
                 Event::AiLink(AiTool::Codex, Link::Missing),

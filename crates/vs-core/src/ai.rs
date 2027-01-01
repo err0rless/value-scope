@@ -28,9 +28,8 @@ impl AiTool {
 pub struct AiSettings {
     /// `None` turns everything off, which is how the app starts.
     pub tool: Option<AiTool>,
-    /// Whether prices, ratios with prices and the amounts of holdings are sent, too. They
-    /// come from Toss, whose terms forbid to pass its data on.
-    pub shares_prices: bool,
+    /// Whether the quantities, values and profits of the user's holdings are sent, too.
+    pub shares_amounts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

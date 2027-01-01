@@ -181,7 +181,6 @@ fn figures(f: &Figures) -> String {
 }
 
 fn company(material: &mut Material, store: &Store, symbol: &Symbol) {
-    let shares_prices = store.ai.shares_prices;
     if let Some(Ok(f)) = store.fundamentals.get(symbol) {
         // Ratios of a sample price would look real.
         let is_sample = f.origin == vs_core::Origin::Sample;
@@ -206,19 +205,17 @@ fn company(material: &mut Material, store: &Store, symbol: &Symbol) {
             amount(f.debt_ratio),
             amount(f.revenue_growth),
         );
-        if shares_prices {
-            let _ = writeln!(
-                text,
-                "주가 {}, 시가총액 {}, PER {}, PBR {}, PSR {}, EV/EBITDA {}, 배당수익률 {}",
-                f.price,
-                amount(f.market_cap),
-                amount(f.per),
-                amount(f.pbr),
-                amount(f.psr),
-                amount(f.ev_ebitda),
-                amount(f.dividend_yield),
-            );
-        }
+        let _ = writeln!(
+            text,
+            "주가 {}, 시가총액 {}, PER {}, PBR {}, PSR {}, EV/EBITDA {}, 배당수익률 {}",
+            f.price,
+            amount(f.market_cap),
+            amount(f.per),
+            amount(f.pbr),
+            amount(f.psr),
+            amount(f.ev_ebitda),
+            amount(f.dividend_yield),
+        );
         for note in &f.notes {
             let _ = writeln!(text, "참고: {note}");
         }
@@ -234,10 +231,13 @@ fn company(material: &mut Material, store: &Store, symbol: &Symbol) {
             &text,
         );
     }
-    if shares_prices && let Some(quote) = store.quotes.get(symbol) {
+    if let Some(quote) = store.quotes.get(symbol) {
         let rate = amount(quote.change_rate());
         material.add(
-            "현재 시세 (토스증권)",
+            match quote.origin {
+                vs_core::Origin::Live => "현재 시세 (토스증권)",
+                vs_core::Origin::Sample => "현재 시세 — 실제가 아닌 예시 수치",
+            },
             None,
             &format!("{} 전일 대비 비율 {rate}", quote.price),
         );
@@ -260,7 +260,7 @@ fn briefing(material: &mut Material, store: &Store) {
     let held: Vec<String> = held
         .map(|h| {
             let name = format!("{} ({})", h.name, h.symbol);
-            if store.ai.shares_prices {
+            if store.ai.shares_amounts {
                 format!(
                     "{name} {}주, 평가액 {}, 오늘 {}",
                     h.quantity, h.value, h.day_profit
@@ -365,7 +365,7 @@ pub fn write(
             Ok(text(material, &task))
         }
         AiTask::Rule(symbol, wish) => {
-            let price = store.quotes.get(symbol).filter(|_| store.ai.shares_prices);
+            let price = store.quotes.get(symbol);
             let price = price.map_or("알 수 없음".into(), |q| q.price.to_string());
             Ok(Prompt {
                 rules: RULE_RULES,
@@ -495,7 +495,7 @@ mod tests {
         for event in service.poll() {
             store.apply(event);
         }
-        store.ai.shares_prices = false;
+        store.ai.shares_amounts = false;
         store
     }
 
@@ -504,22 +504,20 @@ mod tests {
     }
 
     #[test]
-    fn prices_and_amounts_stay_here_unless_the_user_shares_them() {
+    fn prices_are_sent_and_amounts_only_if_the_user_shares_them() {
         let mut store = store();
-        let tasks = [AiTask::Company(Symbol::new("AAPL")), AiTask::Briefing];
-        for task in &tasks {
-            let prompt = write(task, &store, None, today()).unwrap();
-            for word in ["시가총액", "PER", "현재 시세", "평가액"] {
-                assert!(!prompt.question.contains(word), "{word} in {task:?}");
-            }
+        let ask =
+            |task: AiTask, store: &Store| write(&task, store, None, today()).unwrap().question;
+        let company = ask(AiTask::Company(Symbol::new("AAPL")), &store);
+        for word in ["시가총액", "PER", "현재 시세"] {
+            assert!(company.contains(word), "{word}");
         }
-        store.ai.shares_prices = true;
-        let all = tasks
-            .map(|t| write(&t, &store, None, today()).unwrap().question)
-            .concat();
-        for word in ["시가총액", "PER", "현재 시세", "평가액"] {
-            assert!(all.contains(word), "{word}");
-        }
+        let rule = AiTask::Rule(Symbol::new("AAPL"), "5% 떨어지면 1주 사줘".into());
+        assert!(!ask(rule, &store).contains("알 수 없음"));
+
+        assert!(!ask(AiTask::Briefing, &store).contains("평가액"));
+        store.ai.shares_amounts = true;
+        assert!(ask(AiTask::Briefing, &store).contains("평가액"));
     }
 
     #[test]
