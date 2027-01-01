@@ -1,5 +1,7 @@
 //! Orders from the first look to their end, judged by what the server has received.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rust_decimal::dec;
@@ -136,10 +138,10 @@ fn an_order_that_may_exist_isnt_sent_again_but_looked_for() {
     let times = 1 + screen.pace.resend.len();
     let act = Act::DoAndHangUp;
     // Until the list can be read, nobody knows.
-    let blocked = refusal("internal-error");
+    let blocked = Act::Say(500, refusal("internal-error"));
     let mut world = screen.server.world();
     world.trouble("POST", ORDERS, act, times);
-    world.trouble("GET", ORDERS, Act::Say(500, blocked), 12);
+    world.trouble("GET", ORDERS, blocked, usize::MAX);
     drop(world);
     screen.order(buy("AAPL", dec!(190), 1));
     screen.hear("같은 주문을 다시 내지 말고");
@@ -153,6 +155,7 @@ fn an_order_that_may_exist_isnt_sent_again_but_looked_for() {
     );
     screen.send(Command::CancelOrder(unknown.id));
     screen.hear("확인되면 취소할 수 있습니다");
+    screen.server.world().calm();
     screen.hear("접수된 것을 확인했습니다");
     let id = screen.server.world().orders[0].id.clone();
     screen.wait("the order", |s| {
@@ -210,9 +213,12 @@ fn an_order_that_surely_never_arrived_is_given_up() {
         .world()
         .trouble("POST", ORDERS, Act::HangUp, times);
     screen.order(buy("AAPL", dec!(190), 1));
-    screen.wait_live(OrderState::Unknown);
+    screen.hear("주문 접수를 확인하지 못함");
     screen.hear("토스증권에 접수되지 않은 것을 확인했습니다");
-    screen.wait_live(OrderState::Rejected);
+    screen.wait("the end of it", |s| {
+        let mut all = s.store.orders.iter();
+        all.any(|o| o.state == OrderState::Rejected)
+    });
     assert_eq!(sent(&screen).len(), 1 + times);
     // The same order is possible again, as a new one.
     screen.order(buy("AAPL", dec!(190), 1));
@@ -596,6 +602,25 @@ fn a_cancellation_that_the_exchange_refuses_later_is_told() {
 }
 
 #[test]
+fn a_list_from_before_doesnt_end_a_cancellation() {
+    let screen = Screen::live();
+    let mut world = screen.server.world();
+    let before = world.calls("GET", ORDERS).len();
+    let gate = Arc::new(AtomicBool::new(false));
+    world.trouble("GET", ORDERS, Act::Late(gate.clone()), 1);
+    drop(world);
+    screen.send(Command::Refresh);
+    screen.server.wait("a list without the order", |w| {
+        w.calls("GET", ORDERS).len() > before
+    });
+    stubborn(&screen);
+    screen.send(Command::StopAll);
+    screen.hear("실거래 주문 1건의 취소를 요청했습니다");
+    gate.store(true, Ordering::Relaxed);
+    screen.hear("거래소가 취소를 받아들이지 않아");
+}
+
+#[test]
 fn a_cancellation_may_take_its_time() {
     let screen = Screen::live();
     let id = stubborn(&screen);
@@ -711,12 +736,14 @@ fn an_unknown_order_is_canceled_as_soon_as_it_turns_up_after_a_stop() {
     let times = 1 + screen.pace.resend.len();
     let mut world = screen.server.world();
     world.trouble("POST", ORDERS, Act::DoAndHangUp, times);
-    world.trouble("GET", ORDERS, Act::Say(500, refusal("internal-error")), 12);
+    let blocked = Act::Say(500, refusal("internal-error"));
+    world.trouble("GET", ORDERS, blocked, usize::MAX);
     drop(world);
     screen.order(buy("AAPL", dec!(190), 1));
     screen.wait_live(OrderState::Unknown);
     screen.send(Command::StopAll);
     screen.hear("확인하지 못한 주문 1건은 접수된 것으로 확인되면 바로 취소합니다");
+    screen.server.world().calm();
     screen
         .server
         .wait("the cancellation", |w| w.orders[0].status == "CANCELED");

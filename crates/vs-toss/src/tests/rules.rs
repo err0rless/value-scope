@@ -292,10 +292,11 @@ fn a_rule_without_an_answer_is_found_in_the_list() {
             .world()
             .trouble("POST", path, Act::DoAndHangUp, times);
         // The list can't be read at first.
+        let blocked = Act::Page(502);
         screen
             .server
             .world()
-            .trouble("GET", path, Act::Page(502), 9);
+            .trouble("GET", path, blocked, usize::MAX);
         screen.send(Command::CreateRule(draft));
         screen.hear("다시 만들지 말고");
         let id = screen.wait_rule("어디", RuleState::Watching).id;
@@ -305,6 +306,7 @@ fn a_rule_without_an_answer_is_found_in_the_list() {
         // And no second one in its place.
         screen.send(Command::CreateRule(dip("또", dec!(180))));
         screen.hear("규칙을 만들지 않음: 이 종목에 등록 여부를 확인하지 못한 규칙이 있습니다");
+        screen.server.world().calm();
         screen.hear("규칙 확인: '어디': 등록된 것을 확인했습니다");
         assert_eq!(sent(&screen, path).len(), times);
         screen.rest();
@@ -745,6 +747,54 @@ fn stopping_everything_takes_the_rules_back() {
         .collect();
     assert_eq!(left, [&json!(stuck), &json!("theirs")]);
     assert_eq!(world.strategies[0]["status"], "DELETED");
+}
+
+#[test]
+fn a_rule_on_its_way_is_taken_back_when_everything_stops() {
+    let screen = Screen::live();
+    let slow = Act::Wait(Duration::from_millis(150));
+    screen.server.world().trouble("POST", CONDITIONALS, slow, 1);
+    screen.send(Command::CreateRule(dip("가는 중", dec!(190))));
+    screen
+        .server
+        .wait("the rule", |w| !w.calls("POST", CONDITIONALS).is_empty());
+    screen.send(Command::StopAll);
+    screen.hear("규칙 '가는 중'은(는) 등록된 것으로 확인되면 바로 해제합니다");
+    screen.wait_rule("가는 중", RuleState::Paused);
+    assert!(screen.server.world().conditionals.is_empty());
+    assert_eq!(deleted(&screen, CONDITIONALS), 1);
+}
+
+#[test]
+fn an_unknown_rule_is_deleted_as_soon_as_it_turns_up_after_a_stop() {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let mut world = screen.server.world();
+    world.trouble("POST", CONDITIONALS, Act::DoAndHangUp, times);
+    world.trouble("GET", CONDITIONALS, Act::Page(502), usize::MAX);
+    drop(world);
+    screen.send(Command::CreateRule(dip("모름", dec!(190))));
+    screen.hear("규칙 등록을 확인하지 못함");
+    screen.send(Command::StopAll);
+    screen.hear("규칙 '모름'은(는) 등록된 것으로 확인되면 바로 해제합니다");
+    screen.server.world().calm();
+    screen.wait_rule("모름", RuleState::Paused);
+    assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
+fn a_rule_that_the_broker_has_paused_goes_as_well_when_everything_stops() {
+    let screen = Screen::live();
+    create(&screen, dip("정지", dec!(190)));
+    screen.server.world().conditionals[0]["status"] = json!("PAUSED");
+    screen.wait_rule("정지", RuleState::Paused);
+    screen.send(Command::StopAll);
+    screen.hear("토스증권에 등록한 규칙 1개를 해제했습니다");
+    assert!(screen.server.world().conditionals.is_empty());
+    screen.wait("the end", |s| {
+        let rule = s.rule("정지").unwrap();
+        rule.history[0].text == "전체 중지로 등록을 해제했습니다."
+    });
 }
 
 #[test]

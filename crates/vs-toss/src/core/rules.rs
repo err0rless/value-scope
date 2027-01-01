@@ -1142,8 +1142,12 @@ impl Core {
     /// Takes all rules of this app back from the broker.
     pub(super) fn stop_rules(&mut self, tally: &Shared, now: Time) {
         let client = self.connected_client();
-        let active = self.kept.iter();
-        let active = active.filter(|k| k.rule.state == RuleState::Watching);
+        let active = self.kept.iter().filter(|k| match k.rule.state {
+            RuleState::Watching => true,
+            // One that the broker has paused can be started again in its app.
+            RuleState::Paused => k.remote.is_some(),
+            _ => false,
+        });
         for kept in active.cloned().collect::<Vec<_>>() {
             let id = kept.rule.id.clone();
             let text = format!("규칙 {}", title(&kept.rule.draft));
@@ -1153,7 +1157,13 @@ impl Core {
                 }
                 let unwanted = |e: &mut Entry| e.is_unwanted = e.fate == Fate::Unknown;
                 self.journal.change(&kept.key, now, unwanted);
-                whole(tally).failed(text);
+                match kept.remote {
+                    Some(_) => whole(tally).failed(text),
+                    None => whole(tally).note(format!(
+                        "{text}은(는) 등록된 것으로 확인되면 바로 해제합니다. 토스증권 앱에서도 \
+                         확인해 주세요."
+                    )),
+                }
                 continue;
             };
             whole(tally).expect();

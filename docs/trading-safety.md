@@ -25,7 +25,7 @@ The app can spend real money. These rules come before convenience, speed and loo
 
 **The journal.** Everything that may reach the broker is written to two files before it is sent, and isn't sent if that fails. If both are damaged, nobody knows what was spent, and live orders are blocked until the next 8:00.
 
-**Stopping.** Orders that are on their way or whose answer was lost are canceled as soon as they turn up. A cancellation is only a request: if the exchange refuses it later, the order is shown as open again and the user is told. Orders and rules that were made elsewhere stay, and the app says how many there are.
+**Stopping.** Orders and rules that are on their way or whose answer was lost are taken back as soon as they turn up. Rules that the broker has paused go as well, as its app could start them again. A cancellation is only a request: if the exchange refuses it later, the order is shown as open again and the user is told. Orders and rules that were made elsewhere stay, and the app says how many there are.
 
 **Pausing.** The API can't pause a rule. So the app deletes it at the broker and keeps it. To start it again is to register it anew, with all checks and only in live mode.
 

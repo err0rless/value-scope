@@ -973,7 +973,8 @@ impl Core {
             };
             let mut open = all.iter().filter(|o| o.state.is_open());
             let Some(order) = open.find(|o| o.id == *id) else {
-                return false;
+                // A list from before may have missed it.
+                return asked < since;
             };
             let is_refused = order.state != OrderState::Canceling && asked - since > limit;
             if is_refused {
