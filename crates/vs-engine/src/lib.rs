@@ -120,7 +120,7 @@ impl Service for Engine {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use vs_core::{AiState, AiTask, sample};
+    use vs_core::{AiState, AiTask, Symbol, sample};
 
     use super::*;
 
@@ -169,5 +169,87 @@ mod tests {
         drop(engine);
         assert!(alive.upgrade().is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// From the SEC to an answer in Korean. Both tools use the plan of whoever runs it, and
+    /// `VS_SEC_CONTACT` is the address the SEC asks for:
+    /// `cargo test -p vs-engine american -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet and the real tools"]
+    fn american_filings_are_explained() {
+        let contact = std::env::var("VS_SEC_CONTACT").unwrap();
+        let stocks = std::env::var("VS_STOCKS").unwrap_or("AAPL NVDA KULR".into());
+        let dir = std::env::temp_dir().join(format!("value-scope-us-{}", std::process::id()));
+        let settings = Settings {
+            dir: dir.clone(),
+            dart_key: None,
+            keep_key: Box::new(|_| Ok(())),
+        };
+        let engine = Engine::start(settings, |_| Box::new(|_| {}), || {});
+        engine.send(Command::SetSecContact(contact));
+        let wait = |done: &mut dyn FnMut(Event) -> bool| {
+            let started = Instant::now();
+            loop {
+                assert!(started.elapsed() < Duration::from_secs(240), "too slow");
+                // Not `any`, which would drop the events after the one it looks for.
+                let is_done = engine.poll().into_iter().fold(false, |d, e| done(e) || d);
+                if is_done {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut asked = Vec::new();
+        for symbol in stocks.split(' ').map(Symbol::new) {
+            engine.send(Command::Open(symbol.clone()));
+            let mut found = Vec::new();
+            wait(&mut |event| match event {
+                Event::Filings(of, filings) if of == symbol => {
+                    found = filings;
+                    true
+                }
+                _ => false,
+            });
+            println!("{symbol}: {} filings", found.len());
+            for forms in [&["10-Q", "10-K"][..], &["8-K", "6-K"]] {
+                let is_wanted = |f: &&vs_core::Filing| {
+                    let form = f.form.as_deref().unwrap_or_default();
+                    forms.contains(&form)
+                };
+                if let Some(filing) = found.iter().find(is_wanted) {
+                    println!("  {:?} {} {}", filing.form, filing.date, filing.title);
+                    asked.push((symbol.clone(), filing.id.clone()));
+                }
+            }
+        }
+        assert!(!asked.is_empty());
+        let mut failed = 0;
+        for (n, tool) in vs_core::AiTool::ALL.into_iter().enumerate() {
+            engine.send(Command::SetAi(vs_core::AiSettings {
+                tool: Some(tool),
+                shares_amounts: false,
+            }));
+            let first = n as u64 * 100;
+            for (id, (symbol, filing)) in (first..).zip(&asked) {
+                engine.send(Command::AskAi(
+                    id,
+                    AiTask::Filing(symbol.clone(), filing.clone()),
+                ));
+            }
+            let (started, mut left) = (Instant::now(), asked.len());
+            wait(&mut |event| {
+                if let Event::Ai(job) = event
+                    && job.state != AiState::Working
+                {
+                    println!("{tool:?} {:?} {job:#?}", started.elapsed());
+                    failed += usize::from(!matches!(job.state, AiState::Done(_)));
+                    left -= 1;
+                }
+                left == 0
+            });
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(failed, 0);
     }
 }

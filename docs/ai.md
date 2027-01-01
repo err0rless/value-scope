@@ -38,4 +38,5 @@ Documents on `www.sec.gov` need the contact address of the user, see [data-sourc
 
 ```sh
 cargo test -p vs-ai real -- --ignored --nocapture   # asks both tools and uses the plan of whoever runs it
+cargo test -p vs-engine american -- --ignored --nocapture   # the same with filings from the SEC, needs VS_SEC_CONTACT
 ```
