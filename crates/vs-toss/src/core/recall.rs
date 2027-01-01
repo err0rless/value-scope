@@ -100,7 +100,8 @@ pub enum Left {
     Gone,
     /// It has ended by itself. What came of it is written down and told.
     Ended,
-    /// It is ordering at this moment. What comes of it is in the next lists.
+    /// It is ordering at this moment, or finding out whether it has to, so it is still there.
+    /// What comes of it is in the next lists.
     Ordering,
     /// It is gone, but it may have ordered something just before. That is looked for.
     Unclear,
@@ -177,18 +178,20 @@ fn part(client: &Client, remote: &Remote, account: i64) -> Parting {
         let sight = runs.map_or(Sight::None, |v| Sight::Runs(read_runs(&v)));
         return Parting { undone, sight };
     }
-    let (page, mut sight, mut tries) = (remote.page(account), Sight::None, 0);
+    let page = remote.page(account);
+    // Only once, as the deletion must not wait long for it.
+    let look = || match client.repeat(&page, 0) {
+        Ok(v) => match read_conditional(&v, |_| None) {
+            Some(last) => Sight::Last(last.into()),
+            None => Sight::None,
+        },
+        Err(failure) if remote.is_missing(&failure) => Sight::Missing,
+        Err(_) => Sight::None,
+    };
+    let (mut sight, mut tries) = (Sight::None, 0);
     let undone = undo(client, &deletion, || {
         loop {
-            // Only once, as the deletion must not wait long for it.
-            sight = match client.repeat(&page, 0) {
-                Ok(v) => match read_conditional(&v, |_| None) {
-                    Some(last) => Sight::Last(last.into()),
-                    None => Sight::None,
-                },
-                Err(failure) if remote.is_missing(&failure) => Sight::Missing,
-                Err(_) => Sight::None,
-            };
+            sight = look();
             let Sight::Last(last) = &sight else {
                 return false;
             };
@@ -199,6 +202,11 @@ fn part(client: &Client, remote: &Remote, account: i64) -> Parting {
             }
         }
     });
+    // Either it has ended by itself, and its page says how. Or a request whose answer was lost
+    // has deleted it, and it has no page any more.
+    if let Undone::Over(_) = undone {
+        sight = look();
+    }
     Parting { undone, sight }
 }
 
@@ -425,8 +433,7 @@ impl Core {
                     false => Left::Gone,
                 }
             }
-            // It was still there a moment ago. Either it has just ended by itself, or it was
-            // deleted by a request whose answer was lost.
+            // That contradicts itself, so nobody knows.
             (_, Sight::Last(_), Undone::Over(_)) | (_, Sight::None, _) => {
                 self.start_trace(id, None, false)
             }
@@ -465,20 +472,27 @@ impl Core {
         self.inform("규칙 확인", &text);
     }
 
-    /// What the user has to know of a rule that is neither gone for sure nor still there.
-    pub(super) fn tell_left(&self, id: &str, left: &Left) {
+    /// What the user has to know of a rule that isn't simply gone. `undone` says that they didn't
+    /// get what they wanted.
+    pub(super) fn tell_left(&self, id: &str, undone: &str, left: &Left) {
         let Some(kept) = self.kept.iter().find(|k| k.rule.id == id) else {
             return;
         };
-        let text = match left {
-            Left::Ordering => "조건을 충족해 주문하는 중입니다. 주문되면 주문 내역에 표시합니다.",
-            Left::Unclear => {
-                "등록을 해제했습니다. 직전에 주문했는지 확인하고 있습니다. 확인되면 알려 드립니다."
+        let name = title(&kept.rule.draft);
+        match left {
+            Left::Failed(failure) => self.problem(undone, &format!("{name}: {}", failure.text())),
+            Left::Ordering => {
+                let text = "지금 실행 중이라 해제하지 못했습니다. 주문하면 주문 내역에 표시합니다. \
+                            계속 켜져 있으면 잠시 후 다시 시도해 주세요.";
+                self.problem(undone, &format!("{name}: {text}"));
             }
-            Left::Gone | Left::Ended | Left::Failed(_) => return,
-        };
-        let text = format!("{}: {text}", title(&kept.rule.draft));
-        self.inform("규칙 확인 중", &text);
+            Left::Unclear => {
+                let text = "등록을 해제했습니다. 직전에 주문했는지 확인하고 있습니다. 확인되면 알려 \
+                            드립니다.";
+                self.inform("규칙 확인 중", &format!("{name}: {text}"));
+            }
+            Left::Gone | Left::Ended => {}
+        }
     }
 
     /// Looks in the lists of orders for what rules have ordered just before they went.
@@ -559,7 +573,7 @@ impl Core {
                         "{text}은(는) 이미 끝났습니다. 낸 주문이 열려 있으면 취소합니다."
                     )),
                     Left::Ordering => tally.notes.push(format!(
-                        "{text}은(는) 주문하는 중입니다. 주문되면 바로 취소합니다."
+                        "{text}은(는) 지금 실행 중입니다. 끝나면 바로 해제하고, 주문했다면 취소합니다."
                     )),
                     Left::Unclear => tally.notes.push(format!(
                         "{text}은(는) 해제했고, 직전에 주문했는지 확인하고 있습니다. 주문했다면 \
@@ -708,7 +722,7 @@ impl Core {
         if tally.left > 0 {
             return;
         }
-        let mut text = String::from("모의투자로 전환하고 규칙을 멈췄습니다.");
+        let mut text = String::from("모의투자로 전환하고 모의 규칙을 멈췄습니다.");
         if tally.orders > 0 {
             text += &format!(" 실거래 주문 {}건의 취소를 요청했습니다.", tally.orders);
         }

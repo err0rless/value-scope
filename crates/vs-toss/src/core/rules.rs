@@ -717,8 +717,7 @@ impl Core {
         let key = id.to_owned();
         self.take_rule_back(client, id, move |core, left| match left {
             Left::Gone => core.let_go(&key, "토스증권에서 등록을 해제해 멈췄습니다."),
-            Left::Failed(failure) => core.problem(NOT_CHANGED, &failure.text()),
-            left => core.tell_left(&key, &left),
+            left => core.tell_left(&key, NOT_CHANGED, &left),
         });
     }
 
@@ -747,9 +746,8 @@ impl Core {
             let key = id.to_owned();
             return self.take_rule_back(client, id, move |core, left| match left {
                 Left::Gone => core.drop_rule(&key),
-                Left::Failed(failure) => core.problem(NOT_DELETED, &failure.text()),
                 // What it has ordered has to stay in sight.
-                left => core.tell_left(&key, &left),
+                left => core.tell_left(&key, NOT_DELETED, &left),
             });
         }
         if kept.rule.state == RuleState::Watching {
@@ -933,8 +931,7 @@ impl Core {
                     core.end_rule(&id, RuleState::Paused, "다시 등록하려고 해제했습니다.");
                     core.start_rule(draft, TradeMode::Live, old);
                 }
-                Left::Failed(failure) => core.problem(NOT_CHANGED, &failure.text()),
-                left => core.tell_left(&id, &left),
+                left => core.tell_left(&id, NOT_CHANGED, &left),
             });
         }
         let (now, key) = (self.now(), new_key());
@@ -1128,8 +1125,9 @@ impl Core {
             match left {
                 Left::Gone => core.let_go(&key, &why),
                 Left::Unclear => note(&mut kept.rule, now, why.clone()),
-                // It has ordered in the meantime, and the user hears of that.
-                Left::Ended | Left::Ordering => return core.tell_left(&key, &left),
+                // It has ordered in the meantime, and the user hears of that. Or it will be found
+                // again once its run is over.
+                Left::Ended | Left::Ordering => return,
                 Left::Failed(failure) => {
                     let text = format!(
                         "{name}: {} 이 규칙은 의도대로 작동하지 않을 수 있으니 토스증권 앱에서 \
@@ -1140,7 +1138,7 @@ impl Core {
                 }
             }
             core.problem("규칙이 멈춤", &format!("{name}: {why}"));
-            core.tell_left(&key, &left);
+            core.tell_left(&key, NOT_CHANGED, &left);
         });
     }
 

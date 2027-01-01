@@ -482,9 +482,126 @@ fn a_conditional_order_that_ends_between_two_requests_is_followed_in_the_orders(
     world.trouble("DELETE", CONDITIONALS, over, usize::MAX);
     drop(world);
     screen.send(Command::SetRuleActive(id, false));
-    screen.hear("규칙 확인 중: '그 사이'");
     wait_known(&screen, "그 사이");
     screen.wait_rule("그 사이", RuleState::Done);
+    // Its own page has told, so nobody had to search.
+    assert_eq!(count(&screen, "규칙 확인"), 0);
+}
+
+#[test]
+fn a_deletion_that_is_repeated_after_a_lost_answer_is_done() {
+    for (draft, path) in [
+        (dip("두 번째"), CONDITIONALS),
+        (cross("두 번째"), STRATEGIES),
+    ] {
+        let screen = Screen::live();
+        let id = create(&screen, draft);
+        // Until it has to be known everywhere.
+        for _ in 0..3 {
+            screen.rest();
+        }
+        let lost = Act::DoAndHangUp;
+        screen.server.world().trouble("DELETE", path, lost, 1);
+        screen.send(Command::SetRuleActive(id, false));
+        let rule = screen.wait_rule("두 번째", RuleState::Paused);
+        assert!(
+            rule.history[0].text.contains("등록을 해제해 멈췄습니다"),
+            "{rule:?}"
+        );
+        assert_eq!(count(&screen, "규칙 확인"), 0);
+    }
+}
+
+#[test]
+fn a_rule_that_is_ordering_at_a_stop_isnt_deleted_before_its_order_is_known() {
+    let screen = Screen::live();
+    create(&screen, dip("주문 중"));
+    after_a_look(&screen, CONDITIONALS);
+    let mut world = screen.server.world();
+    world.conditionals[0]["status"] = json!("ORDERING");
+    // Whoever deletes it now never learns of the order.
+    world.is_lenient = true;
+    drop(world);
+    screen.send(Command::StopAll);
+    screen.hear("규칙 '주문 중'은(는) 지금 실행 중입니다");
+    let mut world = screen.server.world();
+    assert_eq!(world.conditionals.len(), 1);
+    world.place("by-rule", at_limit());
+    world.conditionals[0]["status"] = json!("ORDERED");
+    world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
+    drop(world);
+    wait_canceled(&screen, "by-rule");
+    wait_known(&screen, "주문 중");
+    screen.wait_rule("주문 중", RuleState::Done);
+}
+
+/// Its strategy is being worked out at this moment, and nobody knows what comes of it.
+fn running(name: &str) -> (Screen, String, String) {
+    let screen = Screen::live();
+    let id = create(&screen, cross(name));
+    let strategy = id_of(&screen.server.world().strategies[0], "strategyId");
+    after_a_look(&screen, &format!("{STRATEGIES}/{strategy}/runs"));
+    let mut world = screen.server.world();
+    let run = run("RUNNING", json!([]));
+    world.runs.insert(strategy.clone(), vec![run]);
+    drop(world);
+    (screen, id, strategy)
+}
+
+#[test]
+fn a_rule_that_runs_while_it_is_paused_may_go_on() {
+    let (screen, id, strategy) = running("계산 중");
+    let busy = Act::Say(409, refusal("already-processing"));
+    let mut world = screen.server.world();
+    world.trouble("DELETE", STRATEGIES, busy, usize::MAX);
+    drop(world);
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    // Nothing is claimed that isn't known yet.
+    screen.hear("규칙을 바꾸지 않음: '계산 중': 지금 실행 중이라 해제하지 못했습니다");
+    assert_eq!(count(&screen, "조건을 충족"), 0);
+    let mut world = screen.server.world();
+    world.calm();
+    world
+        .runs
+        .insert(strategy, vec![run("NOT_TRIGGERED", json!([]))]);
+    drop(world);
+    for _ in 0..3 {
+        screen.rest();
+    }
+    screen.wait_rule("계산 중", RuleState::Watching);
+    screen.send(Command::SetRuleActive(id, false));
+    screen.wait_rule("계산 중", RuleState::Paused);
+}
+
+#[test]
+fn a_rule_that_runs_while_it_is_stopped_goes_in_the_end() {
+    let (screen, _, strategy) = running("계산 중");
+    let busy = Act::Say(409, refusal("already-processing"));
+    let mut world = screen.server.world();
+    world.trouble("DELETE", STRATEGIES, busy, usize::MAX);
+    drop(world);
+    screen.send(Command::StopAll);
+    screen.hear("규칙 '계산 중'은(는) 지금 실행 중입니다");
+    let mut world = screen.server.world();
+    world.calm();
+    world
+        .runs
+        .insert(strategy, vec![run("NOT_TRIGGERED", json!([]))]);
+    drop(world);
+    screen.server.wait("the deletion", is_gone);
+    screen.wait_rule("계산 중", RuleState::Paused);
+}
+
+#[test]
+fn a_rule_that_is_deleted_while_it_runs_is_followed_to_the_end() {
+    let (screen, id, strategy) = running("계산 중");
+    screen.send(Command::SetRuleActive(id, false));
+    screen.hear("규칙 확인 중: '계산 중': 등록을 해제했습니다");
+    let mut stopped = run("FAILED", json!([]));
+    stopped["reason"] = json!({"code": "STRATEGY_NOT_ACTIVE", "message": "활성 상태가 아닙니다."});
+    screen.server.world().runs.insert(strategy, vec![stopped]);
+    screen.hear("규칙 확인: '계산 중': 직전에 낸 주문이 없는 것을 확인했습니다");
+    screen.wait_rule("계산 중", RuleState::Paused);
 }
 
 #[test]
