@@ -116,9 +116,13 @@ impl RuleDraft {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuleTicket {
     pub mode: TradeMode,
+    /// What was asked about.
     pub draft: RuleDraft,
+    /// What the order is really made for: a purchase at the market price may get a limit, so that
+    /// it can't cost more than was agreed to.
+    pub price: OrderPrice,
     pub currency: Currency,
-    /// See [`RuleDraft::amounts`].
+    /// See [`RuleDraft::amounts`]. For the price above.
     pub amount: Option<Decimal>,
     pub profit_amount: Option<Decimal>,
     pub warnings: Vec<String>,

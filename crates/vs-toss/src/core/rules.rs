@@ -21,9 +21,9 @@ use super::recall::{Left, STOPPED, TRACING, Trace, Undone, Work, undo};
 use super::trade::{ARRIVAL, new_key};
 use super::{Core, RULES, Task};
 use crate::auto::{
-    Guard, Listed, Remote, Run, action, bad_rule, cap, is_over, live_warnings, met, met_daily,
-    needed, order_price, read_conditional, read_guard, read_runs, read_strategy, registration,
-    warnings, worth,
+    Guard, Listed, Remote, Run, action, bad_rule, cap, excess, is_open_ended, is_over,
+    live_warnings, met, met_daily, needed, order_price, read_conditional, read_guard, read_runs,
+    read_strategy, registration, warnings, worth,
 };
 use crate::check::{noticed, over_limits};
 use crate::client::{Call, Client};
@@ -164,7 +164,7 @@ pub struct Registry {
     shown: Option<Shown>,
 }
 
-/// What a confirmation has named of a daily rule.
+/// What a confirmation has named.
 struct Shown {
     draft: RuleDraft,
     held: Decimal,
@@ -176,13 +176,17 @@ struct Terms {
     client: Arc<Client>,
     account: i64,
     name: String,
+    /// As it is sent: a purchase at the market price of a price rule gets a limit.
+    draft: RuleDraft,
     /// Shares in the account now.
     held: Decimal,
-    /// The highest price at which it buys, if it doesn't have a limit anyway.
+    /// The highest price at which it buys, if the user hasn't named a limit.
     cap: Option<Decimal>,
     rate: Decimal,
     /// What its order comes to at most.
     won: Decimal,
+    /// What the limits allow for it.
+    most: Decimal,
 }
 
 impl Registry {
@@ -408,7 +412,28 @@ impl Core {
                 kept.rule.draft.add_profit_limit();
             }
         }
+        self.tell_open_ended();
         self.stale.rules = true;
+    }
+
+    /// Older versions have registered purchases at the market price without a limit. The user hears
+    /// once which ones may cost more than the limits allow.
+    fn tell_open_ended(&mut self) {
+        const WHY: &str = "시장가로 등록되어 있어 한도보다 많은 금액으로 살 수 있습니다. 멈췄다가 \
+                           다시 켜면 상한이 있는 지정가로 바뀝니다.";
+        let (now, mut names) = (self.now(), Vec::new());
+        let open = self.kept.iter_mut().filter(|k| k.is_open());
+        for kept in open.filter(|k| !k.rule.draft.trigger.is_daily()) {
+            let was_told = kept.rule.history.iter().any(|e| e.text == WHY);
+            if is_open_ended(&kept.rule.draft) && !was_told {
+                note(&mut kept.rule, now, WHY);
+                names.push(title(&kept.rule.draft));
+            }
+        }
+        if !names.is_empty() {
+            self.keep_rules();
+            self.problem("규칙 확인", &format!("{}: {WHY}", names.join(", ")));
+        }
     }
 
     pub(super) fn keep_rules(&mut self) {
@@ -527,12 +552,16 @@ impl Core {
             Some(look) => look.trouble.clone(),
             None => (!self.is_sample).then(|| self.no_connection()),
         };
-        let (mut notes, mut shown) = (Vec::new(), None);
+        let price = self.market.quotes.get(&draft.symbol).map(|q| q.price);
+        let (mut notes, mut shown, mut sent) = (Vec::new(), None, draft.clone());
         let why = trouble.or_else(|| match (mode, &look) {
             (TradeMode::Live, Some(look)) => match self.terms(&draft, look, None, None) {
-                Ok(Terms { held, cap, .. }) => {
+                Ok(terms) => {
+                    let (held, cap) = (terms.held, terms.cap);
                     let others = self.daily_rules(&draft.symbol).count();
                     notes = live_warnings(&draft, held, cap, others);
+                    notes.extend(excess(&draft, terms.won, terms.most));
+                    sent = terms.draft;
                     let draft = draft.clone();
                     shown = Some(Shown { draft, held, cap });
                     None
@@ -545,21 +574,21 @@ impl Core {
                 self.bad_start(&draft, Some(held), false)
             }
         });
-        self.registry.shown = shown.filter(|s| s.draft.trigger.is_daily());
-        let price = self.market.quotes.get(&draft.symbol).map(|q| q.price);
-        let (amount, profit_amount) = draft.amounts(price);
+        self.registry.shown = shown;
+        let (amount, profit_amount) = sent.amounts(price);
         let notices = match &look {
             Some(look) => look.notices.as_deref(),
             None => Some(&[][..]),
         };
         self.tell(Event::RuleTicket(Box::new(RuleTicket {
             mode,
+            price: sent.price,
             currency: draft.symbol.country().currency(),
             amount,
             profit_amount,
             warnings: noticed(notices)
                 .into_iter()
-                .chain(warnings(&draft))
+                .chain(warnings(&sent))
                 .chain(notes)
                 .collect(),
             blocks: why.into_iter().collect(),
@@ -893,15 +922,23 @@ impl Core {
             return Err(why);
         }
         // What the limits have left for a price that rises until the rule orders.
-        let most = limits.per_day - usage.amount - reserved.amount;
+        let most = match draft.side {
+            Side::Buy => limits.per_day - usage.amount - reserved.amount,
+            Side::Sell => limits.per_order,
+        };
         let most = most.min(limits.per_order).min(LARGE - Decimal::ONE);
         let scale = self.market.scale(&draft.symbol);
         let cap = price.zip(scale).and_then(|(price, scale)| {
             let most = most.checked_div(rate)?;
-            let cap = cap(draft, price, most, scale)?;
+            let cap = cap(draft, price, most, scale, look.range.0)?;
             Some(highest.map_or(cap, |highest| highest.min(cap)))
         });
-        let won = match cap.and_then(|cap| worth(draft, Some(cap))) {
+        let mut draft = draft.clone();
+        if let (Some(cap), false) = (cap, draft.trigger.is_daily()) {
+            // The broker takes no other condition for the order.
+            draft.price = OrderPrice::Limit(cap);
+        }
+        let won = match cap.and_then(|cap| worth(&draft, Some(cap))) {
             Some(amount) => amount.saturating_mul(rate).ceil().min(most),
             None => won,
         };
@@ -909,10 +946,12 @@ impl Core {
             client,
             account,
             name: self.market.name(&draft.symbol),
+            draft,
             held: look.held.unwrap_or_default(),
             cap,
             rate,
             won,
+            most,
         })
     }
 
@@ -926,10 +965,11 @@ impl Core {
         {
             return;
         }
+        let is_daily = draft.trigger.is_daily();
         let shown = self.registry.shown.as_ref().filter(|s| s.draft == draft);
         let terms = self.terms(&draft, look, shown.and_then(|s| s.cap), old.as_deref());
         let terms = match (terms, shown) {
-            (Ok(terms), Some(shown)) if terms.held != shown.held => Err(format!(
+            (Ok(terms), Some(shown)) if is_daily && terms.held != shown.held => Err(format!(
                 "확인하는 사이에 보유 수량이 {}주에서 {}주로 바뀌었습니다. 다시 확인해 주세요.",
                 wire::grouped(shown.held),
                 wire::grouped(terms.held)
@@ -960,7 +1000,7 @@ impl Core {
                 left => core.tell_left(&id, NOT_CHANGED, &left),
             });
         }
-        let (now, key) = (self.now(), new_key());
+        let (now, key, draft) = (self.now(), new_key(), terms.draft);
         let id = old.unwrap_or_else(|| format!("l-{}", &key[3..19]));
         let worth = match draft.side {
             Side::Buy => terms.won,
@@ -1016,10 +1056,11 @@ impl Core {
         let guard = Guard::new(terms.held, terms.cap);
         if let Some(kept) = self.kept_rule(&id) {
             kept.rule.state = RuleState::Watching;
+            kept.rule.draft = draft.clone();
             kept.key = key.clone();
             kept.worth = worth;
             kept.held = Some(terms.held);
-            kept.guard = draft.trigger.is_daily().then_some(guard);
+            kept.guard = is_daily.then_some(guard);
             kept.blocked = None;
             kept.since = None;
             kept.idle = None;

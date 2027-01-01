@@ -132,6 +132,7 @@ impl Engine {
         RuleTicket {
             mode: TradeMode::Live,
             draft: draft.clone(),
+            price: draft.price,
             currency: draft.symbol.country().currency(),
             amount,
             profit_amount,

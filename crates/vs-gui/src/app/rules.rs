@@ -147,6 +147,8 @@ impl Proposal {
     /// The answer may be to a question that nobody asks any more.
     pub fn take(&mut self, ticket: RuleTicket) {
         if self.ticket.is_none() && ticket.draft == self.draft {
+            // What starts is what the broker gets, and the page says so.
+            self.draft.price = ticket.price;
             self.ticket = Some(ticket);
         }
     }
@@ -680,12 +682,7 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
         ] {
             point(ui, icon, &text);
         }
-        // The broker waits for the price at any time, but not with this kind of order.
-        let is_american = draft.symbol.country() == Country::Us;
-        if is_american && !draft.trigger.is_daily() && draft.price == OrderPrice::Market {
-            let text = "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.";
-            point(ui, Icon::Info, text);
-        }
+        session_note(ui, draft);
     });
     let text = format!(
         "밀어서 {} 규칙 시작",
@@ -700,6 +697,17 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
         editor.confirming = Some(proposal);
     }
     stays
+}
+
+/// The broker waits for an American price at any time, but doesn't take every order at any time.
+/// Only sales are at the market price.
+fn session_note(ui: &mut Ui, draft: &RuleDraft) {
+    let is_american = draft.symbol.country() == Country::Us;
+    let is_market = (draft.side, draft.price) == (Side::Sell, OrderPrice::Market);
+    if is_american && is_market && !draft.trigger.is_daily() {
+        let text = "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.";
+        point(ui, Icon::Info, text);
+    }
 }
 
 /// A paused rule for real money goes on, which is as serious as a new one. Returns whether the

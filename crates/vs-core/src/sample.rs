@@ -1199,6 +1199,7 @@ impl Service for SampleService {
                 let (amount, profit_amount) = draft.amounts(price);
                 let ticket = RuleTicket {
                     mode: TradeMode::Paper,
+                    price: draft.price,
                     currency: draft.symbol.country().currency(),
                     amount,
                     profit_amount,

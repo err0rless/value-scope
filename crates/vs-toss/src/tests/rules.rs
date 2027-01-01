@@ -24,6 +24,14 @@ fn dip(name: &str, price: Decimal) -> RuleDraft {
     rule(name, "AAPL", Trigger::PriceAtMost(price), Side::Buy, 2)
 }
 
+/// A purchase at the market price as it is registered if the limits leave enough room.
+fn limited(draft: RuleDraft, price: Decimal) -> RuleDraft {
+    RuleDraft {
+        price: OrderPrice::Limit(price),
+        ..draft
+    }
+}
+
 fn cross(name: &str) -> RuleDraft {
     rule(name, "AAPL", GOLDEN, Side::Buy, 2)
 }
@@ -60,17 +68,23 @@ fn deleted(screen: &Screen, path: &str) -> usize {
         .count()
 }
 
-/// What `dip` and `cross` order.
+/// What `cross` orders.
 fn two_apples() -> Value {
     json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"})
+}
+
+/// What `dip` at 190 dollars orders.
+fn two_at_most() -> Value {
+    json!({"symbol": "AAPL", "side": "BUY", "orderType": "LIMIT", "price": "199.5",
+        "quantity": "2"})
 }
 
 /// The same as `dip` at 190 dollars, but made elsewhere.
 fn twin(id: &str, created: Time) -> Value {
     json!({"conditionalOrderId": id, "type": "SINGLE", "status": "WATCHING", "symbol": "AAPL",
-        "market": "US", "quantity": "2", "orderType": "MARKET", "expireDate": "2026-09-10",
+        "market": "US", "quantity": "2", "orderType": "LIMIT", "expireDate": "2026-09-10",
         "first": {"type": "STOP", "status": "WATCHING", "orderSide": "BUY",
-            "triggerPrice": "190", "orderPrice": null, "triggeredOrderId": null},
+            "triggerPrice": "190", "orderPrice": "199.5", "triggeredOrderId": null},
         "second": null, "createdAt": created.to_rfc3339()})
 }
 
@@ -150,18 +164,27 @@ fn a_rule_is_explained_before_it_is_made() {
     let draft = dip("싸게 사기", dec!(190));
     let ticket = screen.check_rule(draft.clone());
     assert_eq!((ticket.mode, &ticket.draft), (TradeMode::Live, &draft));
+    // At the limit that the order gets.
+    assert_eq!(ticket.price, OrderPrice::Limit(dec!(199.5)));
     assert_eq!(
         (ticket.amount, ticket.profit_amount),
-        (Some(dec!(380)), None)
+        (Some(dec!(399)), None)
     );
     assert_eq!(ticket.blocks, [""; 0]);
     let says = |text: &str| ticket.warnings.iter().any(|w| w.contains(text));
     assert!(says("투자 유의 사항: 투자경고"), "{ticket:?}");
-    assert!(says("시장가 주문은"), "{ticket:?}");
+    assert!(!says("시장가 주문은"), "{ticket:?}");
     let ticket = screen.check_rule(bracket("지키기"));
     let amounts = (ticket.amount, ticket.profit_amount);
     assert_eq!(amounts, (Some(dec!(1_780)), Some(dec!(2_290))));
     assert!(ticket.warnings.iter().any(|w| w.contains("다른 쪽은 취소")));
+    let rise = Trigger::PriceAtLeast(dec!(230));
+    let ticket = screen.check_rule(rule("팔기", "AAPL", rise, Side::Sell, 1));
+    assert_eq!(
+        (ticket.price, ticket.amount),
+        (OrderPrice::Market, Some(dec!(230)))
+    );
+    assert!(ticket.warnings.iter().any(|w| w.contains("시장가 주문은")));
     // Nobody may take what couldn't be asked for as nothing.
     let why = Act::Say(400, refusal("invalid-request"));
     let mut world = screen.server.world();
@@ -195,6 +218,8 @@ fn a_rule_is_explained_before_it_is_made() {
 #[test]
 fn a_rule_about_the_price_is_a_conditional_order() {
     let screen = Screen::live();
+    let rise = Trigger::PriceAtLeast(dec!(230));
+    let sale = rule("비싸게 팔기", "AAPL", rise, Side::Sell, 1);
     let id = create(&screen, dip("싸게 사기", dec!(190.50)));
     // They go on without this app, and the user is told.
     assert!(
@@ -202,15 +227,16 @@ fn a_rule_about_the_price_is_a_conditional_order() {
             .seen()
             .has_told("앱을 꺼도 토스증권에서 계속 작동합니다")
     );
-    assert!(screen.seen().has_told("정규장이 아닐 때"));
+    assert!(!screen.seen().has_told("정규장이 아닐 때"));
     let all = sent(&screen, CONDITIONALS);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].account, Some(ACCOUNT.to_string()));
     let key = all[0].body["clientOrderId"].clone();
+    // "At the market price" is a little more than the price that starts it at most.
     let expected = json!({"clientOrderId": key, "symbol": "AAPL", "type": "SINGLE",
-        "quantity": "2", "orderType": "MARKET", "expireDate": "2026-09-10",
+        "quantity": "2", "orderType": "LIMIT", "expireDate": "2026-09-10",
         "confirmHighValueOrder": false,
-        "first": {"orderSide": "BUY", "triggerPrice": "190.5"}});
+        "first": {"orderSide": "BUY", "triggerPrice": "190.5", "orderPrice": "200.02"}});
     assert_eq!(all[0].body, expected);
     let seen = screen.seen();
     let rule = seen.rule("싸게 사기").unwrap();
@@ -224,6 +250,150 @@ fn a_rule_about_the_price_is_a_conditional_order() {
     drop(seen);
     screen.rest();
     assert_eq!(screen.seen().store.rules.len(), 1);
+    // A sale has no limit, and the broker doesn't take it at any time.
+    create(&screen, sale);
+    screen.hear("정규장이 아닐 때 조건을 충족하면 시장가 주문이 거부될 수 있습니다");
+    let body = &sent(&screen, CONDITIONALS)[1].body;
+    assert_eq!(body["orderType"], "MARKET");
+    assert_eq!(
+        body["first"],
+        json!({"orderSide": "SELL", "triggerPrice": "230"})
+    );
+}
+
+/// A price can jump far above the one that starts a rule, and nobody asks the app then.
+#[test]
+fn a_purchase_at_the_market_price_gets_a_limit_that_fits_the_limits() {
+    let screen = Screen::connected();
+    screen.go_live(600_000, 2_000_000, 50);
+    let rise = |quantity| {
+        let trigger = Trigger::PriceAtLeast(dec!(205));
+        rule("돌파", "AAPL", trigger, Side::Buy, quantity)
+    };
+    for (quantity, limit) in [(1, dec!(215.25)), (2, dec!(211.40))] {
+        let ticket = screen.check_rule(rise(quantity));
+        assert_eq!(ticket.price, OrderPrice::Limit(limit));
+        assert_eq!(ticket.amount, Some(limit * Decimal::from(quantity)));
+        let text = format!(
+            "금액이 한도를 넘지 않도록, 시장가 대신 ${limit:.2}의 지정가로 주문합니다. 가격이 \
+             그보다 높으면 체결되지 않을 수 있고"
+        );
+        assert!(
+            ticket.warnings.iter().any(|w| w.contains(&text)),
+            "{ticket:?}"
+        );
+        assert_eq!(ticket.blocks, [""; 0]);
+    }
+    create(&screen, rise(2));
+    let body = sent(&screen, CONDITIONALS).remove(0).body;
+    assert_eq!(body["orderType"], "LIMIT");
+    assert_eq!(
+        body["first"],
+        json!({"orderSide": "BUY", "triggerPrice": "205", "orderPrice": "211.4"})
+    );
+    // It is shown as what it is, and all of it is kept free.
+    let rule = screen.wait_rule("돌파", RuleState::Watching);
+    assert_eq!(rule.draft, limited(rise(2), dec!(211.40)));
+    let ticket = screen.check(buy("NVDA", dec!(150), 9));
+    assert!(
+        ticket.blocks[1].contains("켜 둔 규칙 몫 약 594,034원"),
+        "{ticket:?}"
+    );
+}
+
+#[test]
+fn a_purchase_starts_with_the_limit_that_its_confirmation_has_named() {
+    let screen = Screen::connected();
+    screen.go_live(600_000, 2_000_000, 50);
+    let rise = Trigger::PriceAtLeast(dec!(205));
+    let draft = rule("돌파", "AAPL", rise, Side::Buy, 2);
+    let ticket = screen.check_rule(draft.clone());
+    assert_eq!(ticket.price, OrderPrice::Limit(dec!(211.40)));
+    // More would be allowed by now.
+    screen.send(Command::SetLimits(Limits {
+        per_order: won(50_000_000),
+        per_day: won(50_000_000),
+        orders_per_day: 50,
+    }));
+    create(&screen, draft);
+    let body = sent(&screen, CONDITIONALS).remove(0).body;
+    assert_eq!(body["first"]["orderPrice"], "211.4");
+}
+
+#[test]
+fn a_purchase_of_an_older_version_gets_a_limit_with_its_next_registration() {
+    const WHY: &str = "규칙 확인: '옛 규칙': 시장가로 등록되어 있어 한도보다 많은 금액으로 살 수 \
+                       있습니다. 멈췄다가 다시 켜면 상한이 있는 지정가로 바뀝니다";
+    let mut screen = Screen::live();
+    let id = create(&screen, dip("옛 규칙", dec!(190)));
+    create(&screen, dip("새 규칙", dec!(180)));
+    screen.stop();
+    let file = screen.dir.join("rules.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept[0]["rule"]["draft"]["price"] = json!("Market");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let mut world = screen.server.world();
+    world.conditionals[0]["orderType"] = json!("MARKET");
+    world.conditionals[0]["first"]["orderPrice"] = Value::Null;
+    drop(world);
+    // The user hears of it once, and it goes on.
+    screen.connect();
+    screen.hear(WHY);
+    assert!(has_history(&screen, "옛 규칙", "시장가로 등록되어 있어"));
+    screen.stop();
+    screen.connect();
+    screen.wait_rule("옛 규칙", RuleState::Watching);
+    screen.rest();
+    assert!(!screen.seen().has_told("시장가로 등록되어"));
+    screen.go_live(50_000_000, 50_000_000, 9);
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    screen.wait_rule("옛 규칙", RuleState::Paused);
+    screen.send(Command::SetRuleActive(id, true));
+    screen.hear("규칙 등록: '옛 규칙'");
+    let body = sent(&screen, CONDITIONALS).remove(2).body;
+    assert_eq!(body["first"]["orderPrice"], "199.5");
+    let rule = screen.wait_rule("옛 규칙", RuleState::Watching);
+    assert_eq!(rule.draft, limited(dip("옛 규칙", dec!(190)), dec!(199.5)));
+}
+
+/// What is sold has no highest price, and the limits are in won.
+#[test]
+fn a_rule_that_may_still_go_beyond_the_limits_says_so() {
+    let screen = Screen::connected();
+    // Ten shares for 230 dollars are 3,231,500 won.
+    let dead = Trigger::DeadCross { short: 2, long: 3 };
+    let sale = |trigger| rule("매도", "AAPL", trigger, Side::Sell, 10);
+    let rise = rule(
+        "매수",
+        "AAPL",
+        Trigger::PriceAtLeast(dec!(205)),
+        Side::Buy,
+        10,
+    );
+    let fixed = |draft: RuleDraft| limited(draft, dec!(230));
+    let sales = "가격이나 환율이 오르면 매도 금액이 한도를 넘을 수 있습니다";
+    let purchases = "환율이 오르면 매수 금액이 한도를 넘을 수 있습니다";
+    for (per_order, has_warning) in [(3_300_000, true), (5_000_000, false)] {
+        screen.go_live(per_order, 50_000_000, 50);
+        for (draft, text) in [
+            (sale(Trigger::PriceAtLeast(dec!(230))), sales),
+            (fixed(sale(Trigger::PriceAtLeast(dec!(230)))), sales),
+            (bracket("양쪽"), sales),
+            (sale(dead), sales),
+            (fixed(sale(dead)), sales),
+            (rise.clone(), purchases),
+            (fixed(rise.clone()), purchases),
+            (
+                fixed(rule("매수", "AAPL", GOLDEN, Side::Buy, 10)),
+                purchases,
+            ),
+        ] {
+            let ticket = screen.check_rule(draft.clone());
+            assert_eq!(ticket.blocks, [""; 0], "{draft:?}");
+            let told = ticket.warnings.iter().any(|w| w.contains(text));
+            assert_eq!(told, has_warning, "{draft:?}: {:?}", ticket.warnings);
+        }
+    }
 }
 
 /// Sells ten shares of Apple below 180 or above 230 dollars, each at a price of its own.
@@ -656,15 +826,15 @@ fn rules_that_are_larger_than_new_limits_are_named() {
     };
     // Higher ones, and lower ones that everything fits into.
     set(700_000, 1_000_000, 9);
-    set(540_000, 600_000, 2);
+    set(570_000, 600_000, 2);
     screen.rest();
     assert_eq!(count(), 0);
     set(100_000, 600_000, 2);
-    screen.hear("'큰 규칙'(약 539,239원)은 1회 한도보다 많이 주문할 수 있습니다");
+    screen.hear("'큰 규칙'(약 560,595원)은 1회 한도보다 많이 주문할 수 있습니다");
     assert!(!screen.seen().has_told("작은 규칙'(약"));
-    set(540_000, 500_000, 2);
-    screen.hear("켜 둔 규칙이 모두 주문하면 약 539,807원으로 하루 매수 한도를 넘습니다");
-    set(540_000, 600_000, 1);
+    set(570_000, 500_000, 2);
+    screen.hear("켜 둔 규칙이 모두 주문하면 약 561,186원으로 하루 매수 한도를 넘습니다");
+    set(570_000, 600_000, 1);
     screen.hear("켜 둔 규칙 2개가 모두 주문하면 하루 주문 횟수를 넘습니다");
     assert_eq!(count(), 3);
     screen.wait_rule("큰 규칙", RuleState::Watching);
@@ -673,7 +843,8 @@ fn rules_that_are_larger_than_new_limits_are_named() {
 #[test]
 fn what_rules_may_buy_is_kept_free_in_the_limits() {
     let screen = Screen::connected();
-    // Two shares at 190 dollars and one percent more are 539,240 won.
+    // Two shares at 190 dollars and one percent more are 539,239 won, and at the limit that they
+    // get 560,595.
     screen.go_live(600_000, 1_000_000, 3);
     create(&screen, dip("하나", dec!(190)));
     screen.send(Command::CreateRule(dip("둘", dec!(190))));
@@ -681,11 +852,11 @@ fn what_rules_may_buy_is_kept_free_in_the_limits() {
     assert!(
         screen
             .seen()
-            .has_told("이 주문 약 539,239원, 켜 둔 규칙 몫 약 539,239원입니다")
+            .has_told("이 주문 약 539,239원, 켜 둔 규칙 몫 약 560,595원입니다")
     );
     let ticket = screen.check(buy("NVDA", dec!(120), 3));
     assert!(
-        ticket.blocks[0].contains("켜 둔 규칙 몫 약 539,239원"),
+        ticket.blocks[0].contains("켜 둔 규칙 몫 약 560,595원"),
         "{ticket:?}"
     );
     // One more order of each kind fits into the number for a day.
@@ -932,13 +1103,17 @@ fn a_lost_rule_that_comes_back_a_little_different_has_to_be_checked() {
         screen.hear("나머지는 요청한 것과 달라 등록된 대로 표시하니 토스증권 앱에서 확인해 주세요");
         // It is shown as it is there, not as it was wanted.
         let rule = screen.wait_rule("달라짐", RuleState::Watching);
-        let trigger = match draft.trigger {
-            Trigger::PriceAtMost(_) => Trigger::PriceAtMost(dec!(189.5)),
-            other => other,
+        let (trigger, price) = match draft.trigger {
+            Trigger::PriceAtMost(_) => {
+                let limit = OrderPrice::Limit(dec!(199.5));
+                (Trigger::PriceAtMost(dec!(189.5)), limit)
+            }
+            other => (other, OrderPrice::Market),
         };
         let until = "2026-09-09".parse().unwrap();
         let there = RuleDraft {
             trigger,
+            price,
             until,
             ..draft
         };
@@ -1216,7 +1391,7 @@ fn one_rule_that_cant_be_read_doesnt_hide_the_others() {
     let id = gone["conditionalOrderId"].as_str().unwrap();
     let page = format!("{CONDITIONALS}/{id}");
     world.trouble("GET", &page, broken(), usize::MAX);
-    world.place("by-rule", two_apples());
+    world.place("by-rule", two_at_most());
     world.conditionals[0]["status"] = json!("COMPLETED");
     world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
     drop(world);
@@ -1278,7 +1453,7 @@ fn an_order_of_a_rule_is_followed_and_counted() {
     screen.go_live(600_000, 600_000, 9);
     create(&screen, dip("실행", dec!(190)));
     let mut world = screen.server.world();
-    world.place("by-rule", two_apples());
+    world.place("by-rule", two_at_most());
     world.conditionals[0]["status"] = json!("COMPLETED");
     world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
     drop(world);
@@ -1293,7 +1468,7 @@ fn an_order_of_a_rule_is_followed_and_counted() {
     assert!(ticket.blocks[0].contains("하루 매수 한도"), "{ticket:?}");
     assert!(!ticket.blocks[0].contains("켜 둔 규칙"), "{ticket:?}");
     screen.server.world().fill("by-rule", dec!(189.5));
-    screen.hear("체결: 종목 AAPL 매수 2주, 시장가: 2주, 평균 $189.50");
+    screen.hear("체결: 종목 AAPL 매수 2주, 지정가 $199.50: 2주, 평균 $189.50");
     let id = screen.seen().rule("실행").unwrap().id.clone();
     screen.send(Command::SetRuleActive(id.clone(), true));
     screen.hear("이미 끝난 규칙입니다");
@@ -1691,7 +1866,7 @@ fn an_order_of_a_rule_that_was_just_too_fast_is_canceled() {
     let screen = Screen::live();
     create(&screen, dip("찰나", dec!(190)));
     let mut world = screen.server.world();
-    world.place("too-fast", two_apples());
+    world.place("too-fast", two_at_most());
     world.conditionals[0]["status"] = json!("COMPLETED");
     world.conditionals[0]["first"]["triggeredOrderId"] = json!("too-fast");
     let gone = refusal("conditional-order-not-found");
@@ -1719,7 +1894,7 @@ fn rules_are_known_after_the_file_of_them_is_lost() {
     }
     screen.connect();
     let rule = screen.wait_rule("기억", RuleState::Watching);
-    assert_eq!(rule.draft, dip("기억", dec!(190)));
+    assert_eq!(rule.draft, limited(dip("기억", dec!(190)), dec!(199.5)));
     screen.rest();
     // It is still one of this app.
     assert_eq!(screen.seen().store.rules.len(), 1);

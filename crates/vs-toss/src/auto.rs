@@ -26,6 +26,13 @@ const MARGIN: Decimal = dec!(1.01);
 /// How far a daily rule that buys at the market price follows the one of its start. Its signal
 /// may come months later, and so much of the limits is kept free for it all the time.
 const ROOM: Decimal = dec!(1.3);
+/// How far above the price that starts it a purchase "at the market price" may go. Enough for an
+/// ordinary rise within seconds, while a Korean limit much higher would be above what the exchange
+/// takes on a day on which the price has risen a lot already.
+const LEEWAY: Decimal = dec!(1.05);
+/// How much a dollar may cost more until a rule orders, for what the user is told. A rule can wait
+/// for a year.
+const RATE_ROOM: Decimal = dec!(1.1);
 /// An RSI needs five times as many days.
 const LONGEST_RSI: u16 = 200;
 
@@ -201,8 +208,9 @@ pub fn warnings(draft: &RuleDraft) -> Vec<String> {
     }
 }
 
-/// What else is good to know before a rule starts at the broker. `held` and `cap` are what its
-/// strategy would check, and `others` is how many daily rules for the same stock there are.
+/// What else is good to know before a rule starts at the broker. `held` is what its strategy would
+/// check, `cap` the highest price at which it buys, and `others` is how many daily rules for the
+/// same stock there are.
 pub fn live_warnings(
     draft: &RuleDraft,
     held: Decimal,
@@ -210,6 +218,7 @@ pub fn live_warnings(
     others: usize,
 ) -> Vec<String> {
     let mut all = Vec::new();
+    let currency = draft.symbol.country().currency();
     if draft.trigger.is_daily() {
         all.push(format!(
             "보유 수량이 지금({}주)과 달라지면 이 규칙은 주문하지 않습니다. 직접 거래했거나 같은 \
@@ -224,14 +233,19 @@ pub fn live_warnings(
             );
         }
     }
-    if let Some(cap) = cap {
-        let currency = draft.symbol.country().currency();
-        all.push(format!(
+    match cap {
+        Some(cap) if draft.trigger.is_daily() => all.push(format!(
             "시장가라서 금액이 늘어날 수 있으므로, 실행할 때 현재가가 {} 이하일 때만 주문합니다. \
              금액은 최대 약 {}입니다.",
             money(cap, currency),
             money(draft.quantity.saturating_mul(cap), currency)
-        ));
+        )),
+        Some(cap) => all.push(format!(
+            "금액이 한도를 넘지 않도록, 시장가 대신 {}의 지정가로 주문합니다. 가격이 그보다 높으면 \
+             체결되지 않을 수 있고, 남은 주문은 그날이 지나면 취소됩니다.",
+            money(cap, currency)
+        )),
+        None => {}
     }
     if others > 0 {
         all.push(format!(
@@ -241,17 +255,53 @@ pub fn live_warnings(
     all
 }
 
-/// The highest price at which a daily rule still buys at the market price: never for more than
-/// `most`, and not far above the price of now. Nothing for all others. A limit is enough by
-/// itself, and a sale isn't held back by a good price.
-pub fn cap(draft: &RuleDraft, price: Decimal, most: Decimal, scale: Scale) -> Option<Decimal> {
-    let is_open = (draft.side, draft.price) == (Side::Buy, OrderPrice::Market);
-    if !is_open || !draft.trigger.is_daily() {
+/// Whether a rule buys at any price.
+pub fn is_open_ended(draft: &RuleDraft) -> bool {
+    (draft.side, draft.price) == (Side::Buy, OrderPrice::Market)
+}
+
+/// The highest price at which a rule still buys "at the market price": never for more than `most`,
+/// and not far above the price that starts it, which is about the one of now for a daily rule.
+/// Nothing for all others. A limit is enough by itself, and a sale isn't held back by a good price.
+/// `highest` is what the exchange takes today, if there is such a price.
+pub fn cap(
+    draft: &RuleDraft,
+    price: Decimal,
+    most: Decimal,
+    scale: Scale,
+    highest: Option<Decimal>,
+) -> Option<Decimal> {
+    if !is_open_ended(draft) {
         return None;
     }
     let fitting = most.checked_div(draft.quantity.saturating_mul(MARGIN))?;
-    let (below, _) = scale.around(fitting.min(price.saturating_mul(ROOM)));
-    Some(below.max(price))
+    let (start, top) = match draft.trigger {
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
+            let top = at.saturating_mul(LEEWAY);
+            let highest = highest.filter(|highest| at <= *highest);
+            (at, highest.map_or(top, |highest| highest.min(top)))
+        }
+        _ => (price, price.saturating_mul(ROOM)),
+    };
+    let (below, _) = scale.around(fitting.min(top));
+    Some(below.max(start))
+}
+
+/// Why the order of a rule may still come to more than the limits allow, as the broker doesn't ask
+/// this app when it makes it. `won` is what it comes to at most as far as anybody can say now, and
+/// `most` what the limits allow.
+pub fn excess(draft: &RuleDraft, won: Decimal, most: Decimal) -> Option<String> {
+    let (why, room) = match (draft.side, draft.symbol.country()) {
+        (Side::Sell, Country::Us) => ("가격이나 환율이 오르면", ROOM),
+        (Side::Sell, Country::Kr) => ("가격이 오르면", ROOM),
+        (Side::Buy, Country::Us) => ("환율이 오르면", RATE_ROOM),
+        (Side::Buy, Country::Kr) => return None,
+    };
+    let is_near = won.saturating_mul(room) > most;
+    is_near.then(|| {
+        let side = side_word(draft.side);
+        format!("{why} {side} 금액이 한도를 넘을 수 있습니다.")
+    })
 }
 
 fn limit_of(price: OrderPrice) -> Option<Decimal> {
@@ -1016,23 +1066,63 @@ mod tests {
         let rule = |trigger, side, price| draft("005930", trigger, side, price);
         let golden = rule(GOLDEN, Side::Buy, OrderPrice::Market);
         let korean = scale("005930");
-        let most = |rule: &RuleDraft, won| cap(rule, dec!(70_000), won, korean);
+        let most = |rule: &RuleDraft, won| cap(rule, dec!(70_000), won, korean, None);
         // Three of them and one percent more, in steps of a hundred won.
         assert_eq!(most(&golden, dec!(250_000)), Some(dec!(82_500)));
         assert_eq!(most(&golden, dec!(212_101)), Some(dec!(70_000)));
         assert_eq!(most(&golden, dec!(50_000_000)), Some(dec!(91_000)));
         let limited = OrderPrice::Limit(dec!(71_000));
+        let fall = Trigger::PriceAtMost(dec!(60_000));
         for other in [
             rule(GOLDEN, Side::Buy, limited),
             rule(GOLDEN, Side::Sell, OrderPrice::Market),
-            rule(
-                Trigger::PriceAtMost(dec!(60_000)),
-                Side::Buy,
-                OrderPrice::Market,
-            ),
+            rule(fall, Side::Buy, limited),
+            rule(fall, Side::Sell, OrderPrice::Market),
         ] {
             assert_eq!(most(&other, dec!(250_000)), None, "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_price_rule_buys_a_little_above_the_price_that_starts_it() {
+        let most = |trigger, won, highest| {
+            let rule = draft("005930", trigger, Side::Buy, OrderPrice::Market);
+            cap(&rule, dec!(70_000), won, scale("005930"), highest)
+        };
+        let fall = Trigger::PriceAtMost(dec!(60_000));
+        let rise = Trigger::PriceAtLeast(dec!(90_000));
+        let plenty = dec!(50_000_000);
+        assert_eq!(most(fall, plenty, None), Some(dec!(63_000)));
+        assert_eq!(most(rise, plenty, None), Some(dec!(94_500)));
+        // Three of them and one percent more.
+        assert_eq!(most(rise, dec!(280_000), None), Some(dec!(92_400)));
+        // The exchange takes nothing above the highest price of the day, as far as the rule can
+        // order on this day at all.
+        let highest = Some(dec!(91_000));
+        assert_eq!(most(rise, plenty, highest), Some(dec!(91_000)));
+        let later = Trigger::PriceAtLeast(dec!(100_000));
+        assert_eq!(most(later, plenty, highest), Some(dec!(105_000)));
+    }
+
+    #[test]
+    fn a_rule_that_may_go_beyond_the_limits_says_why() {
+        let rule = |symbol, side| {
+            let trigger = Trigger::PriceAtLeast(dec!(90_000));
+            draft(symbol, trigger, side, OrderPrice::Market)
+        };
+        let why = |rule: &RuleDraft, won| excess(rule, won, dec!(1_000_000)).unwrap_or_default();
+        let (korean, american) = (rule("005930", Side::Sell), rule("AAPL", Side::Sell));
+        assert_eq!(
+            why(&korean, dec!(800_000)),
+            "가격이 오르면 매도 금액이 한도를 넘을 수 있습니다."
+        );
+        assert!(why(&american, dec!(800_000)).starts_with("가격이나 환율이 오르면 매도"));
+        assert_eq!(why(&korean, dec!(700_000)), "");
+        // What is bought has a limit, but not one in won.
+        let (korean, american) = (rule("005930", Side::Buy), rule("AAPL", Side::Buy));
+        assert_eq!(why(&korean, dec!(1_000_000)), "");
+        assert!(why(&american, dec!(950_000)).starts_with("환율이 오르면 매수"));
+        assert_eq!(why(&american, dec!(900_000)), "");
     }
 
     #[test]

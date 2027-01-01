@@ -549,6 +549,37 @@ fn a_rule_is_checked_before_it_can_be_pulled() {
     );
 }
 
+/// The broker gets a limit for it. That is what the page says, and what starts.
+#[test]
+fn a_rule_that_buys_at_the_market_price_is_confirmed_with_its_limit() {
+    const SLIDE: &str = "밀어서 실제 매수 규칙 시작";
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
+    let sent = hand.sent();
+    let Some(Command::CheckRule(draft)) = sent.last() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    assert_eq!(draft.price, OrderPrice::Market);
+    let price = OrderPrice::Limit(dec!(170.25));
+    let ticket = RuleTicket {
+        price,
+        ..hand.engine.live_rule_ticket(draft)
+    };
+    hand.engine
+        .push(vs_core::Event::RuleTicket(Box::new(ticket)));
+    hand.rest();
+    let text = "$170.25에 지정가로 매수합니다.";
+    assert!(hand.texts().iter().any(|t| t.contains(text)));
+    hand.pull(SLIDE, 1.0);
+    hand.rest();
+    let expected = vs_core::RuleDraft {
+        price,
+        ..draft.clone()
+    };
+    assert_eq!(hand.sent().last(), Some(&Command::CreateRule(expected)));
+}
+
 #[test]
 fn a_rule_that_nobody_could_check_is_asked_about_again() {
     let mut hand = Hand::new(World::Live);
