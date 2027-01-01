@@ -52,7 +52,7 @@ const SOON: u32 = 3;
 const SETTLED: u32 = 120;
 const PAGES: usize = 10;
 const UNCLEAR: &str = "직전에 주문했는지 확인하고 있습니다. 확인된 뒤에 다시 시도해 주세요.";
-const DELETED: &str = "토스증권에서 삭제되어 멈췄습니다.";
+pub const DELETED: &str = "토스증권에서 삭제되어 멈췄습니다.";
 const LEAVING: &str = "토스증권에서 등록을 해제하는 중입니다. 잠시 후 다시 시도해 주세요.";
 /// Strategies whose rules are asked for in one go.
 const TREES: usize = 10;
@@ -93,6 +93,9 @@ pub struct Kept {
     /// It is being deleted at the broker.
     #[serde(skip)]
     pub is_leaving: bool,
+    /// This app has asked the broker to delete it, so nobody else did.
+    #[serde(default)]
+    pub is_asked: bool,
     /// The broker is making its order.
     #[serde(skip)]
     pub is_ordering: bool,
@@ -116,6 +119,22 @@ impl Kept {
     /// Something of it is at the broker, or may be, so it can still order.
     pub fn is_open(&self) -> bool {
         self.rule.state == RuleState::Watching || self.remote.is_some()
+    }
+
+    /// Somebody has deleted it elsewhere. They may have ordered the same by hand instead, so an
+    /// order that looks like its own can be theirs.
+    pub fn is_deleted_elsewhere(&self) -> bool {
+        self.trace.is_some() && !self.is_asked && !self.rule.draft.trigger.is_daily()
+    }
+
+    /// Whether the orders of both look the same.
+    pub fn orders_like(&self, other: &Self) -> bool {
+        let of = |k: &Self| {
+            let draft = &k.rule.draft;
+            let what = (draft.symbol.clone(), draft.side, draft.quantity);
+            (k.account, what, draft.price, draft.profit_price())
+        };
+        of(self) == of(other)
     }
 
     fn may_start(&self) -> bool {
@@ -142,6 +161,7 @@ impl Kept {
         self.remote = None;
         self.trace = None;
         self.is_ordering = false;
+        self.is_asked = false;
         self.is_unwanted = false;
         self.is_unchecked = false;
         self.rule.draft.add_profit_limit();
@@ -239,7 +259,10 @@ fn is_alike(listed: &Listed, draft: &RuleDraft) -> bool {
         .map(|(name, _)| name == draft.name.trim());
     let is_alike = |other: &RuleDraft| {
         let what = (&draft.symbol, draft.side, draft.quantity);
-        (&other.symbol, other.side, other.quantity) == what
+        // One of the user for the same stock has other prices. Nobody may stop that one.
+        let is_limit = matches!(draft.price, OrderPrice::Limit(_)) && other.price == draft.price;
+        let is_price = is_limit || levels(other.trigger) == levels(draft.trigger);
+        (&other.symbol, other.side, other.quantity) == what && (is_price || name == Some(true))
     };
     match &listed.draft {
         Some(other) => name != Some(false) && is_alike(other),
@@ -395,6 +418,7 @@ impl Core {
                 is_unchecked: false,
                 idle: None,
                 is_leaving: false,
+                is_asked: false,
                 is_ordering: false,
                 is_unwanted: entry.is_unwanted,
                 noted: None,
@@ -725,7 +749,14 @@ impl Core {
                        토스증권 앱을 이용해 주세요.";
             return self.problem(NOT_CHANGED, why);
         };
-        let draft = kept.rule.draft.clone();
+        let (draft, account) = (kept.rule.draft.clone(), kept.account);
+        if is_on && self.is_elsewhere(account) {
+            let why = "다른 계좌의 규칙입니다. 그 계좌로 바꾼 뒤 다시 켜 주세요.";
+            return self.problem(NOT_CHANGED, why);
+        }
+        let Some(kept) = self.kept_rule(id) else {
+            return;
+        };
         match (kept.rule.state, is_on) {
             (_, true) if kept.trace.is_some() => self.problem(NOT_CHANGED, UNCLEAR),
             (_, true) if kept.is_leaving => self.problem(NOT_CHANGED, LEAVING),
@@ -1048,6 +1079,7 @@ impl Core {
                 is_unchecked: false,
                 idle: None,
                 is_leaving: false,
+                is_asked: false,
                 is_ordering: false,
                 is_unwanted: false,
                 noted: None,
@@ -1065,6 +1097,7 @@ impl Core {
             kept.blocked = None;
             kept.since = None;
             kept.idle = None;
+            kept.is_asked = false;
             kept.is_unwanted = false;
         }
         self.keep_rules();

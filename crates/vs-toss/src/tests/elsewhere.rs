@@ -376,9 +376,14 @@ fn what_is_open_is_shown_before_there_is_a_connection() {
     screen.stop();
     let mut world = screen.server.world();
     world.trouble("GET", "/api/v1/accounts", Act::Page(502), usize::MAX);
+    let before = world.calls("GET", "/api/v1/accounts").len();
     drop(world);
     screen.start();
     screen.wait("the order", |s| !s.store.orders.is_empty());
+    // By the clock of this computer, which the tests don't set, the order is from another day.
+    screen.server.wait("the time of the broker", |w| {
+        w.calls("GET", "/api/v1/accounts").len() > before
+    });
     let order = screen.wait_live(OrderState::Pending);
     assert_eq!(
         order.note.as_deref(),
@@ -389,4 +394,18 @@ fn what_is_open_is_shown_before_there_is_a_connection() {
     screen.hear("토스증권에 연결되지 않음");
     screen.server.world().calm();
     wait_canceled(&screen, &order.id);
+}
+
+/// The screen doesn't show it there, so this only happens if something asks for it all the same.
+#[test]
+fn a_rule_only_starts_again_in_its_own_account() {
+    let screen = Screen::with_two_accounts();
+    let id = create(&screen, dip("가격"));
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    screen.wait_rule("가격", RuleState::Paused);
+    screen.turn_to(OTHER);
+    screen.go_live(50_000_000, 200_000_000, 50);
+    screen.send(Command::SetRuleActive(id, true));
+    screen.hear("다른 계좌의 규칙입니다");
+    assert!(screen.server.world().conditionals.is_empty());
 }

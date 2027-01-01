@@ -10,7 +10,7 @@ use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use vs_core::{OrderDraft, OrderSize, RuleDraft, RuleState, Time};
 
-use super::rules::{GRACE, Kept, note, pause_all};
+use super::rules::{DELETED, GRACE, Kept, note, pause_all};
 use super::trade::{ARRIVAL, cancel_call};
 use super::{Core, Task};
 use crate::auto::{Listed, Remote, Run, read_conditional, read_runs};
@@ -436,6 +436,8 @@ impl Core {
             return;
         };
         kept.is_leaving = true;
+        kept.is_asked = true;
+        self.keep_rules();
         let id = id.to_owned();
         let job = move |client: &Client| part(client, &remote, account);
         self.undo(client, job, move |core, parting| {
@@ -554,7 +556,9 @@ impl Core {
     pub(super) fn end_trace(&mut self, kept: &Kept) {
         let id = &kept.rule.id;
         if !kept.rule.draft.trigger.is_daily() {
-            self.late.push(kept.clone());
+            if !kept.is_deleted_elsewhere() {
+                self.late.push(kept.clone());
+            }
             if let Some(then) = self.parted.remove(id) {
                 return then(self, Left::Gone);
             }
@@ -619,8 +623,21 @@ impl Core {
             let free = all.iter().filter(|o| self.journal.of(&o.id).is_none());
             let found: Vec<&Placed> = free.filter(|o| is_of(o, draft, trace)).collect();
             let (id, name) = (kept.rule.id.as_str(), self.name_of(&kept));
+            // Equal rules can have ordered together. Then each of them gets one.
+            let equal = self.kept.iter().filter(|k| k.orders_like(&kept));
+            let equal = equal.filter(|k| k.trace.is_some() || k.is_leaving);
+            let is_shared = found.len() == equal.count();
             match found[..] {
-                [order] => {
+                [_, ..] if kept.is_deleted_elsewhere() => {
+                    let why = format!(
+                        "{DELETED} 비슷한 때에 같은 내용의 주문이 {}건 있었습니다. 이 규칙이 낸 \
+                         주문인지 토스증권 앱에서 확인해 주세요.",
+                        found.len()
+                    );
+                    self.end_rule(id, RuleState::Paused, &why);
+                    self.problem("규칙이 멈춤", &format!("{name}: {why}"));
+                }
+                [order, ..] if found.len() == 1 || is_shared => {
                     self.end_rule(id, RuleState::Done, "조건을 충족해 주문을 보냈습니다.");
                     self.adopt_orders(&kept, order.price, std::slice::from_ref(&order.id));
                     self.tell_ordered(&kept, 1);

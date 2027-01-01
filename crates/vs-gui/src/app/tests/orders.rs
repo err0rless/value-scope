@@ -662,11 +662,13 @@ fn only_a_price_rule_ends_after_one_order_whatever_the_app_does() {
 
 /// On the page of a new rule as well as on the one on which an old one starts again.
 #[test]
-fn an_american_sale_at_the_market_price_says_when_it_may_be_refused() {
+fn an_american_rule_says_what_it_does_outside_of_the_regular_session() {
+    const FILLS: &str = "정규장이 아닐 때도 조건이 맞으면 주문하고, 그때 체결될 수 있습니다.";
     const WHY: &str = "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.";
     let mut hand = Hand::new(World::Live);
     hand.play("open AAPL; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
     assert!(!hand.has(WHY), "both orders of it have a limit");
+    assert!(hand.has(FILLS));
     hand.play("click 뒤로; rest; click 가격이 오르면; rest; click 다음: 실거래 규칙 확인; rest");
     assert!(hand.has("밀어서 실제 매도 규칙 시작") && hand.has(WHY));
     let mut rules = hand.app().store.rules.clone();

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use vs_core::{Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, Trigger};
 
 use super::screen::{Screen, Seen, buy, rule};
-use super::server::{Act, OTHER, World, refusal};
+use super::server::{ACCOUNT, Act, OTHER, World, refusal};
 
 const ORDERS: &str = "/api/v1/orders";
 const CONDITIONALS: &str = "/api/v1/conditional-orders";
@@ -311,6 +311,36 @@ fn a_stop_goes_on_in_an_account_that_isnt_on_screen() {
 }
 
 // --- What a rule has ordered just before it goes ------------------------------
+
+/// The app has sent a rule whose answer got lost. Another one of the user has other prices.
+#[test]
+fn a_rule_made_elsewhere_isnt_deleted_for_a_lost_one() {
+    let screen = Screen::live();
+    let mut world = screen.server.world();
+    let made = world.now() - chrono::Duration::seconds(20);
+    world.conditionals.push(json!({
+        "key": null, "conditionalOrderId": "by-hand", "account": ACCOUNT, "type": "SINGLE",
+        "status": "WATCHING", "symbol": "AAPL", "market": "US", "quantity": "2",
+        "orderType": "LIMIT", "expireDate": "2026-12-31",
+        "first": {"type": "STOP", "status": "WATCHING", "orderSide": "BUY",
+            "triggerPrice": "150", "orderPrice": "149", "targetProfitRate": null,
+            "triggeredOrderId": null},
+        "second": null, "createdAt": made.to_rfc3339(),
+    }));
+    world.trouble("POST", CONDITIONALS, Act::HangUp, usize::MAX);
+    drop(world);
+    screen.send(Command::CreateRule(dip("유실")));
+    screen.hear("규칙 등록을 확인하지 못함");
+    screen.server.world().calm();
+    screen.send(Command::StopAll);
+    screen.hear("모의투자로 전환하고");
+    for _ in 0..14 {
+        screen.rest();
+    }
+    let world = screen.server.world();
+    assert_eq!(world.conditionals.len(), 1);
+    assert_eq!(deletions(&world), 0);
+}
 
 #[test]
 fn what_a_rule_has_just_ordered_goes_with_a_stop() {
@@ -671,6 +701,58 @@ fn a_rule_that_went_without_a_last_look_is_followed_in_the_orders() {
             assert!(text.contains("등록을 해제해 멈췄습니다"), "{text}");
         }
     }
+}
+
+/// The user deletes the rule in the app of the broker and orders the same by hand.
+#[test]
+fn an_order_by_hand_instead_of_a_deleted_rule_isnt_taken_for_its_own() {
+    for is_off in [false, true] {
+        let mut screen = Screen::live();
+        create(&screen, dip("대신"));
+        after_a_look(&screen, CONDITIONALS);
+        if is_off {
+            screen.stop();
+        }
+        let mut world = screen.server.world();
+        world.conditionals.clear();
+        world.place("by-hand", at_limit());
+        drop(world);
+        if is_off {
+            screen.start();
+        }
+        screen.hear("비슷한 때에 같은 내용의 주문이 1건 있었습니다");
+        screen.wait_rule("대신", RuleState::Paused);
+        screen.send(Command::StopAll);
+        screen.hear("모의투자로 전환하고");
+        for _ in 0..6 {
+            screen.rest();
+        }
+        assert_eq!(screen.seen().order("by-hand").unwrap().rule, None);
+        assert_eq!(count(&screen, "규칙 실행"), 0);
+        assert_eq!(screen.server.world().orders[0].status, "PENDING");
+    }
+}
+
+/// Both start at the same price, so they order together.
+#[test]
+fn what_two_equal_rules_have_just_ordered_goes_with_a_stop() {
+    let screen = Screen::live();
+    create(&screen, dip("하나"));
+    create(&screen, dip("둘"));
+    after_a_look(&screen, CONDITIONALS);
+    let mut world = screen.server.world();
+    world.is_lenient = true;
+    for (i, id) in ["by-rule-1", "by-rule-2"].into_iter().enumerate() {
+        let one = id_of(&world.conditionals[i], "conditionalOrderId");
+        let one = format!("{CONDITIONALS}/{one}");
+        world.trouble("GET", &one, Act::Page(502), usize::MAX);
+        world.place(id, at_limit());
+    }
+    drop(world);
+    screen.send(Command::StopAll);
+    wait_canceled(&screen, "by-rule-1");
+    wait_canceled(&screen, "by-rule-2");
+    assert_eq!(count(&screen, "알 수 없습니다"), 0);
 }
 
 #[test]

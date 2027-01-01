@@ -704,8 +704,11 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
 fn session_note(ui: &mut Ui, draft: &RuleDraft) {
     let is_american = draft.symbol.country() == Country::Us;
     let is_market = (draft.side, draft.price) == (Side::Sell, OrderPrice::Market);
-    if is_american && is_market && !draft.trigger.is_daily() {
-        let text = "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.";
+    if is_american && !draft.trigger.is_daily() {
+        let text = match is_market {
+            true => "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.",
+            false => "정규장이 아닐 때도 조건이 맞으면 주문하고, 그때 체결될 수 있습니다.",
+        };
         point(ui, Icon::Info, text);
     }
 }
