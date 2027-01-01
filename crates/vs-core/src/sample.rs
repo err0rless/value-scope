@@ -115,7 +115,8 @@ pub fn candles(symbol: &Symbol, interval: Interval) -> Vec<Candle> {
     };
     let (count, step, size) = match interval {
         Interval::Minute => (200, Duration::minutes(1), 0.0011),
-        Interval::Day => (200, Duration::days(1), 0.017),
+        // Five years.
+        Interval::Day => (1300, Duration::days(1), 0.017),
     };
     let mut random = Random::of(&format!("{symbol}{interval:?}"));
     // Backwards from the last price.
@@ -426,12 +427,22 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
             operating_cash_flow: n(income + depreciation),
             capital_expenditure: n(depreciation * 1.2),
             free_cash_flow: n(income - depreciation * 0.2),
+            gross_profit: n(revenue * (margin + (1.0 - margin) * 0.4)),
+            research: n(revenue * 0.06),
+            interest: n(debt * 0.045),
+            taxes: n(income * 0.22),
+            dividends: n(income * 0.28),
+            buybacks: n(income * 0.35),
+            equity: None,
+            shares: Some(number(shares * 1e6, 0)),
         }
     };
     let years = (0..5)
         .map(|i| {
             let scale = 0.66 + i as f64 * 0.075 + random.swing() * 0.06;
-            figures(format!("{}", 2021 + i), scale)
+            let mut year = figures(format!("{}", 2021 + i), scale);
+            year.equity = Some(number(equity * (0.72 + i as f64 * 0.06), 0));
+            year
         })
         .collect::<Vec<_>>();
     let quarters = (0..8)
@@ -441,6 +452,23 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
                 format!("{}.{:02}", 2024 + (i + 3) / 4, ((i + 3) % 4 + 1) * 3),
                 scale,
             )
+        })
+        .collect();
+    // What was earned grows up to now, and the number of shares shrinks.
+    let history = (0..24)
+        .map(|i| {
+            let ago = (23 - i) as f64;
+            let scale = (1.0 - ago * 0.018) * (1.0 + random.swing() * 0.04 * ago.min(1.0));
+            // From December 2020 to September 2026.
+            let months = 2020 * 12 + 11 + i * 3;
+            let end = NaiveDate::from_ymd_opt(months / 12, months as u32 % 12 + 1, 30);
+            Basis {
+                end: end.unwrap_or_default(),
+                revenue: Some(number(revenue * scale, 0)),
+                net_income: Some(number(income * scale, 0)),
+                equity: Some(number(equity * (1.0 - ago * 0.015), 0)),
+                shares: Some(number(shares * 1e6 * (1.0 + ago * 0.004), 0)),
+            }
         })
         .collect();
     let value = cap + debt - cash;
@@ -454,6 +482,7 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
         latest: figures("최근 4분기".into(), 1.0),
         years,
         quarters,
+        history,
         equity: amount(equity),
         assets: amount(equity + liabilities),
         liabilities: amount(liabilities),
@@ -1292,7 +1321,10 @@ mod tests {
         }
         for stock in stocks() {
             let symbol = &stock.symbol;
-            assert_eq!(store.candles[&(symbol.clone(), Interval::Day)].0.len(), 200);
+            assert_eq!(
+                store.candles[&(symbol.clone(), Interval::Day)].0.len(),
+                1300
+            );
             assert!(store.fundamentals[symbol].is_ok());
             let book = &store.books[symbol];
             assert!(book.asks[0].price > book.bids[0].price, "{symbol}");

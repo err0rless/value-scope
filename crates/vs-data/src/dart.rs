@@ -8,7 +8,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use quick_xml::events::Event;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use vs_core::{Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
+use vs_core::{Basis, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
 
 use crate::document;
 use crate::http::{Failure, Http};
@@ -404,6 +404,57 @@ const INVESTED: Account = Account {
     ],
     names: &["유형자산의취득", "유형자산취득"],
 };
+const GROSS: Account = Account {
+    statements: INCOME_STATEMENTS,
+    ids: &["ifrs-full_GrossProfit", "ifrs_GrossProfit"],
+    names: &["매출총이익", "매출총이익(손실)"],
+};
+const RESEARCH: Account = Account {
+    statements: INCOME_STATEMENTS,
+    ids: &["ifrs-full_ResearchAndDevelopmentExpense"],
+    names: &["연구개발비", "경상연구개발비", "경상개발비"],
+};
+const INTEREST: Account = Account {
+    statements: INCOME_STATEMENTS,
+    ids: &[
+        "ifrs-full_InterestExpense",
+        "dart_InterestExpenseFinanceExpense",
+    ],
+    names: &["이자비용"],
+};
+/// Comes close if the expense isn't told.
+const INTEREST_PAID: Account = Account {
+    statements: CASH,
+    ids: &[
+        "ifrs-full_InterestPaidClassifiedAsOperatingActivities",
+        "ifrs-full_InterestPaidClassifiedAsFinancingActivities",
+    ],
+    names: &["이자의지급", "이자지급", "이자지급액"],
+};
+const TAXES: Account = Account {
+    statements: INCOME_STATEMENTS,
+    ids: &[
+        "ifrs-full_IncomeTaxExpenseContinuingOperations",
+        "ifrs_IncomeTaxExpenseContinuingOperations",
+    ],
+    names: &["법인세비용", "법인세비용(수익)", "법인세비용(혜택)"],
+};
+const DIVIDENDS: Account = Account {
+    statements: CASH,
+    ids: &[
+        "ifrs-full_DividendsPaidClassifiedAsFinancingActivities",
+        "ifrs_DividendsPaidClassifiedAsFinancingActivities",
+    ],
+    names: &["배당금의지급", "배당금지급", "배당금지급액"],
+};
+const BUYBACKS: Account = Account {
+    statements: CASH,
+    ids: &[
+        "ifrs-full_PaymentsToAcquireOrRedeemEntitysShares",
+        "ifrs_PaymentsToAcquireOrRedeemEntitysShares",
+    ],
+    names: &["자기주식의취득", "자기주식취득"],
+};
 const OWNERS_EQUITY: Account = Account {
     statements: BALANCE,
     ids: &[
@@ -432,6 +483,11 @@ const CASH_HELD: Account = balance(
         "ifrs_CashAndCashEquivalents",
     ],
     &["현금및현금성자산"],
+);
+
+const DEPOSITS: Account = balance(
+    &["dart_ShortTermDepositsNotClassifiedAsCashEquivalents"],
+    &["단기금융상품"],
 );
 
 const fn balance(ids: &'static [&'static str], names: &'static [&'static str]) -> Account {
@@ -532,6 +588,16 @@ fn figures(
     amount: impl Fn(&Row) -> Option<Decimal> + Copy,
 ) -> Figures {
     let get = |account: &Account| find(rows, account).and_then(amount);
+    // A statement of cash flows without such a line means that there was nothing.
+    let paid = |account: &Account, words: [&str; 2]| {
+        let is_it = |row: &Row| {
+            let name = bare(&row.account_nm);
+            row.sj_div == "CF" && words.iter().all(|word| name.contains(word))
+        };
+        let is_sure = get(&OPERATING_CASH).is_some() && !rows.iter().any(is_it);
+        let value = get(account).map(|v| v.abs());
+        value.or_else(|| is_sure.then_some(Decimal::ZERO))
+    };
     let mut figures = Figures {
         period,
         revenue: get(&REVENUE),
@@ -541,6 +607,15 @@ fn figures(
         operating_cash_flow: get(&OPERATING_CASH),
         // Money spent is negative in some statements and positive in others.
         capital_expenditure: get(&INVESTED).map(|v| v.abs()),
+        gross_profit: get(&GROSS),
+        research: get(&RESEARCH),
+        interest: get(&INTEREST)
+            .or_else(|| get(&INTEREST_PAID))
+            .map(|v| v.abs()),
+        taxes: get(&TAXES),
+        dividends: paid(&DIVIDENDS, ["배당", "지급"]),
+        buybacks: paid(&BUYBACKS, ["자기주식", "취득"]),
+        equity: get(&OWNERS_EQUITY).or_else(|| get(&EQUITY)),
         ..Figures::default()
     };
     derive(&mut figures);
@@ -562,6 +637,14 @@ fn combine(
         depreciation: with(a.depreciation, b.depreciation),
         operating_cash_flow: with(a.operating_cash_flow, b.operating_cash_flow),
         capital_expenditure: with(a.capital_expenditure, b.capital_expenditure),
+        gross_profit: with(a.gross_profit, b.gross_profit),
+        research: with(a.research, b.research),
+        interest: with(a.interest, b.interest),
+        taxes: with(a.taxes, b.taxes),
+        dividends: with(a.dividends, b.dividends),
+        buybacks: with(a.buybacks, b.buybacks),
+        // No sum, but what there is on the last day.
+        equity: a.equity,
         ..Figures::default()
     };
     derive(&mut figures);
@@ -691,19 +774,36 @@ impl Reports {
                 "원화가 아닌 통화로 공시한 기업이라 비율이 정확하지 않을 수 있습니다.".into(),
             );
         }
+        let as_of = span(month.0, 1, month.1).map(|(_, last)| last);
+        let basis = |end: NaiveDate, f: &Figures| Basis {
+            end,
+            revenue: f.revenue,
+            net_income: f.net_income,
+            equity: f.equity,
+            shares: None,
+        };
+        let of_year = |f: &Figures| {
+            let year = f.period.get(..4)?.parse().ok()?;
+            Some(basis(NaiveDate::from_ymd_opt(year, 12, 31)?, f))
+        };
+        let mut history: Vec<Basis> = years.iter().filter_map(of_year).collect();
+        if let (Some(end), false) = (as_of, self.current.is_empty()) {
+            history.push(basis(end, &latest));
+        }
+        let cash = level(&CASH_HELD).map(|v| v + level(&DEPOSITS).unwrap_or_default());
         Statements {
             currency: Currency::Krw,
             latest,
             years,
             quarters,
+            history,
             equity: level(&OWNERS_EQUITY).or_else(|| level(&EQUITY)),
             assets: level(&ASSETS),
             liabilities: level(&LIABILITIES),
             current_assets: level(&CURRENT_ASSETS),
             current_liabilities: level(&CURRENT_LIABILITIES),
             debt,
-            cash: level(&CASH_HELD),
-            dividends: None,
+            cash,
             dividend_per_share,
             shares: None,
             source: if self.whole {
@@ -712,7 +812,7 @@ impl Reports {
                 "OpenDART 별도재무제표"
             }
             .into(),
-            as_of: span(month.0, 1, month.1).map(|(_, last)| last),
+            as_of,
             notes,
             is_behind: false,
         }

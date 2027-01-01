@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{Duration, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use vs_core::{Currency, Figures, Filing, FilingKind, Origin, Symbol};
+use vs_core::{Basis, Currency, Figures, Filing, FilingKind, Origin, Symbol};
 
 use crate::instance;
 use crate::statements::{Statements, UNKNOWN_EBITDA, add, derive, subtract};
@@ -165,13 +165,12 @@ impl Series {
         self.flows.keys().map(|span| span.1).max()
     }
 
-    /// The four quarters up to the last report.
-    fn last_year(&self) -> Option<(NaiveDate, Decimal)> {
-        let end = self.last_end()?;
-        let ending = self.flows.iter().filter(|(span, _)| span.1 == end);
+    /// The four quarters up to a day.
+    fn four_quarters(&self, end: NaiveDate) -> Option<Decimal> {
+        let ending = self.flows.iter().filter(|(span, _)| near(span.1, end, 8));
         let ending: Vec<_> = ending.map(|(span, value)| (*span, *value)).collect();
         if let Some((_, value)) = ending.iter().find(|(span, _)| is_year(*span)) {
-            return Some((end, *value));
+            return Some(*value);
         }
         // This year so far, the year before, without what was the year before at this time.
         let (so_far, value) = *ending
@@ -185,7 +184,7 @@ impl Series {
         let before = self.flows.iter().find(|(span, _)| {
             near(span.0, year.0.0, 8) && (days(**span) - days(so_far)).abs() <= 10
         })?;
-        Some((end, value.checked_add(*year.1)?.checked_sub(*before.1)?))
+        value.checked_add(*year.1)?.checked_sub(*before.1)
     }
 
     fn years(&self) -> BTreeMap<NaiveDate, Decimal> {
@@ -248,6 +247,54 @@ const DIVIDENDS: &[&str] = &[
     "PaymentsOfDividends",
 ];
 
+const GROSS: &[&str] = &["GrossProfit"];
+const COST: &[&str] = &["CostOfRevenue", "CostOfGoodsAndServicesSold"];
+const RESEARCH: &[&str] = &[
+    "ResearchAndDevelopmentExpense",
+    "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+];
+/// What is paid comes close if the expense isn't told.
+const INTEREST: &[&str] = &[
+    "InterestExpense",
+    "InterestExpenseNonoperating",
+    "InterestAndDebtExpense",
+    "InterestExpenseDebt",
+    "InterestPaidNet",
+    "InterestPaid",
+];
+const TAXES: &[&str] = &["IncomeTaxExpenseBenefit"];
+const BUYBACKS: &[&str] = &[
+    "PaymentsForRepurchaseOfCommonStock",
+    "PaymentsForRepurchaseOfEquity",
+];
+/// The average of a period. Those of single quarters can't be told from sums, so the
+/// shortest period counts.
+const SHARES: &[&str] = &[
+    "WeightedAverageNumberOfDilutedSharesOutstanding",
+    "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+    "WeightedAverageNumberOfSharesOutstandingBasic",
+];
+/// What can be sold at once.
+const INVESTMENTS: &[&str] = &[
+    "ShortTermInvestments",
+    "MarketableSecuritiesCurrent",
+    "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+    "AvailableForSaleSecuritiesCurrent",
+];
+/// New shares for an old one.
+const SPLITS: &[i64] = &[2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 25, 30, 40, 50];
+
+/// How many new shares an old one became, if the count jumps. `None` if no split explains it.
+fn split(older: Decimal, newer: Decimal) -> Option<Decimal> {
+    let ratio = newer.checked_div(older)?;
+    if ratio > Decimal::new(7, 1) && ratio < Decimal::new(14, 1) {
+        return Some(Decimal::ONE);
+    }
+    let all = SPLITS.iter().map(|n| Decimal::from(*n));
+    let mut all = all.flat_map(|n| [n, Decimal::ONE / n]);
+    all.find(|by| (ratio / by - Decimal::ONE).abs() < Decimal::new(6, 2))
+}
+
 struct Book(HashMap<String, Series>);
 
 impl Book {
@@ -255,13 +302,10 @@ impl Book {
         self.0.get(name)
     }
 
-    /// The last four quarters under any of these names. They must end on the same day as
-    /// everything else, or the company stopped using the name.
-    fn last_year(&self, names: &[&str], end: NaiveDate) -> Option<Decimal> {
-        names.iter().find_map(|name| {
-            let (last, value) = self.series(name)?.last_year()?;
-            near(last, end, 8).then_some(value)
-        })
+    /// The four quarters up to a day under any of these names.
+    fn four_quarters(&self, names: &[&str], end: NaiveDate) -> Option<Decimal> {
+        let value = |name: &&str| self.series(name)?.four_quarters(end);
+        names.iter().find_map(value)
     }
 
     fn at(&self, names: &[&str], when: NaiveDate, of: Period) -> Option<Decimal> {
@@ -282,8 +326,23 @@ impl Book {
         self.series(name)?.levels.get(&when).copied()
     }
 
-    fn figures(&self, when: NaiveDate, of: Period) -> Figures {
-        let get = |names: &[&str]| self.at(names, when, of);
+    fn equity(&self, when: NaiveDate) -> Option<Decimal> {
+        let level = |name| self.level(name, when);
+        level("StockholdersEquity").or_else(|| {
+            // Without other owners there is only one line.
+            let whole =
+                level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")?;
+            whole.checked_sub(level("MinorityInterest").unwrap_or_default())
+        })
+    }
+
+    /// What the names of a period come to.
+    fn figures(
+        &self,
+        period: String,
+        end: NaiveDate,
+        get: impl Fn(&[&str]) -> Option<Decimal>,
+    ) -> Figures {
         let depreciation = get(DEPRECIATION)
             .or_else(|| {
                 add(
@@ -292,18 +351,65 @@ impl Book {
                 )
             })
             .or_else(|| get(&["Depreciation"]));
+        let revenue = get(REVENUE);
         let mut figures = Figures {
-            period: when.format("%Y.%m").to_string(),
-            revenue: get(REVENUE),
+            period,
+            revenue,
             operating_income: get(OPERATING),
             net_income: get(INCOME),
             depreciation,
             operating_cash_flow: get(CASH_FLOW),
             capital_expenditure: get(INVESTED),
+            gross_profit: get(GROSS).or_else(|| subtract(revenue, get(COST))),
+            research: get(RESEARCH),
+            interest: get(INTEREST),
+            taxes: get(TAXES),
+            dividends: get(DIVIDENDS),
+            buybacks: get(BUYBACKS),
+            equity: self.equity(end),
             ..Figures::default()
         };
         derive(&mut figures);
         figures
+    }
+
+    /// Whether anything with such a name happened in a period that ended on this day.
+    fn has_any(&self, end: NaiveDate, is_it: impl Fn(&str) -> bool) -> bool {
+        let mut named = self.0.iter().filter(|(name, _)| is_it(name));
+        named.any(|(_, s)| {
+            let mut ending = s.flows.iter().filter(|(span, _)| span.1 == end);
+            ending.any(|(_, value)| !value.is_zero())
+        })
+    }
+
+    /// The number of shares at each of these days, as after the splits since then. Ends
+    /// where a jump has no explanation, newest first.
+    fn share_counts(&self, ends: &[NaiveDate]) -> Vec<(NaiveDate, Decimal)> {
+        let count = |end: NaiveDate| {
+            SHARES.iter().find_map(|name| {
+                let flows = self.series(name)?.flows.iter();
+                let ending = flows.filter(|(span, v)| near(span.1, end, 8) && **v > Decimal::ZERO);
+                let shortest = ending.min_by_key(|(span, _)| days(**span));
+                shortest.map(|(_, value)| *value)
+            })
+        };
+        let mut counts = Vec::new();
+        let mut newer: Option<Decimal> = None;
+        let mut factor = Decimal::ONE;
+        for end in ends.iter().rev() {
+            let Some(raw) = count(*end) else { continue };
+            match newer.map(|newer| split(raw, newer)) {
+                Some(None) => break,
+                Some(Some(by)) => factor *= by,
+                None => {}
+            }
+            newer = Some(raw);
+            let Some(value) = raw.checked_mul(factor) else {
+                break;
+            };
+            counts.push((*end, value.round()));
+        }
+        counts
     }
 
     fn debt(&self, when: NaiveDate, notes: &mut Vec<String>) -> Option<Decimal> {
@@ -364,6 +470,9 @@ impl Book {
     }
 }
 
+/// Quarters for five years of prices, and the one before.
+const PAST: usize = 22;
+
 #[derive(Clone, Copy)]
 enum Period {
     Year,
@@ -396,33 +505,29 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
         .ok_or("달러로 공시된 손익계산서를 찾지 못했습니다.")?;
     let mut notes = Vec::new();
 
-    let last = |names: &[&str]| book.last_year(names, end);
-    let mut depreciation = last(DEPRECIATION).or_else(|| {
-        add(
-            last(&["Depreciation"]),
-            last(&["AmortizationOfIntangibleAssets"]),
-        )
-    });
-    if depreciation.is_none() {
-        depreciation = last(&["Depreciation"]);
-        if depreciation.is_some() {
-            notes.push(
-                "무형자산상각비가 따로 공시되지 않아 EBITDA에는 유형자산 감가상각비만 더했습니다."
-                    .into(),
-            );
+    let last = |names: &[&str]| book.four_quarters(names, end);
+    let mut latest = book.figures("최근 4분기".into(), end, last);
+    let has_both =
+        last(DEPRECIATION).is_some() || last(&["AmortizationOfIntangibleAssets"]).is_some();
+    if latest.depreciation.is_some() && !has_both {
+        notes.push(
+            "무형자산상각비가 따로 공시되지 않아 EBITDA에는 유형자산 감가상각비만 더했습니다."
+                .into(),
+        );
+    }
+    // A statement of cash flows without such a line means that there was nothing.
+    if latest.operating_cash_flow.is_some() {
+        if latest.dividends.is_none() && !book.has_any(end, |name| name.contains("Dividend")) {
+            latest.dividends = Some(Decimal::ZERO);
+        }
+        let is_bought = |name: &str| {
+            let is_loan = name.contains("Agreement") || name.contains("Debt");
+            (name.contains("Repurchase") || name.contains("TreasuryStock")) && !is_loan
+        };
+        if latest.buybacks.is_none() && !book.has_any(end, is_bought) {
+            latest.buybacks = Some(Decimal::ZERO);
         }
     }
-    let mut latest = Figures {
-        period: "최근 4분기".into(),
-        revenue: last(REVENUE),
-        operating_income: last(OPERATING),
-        net_income: last(INCOME),
-        depreciation,
-        operating_cash_flow: last(CASH_FLOW),
-        capital_expenditure: last(INVESTED),
-        ..Figures::default()
-    };
-    derive(&mut latest);
     if latest.operating_income.is_none() {
         notes.push(
             "영업이익을 공시하지 않습니다. 은행과 보험사는 EBITDA를 쓰지 않는 것이 일반적입니다."
@@ -449,15 +554,49 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
         ends.split_off(ends.len().saturating_sub(count))
     };
     let years = ends(Period::Year, 6);
-    let quarters = ends(Period::Quarter, 8);
+    let past = ends(Period::Quarter, PAST);
+    let quarters = past[past.len().saturating_sub(8)..].to_vec();
+    let mut all: Vec<NaiveDate> = years.iter().chain(&past).copied().collect();
+    all.sort();
+    all.dedup_by(|a, b| near(*a, *b, 8));
+    let counts = book.share_counts(&all);
+    let count = |end: NaiveDate| {
+        let mut counts = counts.iter();
+        counts.find(|(at, _)| near(*at, end, 8)).map(|(_, n)| *n)
+    };
+    let mut history: Vec<Basis> = past
+        .iter()
+        .map(|end| Basis {
+            end: *end,
+            revenue: book.four_quarters(REVENUE, *end),
+            net_income: book.four_quarters(INCOME, *end),
+            equity: book.equity(*end),
+            shares: count(*end),
+        })
+        .collect();
+    // Without the number of shares an earlier price says nothing about the whole company.
+    if let Some((first, _)) = counts.last() {
+        history.retain(|basis| basis.end >= *first - Duration::days(8));
+    }
+    latest.shares = count(end);
+    let of_period = |of: Period| {
+        let (book, count) = (&book, &count);
+        move |end: NaiveDate| {
+            let period = end.format("%Y.%m").to_string();
+            let mut figures = book.figures(period, end, |names| book.at(names, end, of));
+            figures.shares = count(end);
+            figures
+        }
+    };
     let level = |name| book.level(name, end);
     let assets = level("Assets");
     let whole = level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest");
     let liabilities = level("Liabilities")
         .or_else(|| subtract(assets, whole.or_else(|| level("StockholdersEquity"))));
-    let equity = level("StockholdersEquity").or_else(|| {
-        // Without other owners there is only one line.
-        whole?.checked_sub(level("MinorityInterest").unwrap_or_default())
+    let invested = INVESTMENTS.iter().find_map(|name| level(name));
+    let cash = level("CashCashEquivalentsAndShortTermInvestments").or_else(|| {
+        let cash = level("CashAndCashEquivalentsAtCarryingValue")?;
+        cash.checked_add(invested.unwrap_or_default())
     });
     let debt = book.debt(end, &mut notes);
     let is_two_priced = matches!(symbol.as_str(), "BRK.B" | "BRK.A");
@@ -467,22 +606,19 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
     Ok(Statements {
         currency: Currency::Usd,
         latest,
-        years: years
-            .into_iter()
-            .map(|end| book.figures(end, Period::Year))
-            .collect(),
+        years: years.into_iter().map(of_period(Period::Year)).collect(),
         quarters: quarters
             .into_iter()
-            .map(|end| book.figures(end, Period::Quarter))
+            .map(of_period(Period::Quarter))
             .collect(),
-        equity,
+        history,
+        equity: book.equity(end),
         assets,
         liabilities,
         current_assets: level("AssetsCurrent"),
         current_liabilities: level("LiabilitiesCurrent"),
         debt,
-        cash: level("CashAndCashEquivalentsAtCarryingValue"),
-        dividends: last(DIVIDENDS),
+        cash,
         dividend_per_share: None,
         shares: if is_two_priced {
             None
@@ -939,7 +1075,7 @@ mod tests {
                 m(s.liabilities),
                 m(s.debt),
                 m(s.cash),
-                m(s.dividends)
+                m(s.latest.dividends)
             );
             s.years.iter().for_each(|y| println!("   Y {}", f(y)));
             s.quarters.iter().for_each(|q| println!("   Q {}", f(q)));

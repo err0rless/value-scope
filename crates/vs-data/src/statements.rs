@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use vs_core::{Currency, Figures, Fundamentals, Origin, Symbol};
+use vs_core::{Basis, Currency, Figures, Fundamentals, Origin, Symbol};
 
 /// What a company published. Prices come later, as they change all the time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,6 +12,8 @@ pub struct Statements {
     pub latest: Figures,
     pub years: Vec<Figures>,
     pub quarters: Vec<Figures>,
+    /// What earlier prices were measured against, oldest first.
+    pub history: Vec<Basis>,
     pub equity: Option<Decimal>,
     pub assets: Option<Decimal>,
     pub liabilities: Option<Decimal>,
@@ -19,8 +21,6 @@ pub struct Statements {
     pub current_liabilities: Option<Decimal>,
     pub debt: Option<Decimal>,
     pub cash: Option<Decimal>,
-    /// Paid in the last four quarters or the last business year.
-    pub dividends: Option<Decimal>,
     pub dividend_per_share: Option<Decimal>,
     /// Of all classes together, as far as the company says.
     pub shares: Option<Decimal>,
@@ -89,7 +89,7 @@ pub fn assess(
     let per = multiple(market_cap, latest.net_income);
     let dividend_yield = match s.dividend_per_share {
         Some(paid) => divide(Some(paid), Some(price)),
-        None => divide(s.dividends, market_cap),
+        None => divide(latest.dividends, market_cap),
     };
     let growth = |part: fn(&Figures) -> Option<Decimal>| {
         let [.., before, last] = s.years.as_slice() else {
@@ -110,6 +110,7 @@ pub fn assess(
         latest: latest.clone(),
         years: s.years.clone(),
         quarters: s.quarters.clone(),
+        history: s.history.clone(),
         equity: s.equity,
         assets: s.assets,
         liabilities: s.liabilities,
@@ -152,6 +153,7 @@ mod tests {
             operating_income: Some(dec!(200)),
             net_income: Some(dec!(150)),
             depreciation: Some(dec!(50)),
+            dividends: Some(dec!(30)),
             ..Figures::default()
         };
         derive(&mut latest);
@@ -160,6 +162,7 @@ mod tests {
             latest,
             years: Vec::new(),
             quarters: Vec::new(),
+            history: Vec::new(),
             equity: Some(dec!(600)),
             assets: Some(dec!(1500)),
             liabilities: Some(dec!(900)),
@@ -167,7 +170,6 @@ mod tests {
             current_liabilities: None,
             debt: Some(dec!(300)),
             cash: Some(dec!(100)),
-            dividends: Some(dec!(30)),
             dividend_per_share: None,
             shares: Some(dec!(100)),
             source: String::new(),
