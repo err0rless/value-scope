@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use eframe::egui::{epaint::Primitive, pos2};
 
+use super::tour::tour;
 use super::*;
 
 fn variable(name: &str) -> Option<String> {
@@ -49,12 +50,18 @@ fn draw(hand: &mut Hand, screen: &Screen, folder: &Path, name: &str, rest: &str)
     }
 }
 
+/// Where the pictures go.
+fn folder() -> PathBuf {
+    let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 /// `VS_SHOTS` is the folder, `VS_SCRIPT` what to do.
 #[test]
 #[ignore = "writes pictures, for people"]
 fn pictures() {
-    let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder();
     let script = variable("VS_SCRIPT").expect("VS_SCRIPT");
     let size = variable("VS_SIZE").unwrap_or("1360x860".into());
     let size = size.split_once('x').expect("WIDTHxHEIGHT");
@@ -69,6 +76,19 @@ fn pictures() {
         draw(hand, &screen, &folder, name, rest)
     });
     assert!(hand.glass.unwrap().works());
+}
+
+/// Every stop of the tour. Those of two versions tell what has changed in between.
+#[test]
+#[ignore = "writes pictures, for people"]
+fn everything() {
+    let folder = folder();
+    tour(crate::LEAST, true, |name, hand, screen| {
+        let (ctx, output) = (&hand.harness.ctx, hand.harness.output());
+        let path = folder.join(format!("{name}.png"));
+        screen.expect("no EGL").save(ctx, output, &path);
+        Vec::new()
+    });
 }
 
 /// Time of the processor for a frame with everything that egui does, at rest and while the
@@ -108,7 +128,7 @@ fn time_for_a_frame() {
 #[test]
 #[ignore = "writes pictures, for people"]
 fn logo() {
-    let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
+    let folder = folder();
     for size in [16, 24, 32, 48, 256] {
         let file = std::fs::File::create(folder.join(format!("logo-{size}.png"))).unwrap();
         let mut encoder = png::Encoder::new(file, size as u32, size as u32);
@@ -130,7 +150,7 @@ fn icons() {
         Info, Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked, Trash, Bolt,
         Key, Clock, Expand, Shrink, Report, Sparkle, Send,
     ];
-    let folder = PathBuf::from(variable("VS_SHOTS").expect("VS_SHOTS"));
+    let folder = folder();
     let screen = Screen::new([1000, 560]).expect("no EGL");
     let mut harness = egui_kittest::Harness::builder()
         .with_size([1000.0, 560.0])

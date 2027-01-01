@@ -283,12 +283,12 @@ pub const TOUR: &[Stop] = &[
     ),
 ];
 
-/// Visits all of it, several at the same time. `look` is given the screen if the system can
-/// draw, and returns what is wrong.
+/// Visits all of it, several at the same time. `look` is given the name of the stop, and the
+/// screen if the system can draw. It returns what is wrong.
 pub fn tour(
     size: [f32; 2],
     needs_screen: bool,
-    look: impl Fn(&mut Hand, Option<&Screen>) -> Vec<String> + Sync,
+    look: impl Fn(&str, &mut Hand, Option<&Screen>) -> Vec<String> + Sync,
 ) {
     const THREADS: usize = 6;
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -305,7 +305,7 @@ pub fn tour(
                     };
                     let mut hand = Hand::with(*world, size, 1.0, screen.as_ref());
                     hand.play(script);
-                    let wrong = look(&mut hand, screen.as_ref());
+                    let wrong = look(name, &mut hand, screen.as_ref());
                     let wrong = wrong.into_iter().map(|text| format!("{name}: {text}"));
                     found.lock().unwrap().extend(wrong);
                 }

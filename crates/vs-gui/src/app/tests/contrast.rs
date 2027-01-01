@@ -150,7 +150,7 @@ fn every_text_can_be_read() {
     if Screen::new([8, 8]).is_none() {
         return eprintln!("skipped, there is no EGL");
     }
-    tour([1080.0, 680.0], true, |hand, screen| {
+    tour(crate::LEAST, true, |_, hand, screen| {
         let window = hand.harness.ctx.content_rect();
         let controls = hand.controls();
         let mut wrong = Vec::new();

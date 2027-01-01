@@ -23,7 +23,7 @@ impl Hand {
 
 #[test]
 fn everything_comes_to_rest() {
-    tour(crate::LEAST, false, |hand, _| {
+    tour(crate::LEAST, false, |_, hand, _| {
         let pause = hand.pause();
         let moves = pause < SOON;
         moves

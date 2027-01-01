@@ -26,7 +26,7 @@ const ADVICE: [&str; 12] = [
 #[test]
 fn everything_can_be_shown_and_read_aloud() {
     for size in [crate::LEAST, [1360.0, 860.0], [2560.0, 1440.0]] {
-        tour(size, false, |hand, _| {
+        tour(size, false, |_, hand, _| {
             let mut wrong: Vec<String> = Vec::new();
             let unnamed = hand.unnamed().into_iter();
             wrong.extend(unnamed.map(|place| format!("something at {place:?} has no name")));
