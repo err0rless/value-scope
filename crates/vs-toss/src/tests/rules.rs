@@ -715,17 +715,15 @@ fn what_keeps_a_daily_rule_from_its_order_is_told_before_it_starts() {
     };
     let shares = "보유 수량이 지금(10.5주)과 달라지면 이 규칙은 주문하지 않습니다";
     let others = "같은 종목의 다른 지표 규칙 1개가 멈춥니다";
-    let again = "다음 거래일에 다시 주문할 수 있습니다";
+    let again = "앱이 꺼져 있으면, 주문이 체결되지 않거나 보유 수량이 다시 지금과 같아졌을 때 또 \
+                 주문할 수 있습니다";
     assert!(has(cross("하나"), shares));
     assert!(!has(cross("하나"), others));
-    assert!(!has(cross("하나"), again));
-    // One with a limit may find nobody, and then the number of shares stays as it is.
-    let limited = RuleDraft {
-        price: OrderPrice::Limit(dec!(199)),
-        ..cross("하나")
-    };
-    assert!(has(limited, again));
-    assert!(!has(dip("가격", dec!(190)), shares));
+    assert!(has(cross("하나"), again));
+    assert!(has(limited(cross("하나"), dec!(199)), again));
+    for text in [shares, again] {
+        assert!(!has(dip("가격", dec!(190)), text));
+    }
     create(&screen, cross("하나"));
     assert!(has(cross("둘"), others));
     assert!(has(dip("가격", dec!(190)), others));

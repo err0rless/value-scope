@@ -580,6 +580,18 @@ fn a_rule_that_buys_at_the_market_price_is_confirmed_with_its_limit() {
     assert_eq!(hand.sent().last(), Some(&Command::CreateRule(expected)));
 }
 
+/// The broker doesn't know that a daily rule is for one order.
+#[test]
+fn only_a_price_rule_ends_after_one_order_whatever_the_app_does() {
+    let mut hand = Hand::new(World::Live);
+    let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
+    assert!(says(&hand, "까지 기다리며, 한 번 주문하면 끝납니다."));
+    hand.play("click 뒤로; rest; click 골든크로스; rest; click 다음: 실거래 규칙 확인; rest");
+    let text = "까지 기다리며, 앱이 켜져 있으면 한 번 주문하고 끝납니다.";
+    assert!(says(&hand, text));
+}
+
 /// On the page of a new rule as well as on the one on which an old one starts again.
 #[test]
 fn an_american_sale_at_the_market_price_says_when_it_may_be_refused() {

@@ -227,13 +227,12 @@ pub fn live_warnings(
              종목의 다른 규칙이 먼저 주문한 경우도 같습니다.",
             grouped(held)
         ));
-        if limit_of(draft.price).is_some() {
-            all.push(
-                "지정가 주문이 하나도 체결되지 않으면, 앱이 꺼져 있는 동안에는 다음 거래일에 다시 \
-                 주문할 수 있습니다."
-                    .into(),
-            );
-        }
+        // Only the app knows that it has ordered, and the strategy only how many shares there are.
+        all.push(
+            "앱이 꺼져 있으면, 주문이 체결되지 않거나 보유 수량이 다시 지금과 같아졌을 때 또 주문할 \
+             수 있습니다."
+                .into(),
+        );
     }
     match cap {
         Some(cap) if draft.trigger.is_daily() => all.push(format!(

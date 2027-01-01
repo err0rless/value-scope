@@ -662,6 +662,11 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         let until = format::full_day(draft.until);
+        let once = match draft.trigger.is_daily() {
+            // The broker looks at it every day, until the app takes it back after its order.
+            true => "앱이 켜져 있으면 한 번 주문하고 끝납니다",
+            false => "한 번 주문하면 끝납니다",
+        };
         for (icon, text) in [
             (
                 Icon::Bolt,
@@ -671,10 +676,7 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
                 Icon::Warning,
                 "조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.".into(),
             ),
-            (
-                Icon::Clock,
-                format!("{until}까지 기다리며, 한 번 주문하면 끝납니다."),
-            ),
+            (Icon::Clock, format!("{until}까지 기다리며, {once}.")),
             (
                 Icon::Stop,
                 "'모두 중지'를 누르면 이 규칙도 멈춥니다.".into(),
