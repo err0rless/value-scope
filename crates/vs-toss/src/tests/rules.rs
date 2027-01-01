@@ -802,6 +802,55 @@ fn a_rule_without_an_answer_is_found_in_the_list() {
     }
 }
 
+/// A strategy whose registration got no answer and whose rules look different from those that
+/// were sent: an IF in an IF instead of an AND.
+fn lost_and_odd(name: &str, change: impl Fn(&mut Value)) -> Screen {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let mut world = screen.server.world();
+    world.trouble("POST", STRATEGIES, Act::DoAndHangUp, times);
+    drop(world);
+    screen.send(Command::CreateRule(cross(name)));
+    screen
+        .server
+        .wait("the strategy", |w| w.strategies.len() == 1);
+    let mut world = screen.server.world();
+    let rule = world.strategies[0]["tradingRules"]["rules"][0].clone();
+    let checks = &rule["condition"]["children"];
+    let inner = json!({"type": "IF", "condition": checks[0], "then": rule["then"]});
+    world.strategies[0]["tradingRules"] =
+        json!({"rules": [{"type": "IF", "condition": checks[1], "then": [inner]}]});
+    change(&mut world.strategies[0]);
+    drop(world);
+    screen.hear("규칙 등록을 확인하지 못함");
+    screen
+}
+
+#[test]
+fn a_lost_strategy_is_found_by_its_name_if_its_rules_cant_be_read() {
+    let screen = lost_and_odd("유실", |_| {});
+    screen.hear("규칙 확인: '유실': 이름과 기한, 등록 시각이 같은 전략이 토스증권에 있어");
+    let rule = screen.wait_rule("유실", RuleState::Watching);
+    assert!(rule.is_registered);
+    for _ in 0..3 {
+        screen.rest();
+    }
+    assert!(!screen.seen().has_told("등록되지 않은 것을 확인했습니다"));
+    // So it can be taken back.
+    screen.send(Command::StopAll);
+    screen.wait_rule("유실", RuleState::Paused);
+    assert_eq!(screen.server.world().strategies[0]["status"], "DELETED");
+}
+
+#[test]
+fn a_strategy_with_another_name_isnt_taken_for_a_lost_one() {
+    for (key, other) in [("name", json!("다른 것")), ("endDate", json!("2026-09-11"))] {
+        let screen = lost_and_odd("유실", |strategy| strategy[key] = other.clone());
+        screen.hear("규칙을 등록하지 못함: '유실': 토스증권에 등록되지 않은 것을 확인했습니다");
+        assert_eq!(screen.server.world().strategies[0]["status"], "ACTIVE");
+    }
+}
+
 #[test]
 fn the_first_of_several_equal_rules_is_the_lost_one() {
     let screen = Screen::live();
@@ -994,6 +1043,7 @@ fn a_rule_that_was_deleted_elsewhere_is_paused() {
     for name in ["조건", "전략"] {
         screen.wait_rule(name, RuleState::Paused);
         assert!(has_history(&screen, name, "토스증권에서 삭제되어"));
+        screen.hear(&format!("규칙이 멈춤: '{name}': 토스증권에서 삭제되어"));
     }
 }
 

@@ -507,6 +507,8 @@ pub struct Listed {
     pub remote: Remote,
     /// `None` if it is of a kind that this app doesn't have.
     pub draft: Option<RuleDraft>,
+    /// What even the list says of a strategy: its name and its last day.
+    pub label: Option<(String, NaiveDate)>,
     pub state: RuleState,
     /// Somebody has deleted it, in this app or in the one of the broker.
     pub is_deleted: bool,
@@ -593,6 +595,7 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
     Some(Listed {
         remote: Remote::Conditional(v.text("conditionalOrderId")?.into()),
         draft: draft(),
+        label: None,
         state,
         // Those just disappear.
         is_deleted: false,
@@ -607,6 +610,7 @@ pub fn read_strategy(v: &Value) -> Option<Listed> {
     Some(Listed {
         remote: Remote::Strategy(v.text("strategyId")?.into()),
         draft: read_tree(v).map(|(draft, _)| draft),
+        label: v.text("name").map(Into::into).zip(v.date("endDate")),
         state: match v.text("status").unwrap_or_default() {
             "PAUSED" => RuleState::Paused,
             "FINISHED" | "DELETED" => RuleState::Expired,

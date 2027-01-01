@@ -212,16 +212,27 @@ fn is_it(listed: &Listed, entry: &Entry, draft: &RuleDraft) -> bool {
     let Some(other) = &listed.draft else {
         return false;
     };
-    let early = entry.at - chrono::Duration::minutes(1);
-    let late = entry.at + chrono::Duration::minutes(10);
     let is_named = !draft.trigger.is_daily() || other.name == draft.name.trim();
-    (early..=late).contains(&listed.created)
+    is_then(listed, entry)
         && is_named
         && (&other.symbol, other.side) == (&draft.symbol, draft.side)
         && (other.quantity, other.price) == (draft.quantity, draft.price)
         && other.profit_price() == draft.profit_price()
         && other.until == draft.until
         && levels(other.trigger) == levels(draft.trigger)
+}
+
+/// Whether a strategy can be this rule although its own rules look different from what was sent.
+fn is_odd(listed: &Listed, entry: &Entry, draft: &RuleDraft) -> bool {
+    let label = (draft.name.trim().to_owned(), draft.until);
+    listed.draft.is_none() && is_then(listed, entry) && listed.label == Some(label)
+}
+
+/// Whether it was made when this was sent.
+fn is_then(listed: &Listed, entry: &Entry) -> bool {
+    let early = entry.at - chrono::Duration::minutes(1);
+    let late = entry.at + chrono::Duration::minutes(10);
+    (early..=late).contains(&listed.created)
 }
 
 fn levels(trigger: Trigger) -> Trigger {
@@ -1650,16 +1661,32 @@ impl Core {
             return;
         };
         let (id, draft) = (kept.rule.id.as_str(), &kept.rule.draft);
-        let found = listed.iter().filter(|l| !self.is_mine(l));
-        let found = found.filter(|l| is_it(l, &entry, draft));
+        let others: Vec<&Listed> = listed.iter().filter(|l| !self.is_mine(l)).collect();
+        let found = others.iter().filter(|l| is_it(l, &entry, draft));
         let count = found.clone().count();
         // Whoever has made the same again elsewhere did so after this one.
-        if let Some(first) = found.min_by_key(|l| l.created) {
-            let (Remote::Conditional(remote) | Remote::Strategy(remote)) = &first.remote;
-            self.rule_arrived(id, &entry.key, remote);
+        let first = found.min_by_key(|l| l.created);
+        let odd = others.iter().filter(|l| is_odd(l, &entry, draft));
+        let odd = odd.min_by_key(|l| l.created);
+        let is_late = self.is_late(&entry.key, asked);
+        if let Some(first) = first {
+            self.rule_arrived(id, &entry.key, first.remote.id());
             let text = format!("{}: 등록된 것을 확인했습니다.", title(draft));
             self.tell_found("규칙", &text, count);
-        } else if is_whole && self.is_late(&entry.key, asked) {
+        } else if let Some(odd) = odd {
+            let remote = odd.remote.id();
+            // It may only be that nobody has asked for its rules yet.
+            if !self.registry.trees.contains_key(remote) && !is_late {
+                return;
+            }
+            self.rule_arrived(id, &entry.key, remote);
+            let text = format!(
+                "{}: 이름과 기한, 등록 시각이 같은 전략이 토스증권에 있어 이 규칙으로 봅니다. \
+                 내용은 읽지 못했으니 토스증권 앱에서 확인해 주세요.",
+                title(draft)
+            );
+            self.problem("규칙 확인", &text);
+        } else if is_whole && is_late {
             let why = "토스증권에 등록되지 않은 것을 확인했습니다.";
             self.rule_failed(id, &entry.key, why);
         }
