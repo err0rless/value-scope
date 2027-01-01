@@ -59,8 +59,33 @@ pub struct RuleDraft {
     pub side: Side,
     /// Whole shares.
     pub quantity: Decimal,
+    /// What the order is made for. In a bracket it is the one that cuts the loss.
     pub price: OrderPrice,
+    /// The limit of the order that takes the profit of a bracket, if `price` is a limit, too.
+    /// Without it, as in rules of older versions, both orders have the same one.
+    #[serde(default)]
+    pub profit_limit: Option<Decimal>,
     pub until: NaiveDate,
+}
+
+impl RuleDraft {
+    /// What the order is made for that takes the profit of a bracket.
+    pub fn profit_price(&self) -> OrderPrice {
+        match (self.price, self.profit_limit) {
+            (OrderPrice::Limit(_), Some(limit)) => OrderPrice::Limit(limit),
+            (price, _) => price,
+        }
+    }
+
+    /// A bracket takes its profit at the price that it waits for, unless another one was
+    /// chosen. For nothing that is registered: there it stays what the broker knows.
+    pub fn add_profit_limit(&mut self) {
+        if let (Trigger::Bracket { take_profit, .. }, OrderPrice::Limit(_)) =
+            (self.trigger, self.price)
+        {
+            self.profit_limit = self.profit_limit.or(Some(take_profit));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,4 +118,44 @@ pub struct Rule {
     pub created: Time,
     /// What it did, newest first.
     pub history: Vec<RuleEntry>,
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_decimal::dec;
+
+    use super::*;
+
+    #[test]
+    fn a_profit_is_taken_where_it_is_waited_for_unless_somebody_says_otherwise() {
+        let draft = |price, profit_limit| RuleDraft {
+            name: String::new(),
+            symbol: Symbol::new("AAPL"),
+            trigger: Trigger::Bracket {
+                stop_loss: dec!(180),
+                take_profit: dec!(230),
+            },
+            side: Side::Sell,
+            quantity: dec!(1),
+            price,
+            profit_limit,
+            until: NaiveDate::MAX,
+        };
+        use OrderPrice::{Limit, Market};
+        for (price, limit, before, after) in [
+            (Limit(dec!(178)), None, Limit(dec!(178)), Limit(dec!(230))),
+            (
+                Limit(dec!(178)),
+                Some(dec!(229)),
+                Limit(dec!(229)),
+                Limit(dec!(229)),
+            ),
+            (Market, None, Market, Market),
+        ] {
+            let mut draft = draft(price, limit);
+            assert_eq!(draft.profit_price(), before);
+            draft.add_profit_limit();
+            assert_eq!((draft.price, draft.profit_price()), (price, after));
+        }
+    }
 }

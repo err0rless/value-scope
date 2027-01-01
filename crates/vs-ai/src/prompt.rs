@@ -36,6 +36,7 @@ take_profit), golden_cross and dead_cross (short and long, in days), rsi_at_most
 - Relative prices such as `5% 떨어지면` need the current price. If it isn't given, they aren't \
 possible. Say so.
 - Prices are in the currency of the stock. Quantities are whole shares.
+- `limit_price` is for an order at a fixed price. In a bracket it is the one that cuts the loss.
 - `days` is how long the rule lives: 30 unless the sentence says otherwise, at most 90.
 - Unused fields are null.";
 
@@ -471,15 +472,18 @@ pub fn read_rule(answer: &Value, symbol: &Symbol, today: NaiveDate) -> Result<Ru
     };
     let quantity = number("quantity").filter(|q| q.is_integer());
     let lives = days("days").unwrap_or(30).clamp(1, 90);
-    Ok(RuleDraft {
+    let mut draft = RuleDraft {
         name: short(&answer["name"], 40),
         symbol: symbol.clone(),
         trigger,
         side,
         quantity: quantity.ok_or("몇 주인지 알려 주세요. 1주 단위로만 가능합니다.")?,
         price: number("limit_price").map_or(OrderPrice::Market, OrderPrice::Limit),
+        profit_limit: None,
         until: today + Days::new(u64::from(lives)),
-    })
+    };
+    draft.add_profit_limit();
+    Ok(draft)
 }
 
 #[cfg(test)]
@@ -566,6 +570,20 @@ mod tests {
             assert!(read_rule(&answer, &symbol, today()).is_err(), "{name}");
             answer[name] = before;
         }
+        // What takes the profit isn't sold for the price of the loss.
+        let mut bracket = answer.clone();
+        for (name, value) in [
+            ("trigger", json!("bracket")),
+            ("side", json!("sell")),
+            ("stop_loss", json!(150)),
+            ("take_profit", json!(200)),
+            ("limit_price", json!(149)),
+        ] {
+            bracket[name] = value;
+        }
+        let rule = read_rule(&bracket, &symbol, today()).unwrap();
+        assert_eq!(rule.price, OrderPrice::Limit(149.into()));
+        assert_eq!(rule.profit_price(), OrderPrice::Limit(200.into()));
         answer["possible"] = json!(false);
         answer["problem"] = json!("몇 주인가요?");
         assert_eq!(

@@ -29,7 +29,7 @@ The app can spend real money. These rules come before convenience, speed and loo
 
 **Pausing.** The API can't pause a rule. So the app deletes it at the broker and keeps it. To start it again is to register it anew, with all checks and only in live mode.
 
-**Price rules** are conditional orders. The broker isn't told a direction, it waits until the price touches the one of the rule. So a rule whose condition is met already isn't made, and one that the price has passed on its way to the broker is taken back.
+**Price rules** are conditional orders. The broker isn't told a direction, it waits until the price touches the one of the rule. So a rule whose condition is met already isn't made, and one that the price has passed on its way to the broker is taken back. A rule that cuts a loss or takes a profit has an order for each end, both with a limit, as the broker takes no others there. Each has its own price, and the confirmation names both: the one of the loss would give a profit away. Neither may be above the price that starts it. The order would only wait then, and the broker has dropped the other end already.
 
 **Daily rules** are strategies of the broker, which go on every day. A rule of the app is for one order: its strategy only buys while there aren't more shares than at the start and only sells while there aren't fewer whole ones (the documents don't say whether the broker counts parts of a share there), and it is deleted as soon as its order has an id. If other trades have changed the number, the rule would wait in vain. So the app takes it back, shows it as paused and tells the user.
 

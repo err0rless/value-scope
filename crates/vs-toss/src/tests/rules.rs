@@ -112,26 +112,56 @@ fn a_rule_about_the_price_is_a_conditional_order() {
     assert_eq!(screen.seen().store.rules.len(), 1);
 }
 
-#[test]
-fn cutting_a_loss_and_taking_a_profit_are_one_rule() {
-    let screen = Screen::live();
+/// Sells ten shares of Apple below 180 or above 230 dollars, each at a price of its own.
+fn bracket(name: &str) -> RuleDraft {
     let trigger = Trigger::Bracket {
         stop_loss: dec!(180),
         take_profit: dec!(230),
     };
-    let mut draft = rule("지키기", "AAPL", trigger, Side::Sell, 10);
-    screen.send(Command::CreateRule(draft.clone()));
-    screen.hear("규칙을 만들지 않음: 토스증권은 손절·익절 조건주문을 지정가로만 받습니다");
-    draft.price = OrderPrice::Limit(dec!(178));
+    RuleDraft {
+        price: OrderPrice::Limit(dec!(178)),
+        profit_limit: Some(dec!(229)),
+        ..rule(name, "AAPL", trigger, Side::Sell, 10)
+    }
+}
+
+#[test]
+fn cutting_a_loss_and_taking_a_profit_are_one_rule() {
+    let screen = Screen::live();
+    let mut draft = bracket("지키기");
+    for (price, profit_limit, why) in [
+        (OrderPrice::Market, None, "지정가로만 받습니다"),
+        (draft.price, None, "익절 주문 가격을 입력해 주세요"),
+        (draft.price, Some(dec!(231)), "익절 가격과 같거나 낮아야"),
+        (
+            draft.price,
+            Some(dec!(229.001)),
+            "익절 주문 가격: 호가 단위",
+        ),
+        (
+            OrderPrice::Limit(dec!(181)),
+            draft.profit_limit,
+            "손절 가격과 같거나 낮아야",
+        ),
+    ] {
+        let wrong = RuleDraft {
+            price,
+            profit_limit,
+            ..draft.clone()
+        };
+        screen.send(Command::CreateRule(wrong));
+        screen.hear(why);
+    }
     create(&screen, draft.clone());
     let all = sent(&screen, CONDITIONALS);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].body["type"], "OCO");
     assert_eq!(all[0].body["orderType"], "LIMIT");
-    let leg = |at: &str| json!({"orderSide": "SELL", "triggerPrice": at, "orderPrice": "178"});
+    // A profit isn't sold off at the price for a loss.
+    let leg = |at: &str, price: &str| json!({"orderSide": "SELL", "triggerPrice": at, "orderPrice": price});
     assert_eq!(
         (&all[0].body["first"], &all[0].body["second"]),
-        (&leg("230"), &leg("180"))
+        (&leg("230", "229"), &leg("180", "178"))
     );
     // More than there is can't be sold.
     draft.name = "너무 많이".into();
@@ -139,6 +169,35 @@ fn cutting_a_loss_and_taking_a_profit_are_one_rule() {
     screen.send(Command::CreateRule(draft));
     screen.hear("보유 수량 10.5주보다 많이 팔 수 없습니다");
     assert_eq!(sent(&screen, CONDITIONALS).len(), 1);
+}
+
+/// Both of its orders had the price for the loss. What the broker has is shown as it is.
+#[test]
+fn a_bracket_of_an_older_version_gets_a_price_for_the_profit_with_its_next_registration() {
+    let mut screen = Screen::live();
+    let id = create(&screen, bracket("지키기"));
+    screen.stop();
+    let file = screen.dir.join("rules.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let draft = kept[0]["rule"]["draft"].as_object_mut().unwrap();
+    assert!(draft.remove("profit_limit").is_some());
+    std::fs::write(&file, kept.to_string()).unwrap();
+    for rule in &mut screen.server.world().conditionals {
+        rule["first"]["orderPrice"] = json!("178");
+    }
+    screen.connect();
+    let old = screen.wait_rule("지키기", RuleState::Watching).draft;
+    assert_eq!(old.profit_price(), OrderPrice::Limit(dec!(178)));
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    let paused = screen.wait_rule("지키기", RuleState::Paused).draft;
+    assert_eq!(paused.profit_price(), OrderPrice::Limit(dec!(230)));
+    screen.go_live(50_000_000, 50_000_000, 9);
+    screen.send(Command::SetRuleActive(id, true));
+    screen.wait_rule("지키기", RuleState::Watching);
+    screen.hear("규칙 등록: '지키기'");
+    let all = sent(&screen, CONDITIONALS);
+    assert_eq!(all[1].body["first"]["orderPrice"], "230");
+    assert_eq!(all[1].body["second"]["orderPrice"], "178");
 }
 
 #[test]
@@ -1014,6 +1073,23 @@ fn a_price_rule_on_paper_goes_off_beside_an_order_of_the_other_side() {
     screen.server.world().prices.extend([higher]);
     screen.wait_rule("비싸게 팔기", RuleState::Done);
     wait_shares(&screen, dec!(1));
+}
+
+#[test]
+fn a_bracket_on_paper_sells_at_the_price_of_the_end_that_was_reached() {
+    for (price, sold_at) in [(dec!(231), dec!(229)), (dec!(179), dec!(178))] {
+        let screen = Screen::connected();
+        screen.order(buy("AAPL", dec!(201), 10));
+        wait_shares(&screen, dec!(10));
+        screen.send(Command::CreateRule(bracket("지키기")));
+        screen.wait_rule("지키기", RuleState::Watching);
+        let now = ("AAPL".to_owned(), price);
+        screen.server.world().prices.extend([now]);
+        screen.wait_rule("지키기", RuleState::Done);
+        let seen = screen.seen();
+        let order = seen.newest(TradeMode::Paper).unwrap();
+        assert_eq!(order.price, OrderPrice::Limit(sold_at), "at {price}");
+    }
 }
 
 #[test]

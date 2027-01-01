@@ -80,11 +80,8 @@ pub fn bad_rule(
         return Some("기한은 오늘부터 1년 안으로 정해 주세요.".into());
     }
     let wrong = |price| bad_price(price, scale, currency, (None, None));
-    let order_price = match draft.price {
-        OrderPrice::Limit(price) => Some(price),
-        OrderPrice::Market => None,
-    };
-    if let Some(why) = order_price.and_then(wrong) {
+    let limit = limit_of(draft.price);
+    if let Some(why) = limit.and_then(wrong) {
         return Some(format!("주문 가격: {why}"));
     }
     match draft.trigger {
@@ -104,17 +101,25 @@ pub fn bad_rule(
             if stop_loss >= take_profit {
                 return Some("손절 가격은 익절 가격보다 낮아야 합니다.".into());
             }
-            match order_price {
-                // At any other price the order for the loss would wait above the market.
-                Some(price) if price > stop_loss => {
-                    Some("지정가는 손절 가격과 같거나 낮아야 합니다.".into())
+            // Above the price that starts it an order would wait, while the other one of the two
+            // is gone.
+            match (limit, draft.profit_limit) {
+                (Some(loss), _) if loss > stop_loss => {
+                    Some("손절 주문 가격은 손절 가격과 같거나 낮아야 합니다.".into())
                 }
-                None if is_live => Some(
-                    "토스증권은 손절·익절 조건주문을 지정가로만 받습니다. 손절 가격 이하의 \
-                     지정가를 입력해 주세요."
+                (Some(_), None) => Some("익절 주문 가격을 입력해 주세요.".into()),
+                (Some(_), Some(profit)) if profit > take_profit => {
+                    Some("익절 주문 가격은 익절 가격과 같거나 낮아야 합니다.".into())
+                }
+                (Some(_), Some(profit)) => {
+                    wrong(profit).map(|why| format!("익절 주문 가격: {why}"))
+                }
+                (None, _) if is_live => Some(
+                    "토스증권은 손절·익절 조건주문을 지정가로만 받습니다. 손절과 익절의 주문 \
+                     가격을 입력해 주세요."
                         .into(),
                 ),
-                _ => None,
+                (None, _) => None,
             }
         }
         Trigger::GoldenCross { short, long } | Trigger::DeadCross { short, long } => {
@@ -142,15 +147,30 @@ pub fn bad_rule(
     })
 }
 
+fn limit_of(price: OrderPrice) -> Option<Decimal> {
+    match price {
+        OrderPrice::Limit(price) => Some(price),
+        OrderPrice::Market => None,
+    }
+}
+
+/// What the order of a rule is made for when the price is this. A bracket has two.
+pub fn order_price(draft: &RuleDraft, price: Decimal) -> OrderPrice {
+    match draft.trigger {
+        Trigger::Bracket { take_profit, .. } if price >= take_profit => draft.profit_price(),
+        _ => draft.price,
+    }
+}
+
 /// What the order of a rule may be worth, in the currency of the stock. `price` is the one
-/// of now.
+/// of now. Of a bracket it is the larger one, which takes the profit.
 pub fn worth(draft: &RuleDraft, price: Option<Decimal>) -> Option<Decimal> {
-    let trigger = match draft.trigger {
-        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => Some(at),
-        Trigger::Bracket { take_profit, .. } => Some(take_profit),
-        _ => price,
+    let (trigger, order) = match draft.trigger {
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => (Some(at), draft.price),
+        Trigger::Bracket { take_profit, .. } => (Some(take_profit), draft.profit_price()),
+        _ => (price, draft.price),
     };
-    let share = match (draft.price, draft.side) {
+    let share = match (order, draft.side) {
         (OrderPrice::Limit(limit), Side::Buy) => limit,
         // Sold at this price or better.
         (OrderPrice::Limit(limit), Side::Sell) => trigger.map_or(limit, |t| t.max(limit)),
@@ -243,12 +263,12 @@ pub fn registration(
 }
 
 fn conditional(draft: &RuleDraft, key: &str, is_large: bool) -> Value {
-    let leg = |at: Decimal| {
+    let leg = |at: Decimal, price: OrderPrice| {
         let mut leg = json!({
             "orderSide": side_name(draft.side),
             "triggerPrice": at.normalize().to_string(),
         });
-        if let OrderPrice::Limit(price) = draft.price {
+        if let OrderPrice::Limit(price) = price {
             leg["orderPrice"] = json!(price.normalize().to_string());
         }
         leg
@@ -267,12 +287,12 @@ fn conditional(draft: &RuleDraft, key: &str, is_large: bool) -> Value {
             take_profit,
         } => {
             body["type"] = json!("OCO");
-            body["first"] = leg(take_profit);
-            body["second"] = leg(stop_loss);
+            body["first"] = leg(take_profit, draft.profit_price());
+            body["second"] = leg(stop_loss, draft.price);
         }
         Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
             body["type"] = json!("SINGLE");
-            body["first"] = leg(at);
+            body["first"] = leg(at, draft.price);
         }
         _ => {}
     }
@@ -387,15 +407,19 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
         let (first, symbol) = (first?, Symbol::new(v.text("symbol")?));
         let at = first.number("triggerPrice")?;
         let side = side(first.text("orderSide")?)?;
-        let (trigger, limit) = match (v.text("type")?, second) {
+        let (trigger, limit, profit_limit) = match (v.text("type")?, second) {
             ("OCO", Some(second)) => {
                 let other = second.number("triggerPrice")?;
                 let trigger = Trigger::Bracket {
                     stop_loss: at.min(other),
                     take_profit: at.max(other),
                 };
-                let limits = [first, second].map(|leg| leg.number("orderPrice"));
-                (trigger, limits.into_iter().flatten().min())
+                let (loss, profit) = match at < other {
+                    true => (first, second),
+                    false => (second, first),
+                };
+                let limit = |leg: &Value| leg.number("orderPrice");
+                (trigger, limit(loss), limit(profit))
             }
             (kind, _) => {
                 if !matches!(kind, "SINGLE" | "OTO") {
@@ -410,7 +434,7 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
                 } else {
                     Trigger::PriceAtMost(at)
                 };
-                (trigger, first.number("orderPrice"))
+                (trigger, first.number("orderPrice"), None)
             }
         };
         let name = match v.text("type") {
@@ -424,6 +448,7 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
             side,
             quantity: v.number("quantity")?,
             price: limit.map_or(OrderPrice::Market, OrderPrice::Limit),
+            profit_limit,
             until: v.date("expireDate").unwrap_or(NaiveDate::MAX),
         })
     };
@@ -520,6 +545,7 @@ fn read_tree(v: &Value) -> Option<RuleDraft> {
             "LIMIT" => OrderPrice::Limit(constant(order.field("price")?)?),
             _ => return None,
         },
+        profit_limit: None,
         until: v.date("endDate").unwrap_or(NaiveDate::MAX),
     })
 }
@@ -589,6 +615,7 @@ mod tests {
             side,
             quantity: dec!(3),
             price,
+            profit_limit: None,
             until: "2026-09-10".parse().unwrap(),
         }
     }
@@ -625,7 +652,9 @@ mod tests {
                 stop_loss,
                 take_profit,
             };
-            draft("AAPL", trigger, Sell, price)
+            let mut draft = draft("AAPL", trigger, Sell, price);
+            draft.add_profit_limit();
+            draft
         };
         let day = |trigger| draft("AAPL", trigger, Buy, Market);
         for (rule, expected) in [
@@ -703,13 +732,16 @@ mod tests {
             take_profit: dec!(80_000),
         };
         let price = OrderPrice::Limit(dec!(64_000));
-        let rule = draft("005930", trigger, Side::Sell, price);
+        let mut rule = draft("005930", trigger, Side::Sell, price);
+        rule.profit_limit = Some(dec!(79_900));
         let body = conditional(&rule, "k", true);
         assert_eq!(body["type"], "OCO");
-        let leg = |at| json!({"orderSide": "SELL", "triggerPrice": at, "orderPrice": "64000"});
-        assert_eq!(body["first"], leg("80000"));
-        assert_eq!(body["second"], leg("65000"));
+        let leg = |at, price| json!({"orderSide": "SELL", "triggerPrice": at, "orderPrice": price});
+        assert_eq!(body["first"], leg("80000", "79900"));
+        assert_eq!(body["second"], leg("65000", "64000"));
         assert_eq!(body["confirmHighValueOrder"], true);
+        // For the limits it is worth what the larger one of the two brings.
+        assert_eq!(worth(&rule, None), Some(dec!(240_000)));
         let rule = draft(
             "AAPL",
             Trigger::PriceAtLeast(dec!(210)),
@@ -779,6 +811,30 @@ mod tests {
             let listed = read_strategy(&body).unwrap();
             assert_eq!(listed.draft, Some(rule));
             assert_eq!(listed.state, RuleState::Watching);
+        }
+    }
+
+    #[test]
+    fn a_bracket_is_read_back_with_both_of_its_prices() {
+        let trigger = Trigger::Bracket {
+            stop_loss: dec!(180),
+            take_profit: dec!(230),
+        };
+        let mut rule = draft("AAPL", trigger, Side::Sell, OrderPrice::Limit(dec!(178)));
+        rule.profit_limit = Some(dec!(229.5));
+        let mut body = conditional(&rule, "k", false);
+        body["conditionalOrderId"] = json!("c");
+        body["status"] = json!("WATCHING");
+        body["createdAt"] = json!("2026-07-02T09:00:00+09:00");
+        // Other programs may name them the other way round.
+        for _ in 0..2 {
+            let listed = read_conditional(&body, |_| None).unwrap();
+            let draft = listed.draft.unwrap();
+            assert_eq!((draft.trigger, draft.price), (rule.trigger, rule.price));
+            assert_eq!(draft.profit_limit, rule.profit_limit);
+            let first = body["first"].take();
+            body["first"] = body["second"].take();
+            body["second"] = first;
         }
     }
 

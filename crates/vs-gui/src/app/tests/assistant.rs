@@ -182,6 +182,7 @@ fn a_rule_that_is_being_confirmed_stays_as_it_is() {
         side: Side::Buy,
         quantity: dec!(100),
         price: OrderPrice::Market,
+        profit_limit: None,
         until: vs_core::sample::now().date_naive() + vs_core::chrono::Duration::days(300),
     };
     let sentence = |hand: &Hand| {

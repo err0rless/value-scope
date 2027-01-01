@@ -20,7 +20,7 @@ use super::market::{or_none, read_candles};
 use super::trade::{Shared, new_key, whole};
 use super::{Core, RULES, Task, Undone};
 use crate::auto::{
-    Listed, Remote, Run, action, bad_rule, bound, is_over, met, met_daily, needed,
+    Listed, Remote, Run, action, bad_rule, bound, is_over, met, met_daily, needed, order_price,
     read_conditional, read_runs, read_strategy, registration, worth,
 };
 use crate::check::over_limits;
@@ -86,6 +86,14 @@ pub struct Kept {
     noted: Option<NaiveDate>,
 }
 
+impl Kept {
+    /// It isn't at the broker any more, so only what this app knows of it counts.
+    fn forget_remote(&mut self) {
+        self.remote = None;
+        self.rule.draft.add_profit_limit();
+    }
+}
+
 /// What is known of rules beyond their own state.
 #[derive(Default)]
 pub struct Registry {
@@ -143,6 +151,7 @@ fn is_it(listed: &Listed, entry: &Entry, draft: &RuleDraft) -> bool {
         && is_named
         && (&other.symbol, other.side) == (&draft.symbol, draft.side)
         && (other.quantity, other.price) == (draft.quantity, draft.price)
+        && other.profit_price() == draft.profit_price()
         && other.until == draft.until
         && levels(other.trigger) == levels(draft.trigger)
 }
@@ -274,12 +283,15 @@ impl Core {
         }
         // One whose registration is known to have failed.
         let journal = &self.journal;
-        self.kept.retain(|k| {
-            let is_open = |e: &Entry| !e.is_over;
-            k.rule.state != RuleState::Watching
-                || k.remote.is_some()
-                || journal.get(&k.key).is_some_and(is_open)
-        });
+        let is_open = |k: &Kept| journal.get(&k.key).is_some_and(|e| !e.is_over);
+        self.kept
+            .retain(|k| k.rule.state != RuleState::Watching || k.remote.is_some() || is_open(k));
+        // Those of older versions don't say what a profit is taken for.
+        for kept in &mut self.kept {
+            if kept.remote.is_none() && !is_open(kept) {
+                kept.rule.draft.add_profit_limit();
+            }
+        }
         self.stale.rules = true;
     }
 
@@ -552,7 +564,7 @@ impl Core {
             return;
         };
         kept.rule.state = state;
-        kept.remote = None;
+        kept.forget_remote();
         kept.is_unwanted = false;
         note(&mut kept.rule, now, why);
         let key = kept.key.clone();
@@ -1213,7 +1225,7 @@ impl Core {
         self.withdraw(id, move |core, undone| match undone {
             Undone::Done | Undone::Over(_) => {
                 if let Some(kept) = core.kept_rule(&key) {
-                    kept.remote = None;
+                    kept.forget_remote();
                 }
                 core.keep_rules();
             }
@@ -1478,7 +1490,7 @@ impl Core {
             let order = OrderDraft {
                 symbol: draft.symbol.clone(),
                 side: draft.side,
-                price: draft.price,
+                price: order_price(&draft, offer.price),
                 size: OrderSize::Shares(quantity),
             };
             let (name, rule) = (market.name(&draft.symbol), draft.name.trim());

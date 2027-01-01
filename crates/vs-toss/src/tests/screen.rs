@@ -272,6 +272,7 @@ pub fn rule(name: &str, text: &str, trigger: Trigger, side: Side, quantity: i64)
         side,
         quantity: quantity.into(),
         price: OrderPrice::Market,
+        profit_limit: None,
         until: "2026-09-10".parse().unwrap(),
     }
 }

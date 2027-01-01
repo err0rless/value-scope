@@ -367,8 +367,11 @@ impl Core {
         if let Some(ledger) = core.load(SAMPLES, "예시 모의투자") {
             core.samples = ledger;
         }
-        if let Some(ledger) = core.load(PAPER, "모의투자") {
+        if let Some(ledger) = core.load::<Ledger>(PAPER, "모의투자") {
             core.paper = ledger;
+            // Those of older versions don't say what a profit is taken for.
+            let rules = core.paper.rules.iter_mut();
+            rules.for_each(|rule| rule.draft.add_profit_limit());
         }
         core.kept = core.load(RULES, "자동매매 규칙").unwrap_or_default();
         core.mend_rules();

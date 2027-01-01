@@ -476,6 +476,33 @@ fn a_rule_for_real_money_is_explained_and_pulled() {
     assert_eq!(rules.count(), 1);
 }
 
+/// The broker takes both orders of a bracket only with a limit, and each has its own.
+#[test]
+fn a_bracket_for_real_money_names_the_prices_of_both_orders() {
+    const SLIDE: &str = "밀어서 실제 매도 규칙 시작";
+    let mut hand = Hand::new(World::Live);
+    hand.play("open AAPL; page 매매; enter 규칙 만들기; rest; click 다음: 실거래 규칙 확인; rest");
+    let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
+    assert!(says(
+        &hand,
+        "손절은 $212.91, 익절은 $266.13에 지정가로 매도합니다."
+    ));
+    hand.play("click 뒤로; rest; focus 손절 주문 가격; text 210; rest");
+    hand.play("focus 익절 주문 가격; text 265.5; rest; click 다음: 실거래 규칙 확인; rest");
+    assert!(says(
+        &hand,
+        "손절은 $210.00, 익절은 $265.50에 지정가로 매도합니다."
+    ));
+    hand.pull(SLIDE, 1.0);
+    hand.rest();
+    let sent = hand.sent();
+    let Some(Command::CreateRule(draft)) = sent.last() else {
+        panic!("no rule but {:?}", sent.last());
+    };
+    assert_eq!(draft.price, OrderPrice::Limit(dec!(210)));
+    assert_eq!(draft.profit_limit, Some(dec!(265.5)));
+}
+
 #[test]
 fn a_rule_for_real_money_only_goes_on_after_a_pull() {
     let mut hand = Hand::new(World::Live);

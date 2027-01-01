@@ -112,6 +112,9 @@ pub(crate) struct Editor {
     shares: String,
     is_market: bool,
     limit: String,
+    /// The limits of the two orders of a bracket. An empty one is the price that is waited for.
+    loss: String,
+    profit: String,
     until: Until,
     /// Empty as long as the user hasn't typed one. The rule then gets a fitting one.
     name: String,
@@ -166,6 +169,8 @@ impl Editor {
             shares: format::quantity(shares),
             is_market: true,
             limit: near(0),
+            loss: String::new(),
+            profit: String::new(),
             until: Until::Months(3),
             name: String::new(),
             confirming: None,
@@ -198,8 +203,13 @@ impl Editor {
         self.side = draft.side;
         self.shares = format::quantity(draft.quantity);
         self.is_market = matches!(draft.price, OrderPrice::Market);
+        self.loss.clear();
+        self.profit = draft.profit_limit.map(price).unwrap_or_default();
         if let OrderPrice::Limit(value) = draft.price {
-            self.limit = price(value);
+            match self.template {
+                Bracket => self.loss = price(value),
+                _ => self.limit = price(value),
+            }
         }
         self.until = Until::Day(draft.until);
         self.name = draft.name.clone();
@@ -252,6 +262,41 @@ impl Editor {
         }
     }
 
+    /// The broker takes the two orders of a bracket only with limits.
+    fn is_limit_only(&self, store: &Store) -> bool {
+        self.template == Bracket && store.mode == TradeMode::Live
+    }
+
+    /// What the order is made for, and the one that takes a profit if that is another one.
+    fn prices(
+        &self,
+        trigger: Trigger,
+        is_market: bool,
+    ) -> Result<(OrderPrice, Option<Decimal>), &'static str> {
+        let known = |text: &str| format::parse(text).filter(|v| *v > Decimal::ZERO);
+        if is_market {
+            return Ok((OrderPrice::Market, None));
+        }
+        let Trigger::Bracket {
+            stop_loss,
+            take_profit,
+        } = trigger
+        else {
+            let limit = known(&self.limit).ok_or("주문 가격을 입력해 주세요.")?;
+            return Ok((OrderPrice::Limit(limit), None));
+        };
+        // Above the price that starts it an order would wait, and the other one is gone.
+        let limit = |text: &str, at: Decimal, wrong| match text.trim() {
+            "" => Ok(at),
+            text => known(text).filter(|price| *price <= at).ok_or(wrong),
+        };
+        let wrong = "손절 주문 가격은 손절 가격과 같거나 낮아야 합니다.";
+        let loss = limit(&self.loss, stop_loss, wrong)?;
+        let wrong = "익절 주문 가격은 익절 가격과 같거나 낮아야 합니다.";
+        let profit = limit(&self.profit, take_profit, wrong)?;
+        Ok((OrderPrice::Limit(loss), Some(profit)))
+    }
+
     fn trigger(&self) -> Result<Trigger, &'static str> {
         let known = |text: &str| format::parse(text).filter(|v| *v > Decimal::ZERO);
         let price = || known(&self.price).ok_or("기준 가격을 입력해 주세요.");
@@ -299,11 +344,8 @@ impl Editor {
         if !quantity.fract().is_zero() {
             return Err("규칙은 1주 단위로만 주문합니다.");
         }
-        let price = if self.is_market {
-            OrderPrice::Market
-        } else {
-            OrderPrice::Limit(known(&self.limit).ok_or("주문 가격을 입력해 주세요.")?)
-        };
+        let is_market = self.is_market && !self.is_limit_only(store);
+        let (price, profit_limit) = self.prices(trigger, is_market)?;
         let until = self.until.day(today);
         if until < today {
             return Err("기간이 이미 지났습니다.");
@@ -319,6 +361,7 @@ impl Editor {
             side: self.side,
             quantity,
             price,
+            profit_limit,
             until,
         })
     }
@@ -378,9 +421,14 @@ pub(super) fn sentence(draft: &RuleDraft, name: &str) -> String {
     };
     let shares = format::shares(draft.quantity);
     let object = particle(&shares, "을", "를");
-    let how = match draft.price {
-        OrderPrice::Market => "시장가로".into(),
-        OrderPrice::Limit(price) => format!("{}에 지정가로", money(price)),
+    let how = match (draft.trigger, draft.price, draft.profit_price()) {
+        (Trigger::Bracket { .. }, OrderPrice::Limit(loss), OrderPrice::Limit(profit)) => format!(
+            "손절은 {}, 익절은 {}에 지정가로",
+            money(loss),
+            money(profit)
+        ),
+        (_, OrderPrice::Market, _) => "시장가로".into(),
+        (_, OrderPrice::Limit(price), _) => format!("{}에 지정가로", money(price)),
     };
     let side = format::side(draft.side);
     format!("{when} {shares}{object} {how} {side}합니다.")
@@ -976,7 +1024,10 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
             });
         }
     }
-    order(ui, editor, currency);
+    match editor.template {
+        Bracket => sales(ui, editor, currency, !editor.is_limit_only(store)),
+        _ => order(ui, editor, currency),
+    }
     ending(ui, editor, today);
 }
 
@@ -1022,22 +1073,51 @@ fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
             ];
             put_segmented(ui, rect, &mut editor.side, &sides);
         }
-        1 => {
-            let field = Field {
-                is_number: true,
-                unit: "주",
-                ..Field::new("규칙 수량", rect.width())
-            };
-            field.put(ui, id.with("shares"), rect, &mut editor.shares);
-        }
-        2 => {
-            let kinds = [Choice::new(true, "시장가"), Choice::new(false, "지정가")];
-            put_segmented(ui, rect, &mut editor.is_market, &kinds);
-        }
+        1 => shares(ui, rect, editor),
+        2 => kind(ui, rect, editor),
         _ if editor.is_market => still(ui, rect, "그때의 가격"),
         _ => {
             let field = money_field("규칙 주문 가격", currency, rect.width());
             field.put(ui, id.with("limit"), rect, &mut editor.limit);
+        }
+    });
+}
+
+fn shares(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
+    let field = Field {
+        is_number: true,
+        unit: "주",
+        ..Field::new("규칙 수량", rect.width())
+    };
+    let id = Id::new("rule form").with("shares");
+    field.put(ui, id, rect, &mut editor.shares);
+}
+
+fn kind(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
+    let kinds = [Choice::new(true, "시장가"), Choice::new(false, "지정가")];
+    put_segmented(ui, rect, &mut editor.is_market, &kinds);
+}
+
+/// The two orders of a bracket, each with a price of its own. That both sell is in its name.
+fn sales(ui: &mut Ui, editor: &mut Editor, currency: Currency, can_be_market: bool) {
+    let id = Id::new("rule form");
+    let names = ["수량", "주문 방식", "손절 주문 가격", "익절 주문 가격"];
+    labeled(ui, &names, &[0.8, 1.1, 1.0, 1.0], |ui, i, rect| match i {
+        0 => shares(ui, rect, editor),
+        1 if !can_be_market => still(ui, rect, "지정가"),
+        1 => kind(ui, rect, editor),
+        _ if can_be_market && editor.is_market => still(ui, rect, "그때의 가격"),
+        i => {
+            // Empty it is the price that is waited for.
+            let (name, hint, text) = match i {
+                2 => ("손절 주문 가격", &editor.stop, &mut editor.loss),
+                _ => ("익절 주문 가격", &editor.take, &mut editor.profit),
+            };
+            let field = Field {
+                hint,
+                ..money_field(name, currency, rect.width())
+            };
+            field.put(ui, id.with(name), rect, text);
         }
     });
 }
@@ -1118,11 +1198,27 @@ mod tests {
             side: Side::Buy,
             quantity: dec!(10),
             price: OrderPrice::Market,
+            profit_limit: None,
             until: sample::now().date_naive(),
         };
         assert_eq!(
             sentence(&draft, "엔비디아"),
             "엔비디아 현재가가 $150.00 이하가 되면 10주를 시장가로 매수합니다."
+        );
+        let bracket = RuleDraft {
+            trigger: Trigger::Bracket {
+                stop_loss: dec!(150),
+                take_profit: dec!(200),
+            },
+            side: Side::Sell,
+            price: OrderPrice::Limit(dec!(149)),
+            profit_limit: Some(dec!(199.5)),
+            ..draft
+        };
+        assert_eq!(
+            sentence(&bracket, "엔비디아"),
+            "엔비디아 현재가가 $150.00 이하로 내려가거나 $200.00 이상으로 오르면 10주를 손절은 \
+             $149.00, 익절은 $199.50에 지정가로 매도합니다."
         );
     }
 
@@ -1150,9 +1246,46 @@ mod tests {
             side: Side::Buy,
             quantity: dec!(3),
             price: OrderPrice::Limit(dec!(200)),
+            profit_limit: None,
             until: today + vs_core::chrono::Duration::days(45),
         };
         editor.fill(&draft);
-        assert_eq!(editor.draft(&store, today), Ok(draft));
+        assert_eq!(editor.draft(&store, today), Ok(draft.clone()));
+        let bracket = RuleDraft {
+            trigger: Trigger::Bracket {
+                stop_loss: dec!(210),
+                take_profit: dec!(260),
+            },
+            side: Side::Sell,
+            price: OrderPrice::Limit(dec!(209)),
+            profit_limit: Some(dec!(259)),
+            ..draft
+        };
+        editor.fill(&bracket);
+        assert_eq!(editor.draft(&store, today), Ok(bracket));
+    }
+
+    #[test]
+    fn no_order_of_a_bracket_waits_above_the_price_that_starts_it() {
+        let store = store();
+        let today = sample::now().date_naive();
+        let mut editor = Editor::new(&store, &Symbol::new("AAPL"));
+        editor.choose(Bracket);
+        editor.is_market = false;
+        (editor.stop, editor.take) = ("210".into(), "260".into());
+        for (loss, profit, is_right) in [
+            ("", "", true),
+            ("209", "259", true),
+            ("211", "", false),
+            ("", "261", false),
+            ("0", "", false),
+        ] {
+            (editor.loss, editor.profit) = (loss.into(), profit.into());
+            assert_eq!(
+                editor.draft(&store, today).is_ok(),
+                is_right,
+                "{loss} {profit}"
+            );
+        }
     }
 }
