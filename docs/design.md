@@ -82,6 +82,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - Nothing is ordered on the page of a stock. `매매` next to its name goes on to the page for orders, with the same stock.
 - The company in numbers is always there, without a click. At the top are PER, PBR and PSR with their place among those of earlier days, and the curve of the chosen one. How far that goes back is next to the heading. Where there is too little of it, only the figures are there. Then come what the company earns, how it grows, what it owes, what its owners get, and its size. Small columns in front of a share are the years before.
 - Every figure explains itself under the pointer and with the focus: what it is, its formula with the numbers of this company, how to read it, or why it is missing. Nothing is said about other companies, as no source tells that, and nothing that would advise anybody.
+- The chart names the highest and the lowest price of what can be seen, with the day, right at the candle. They go along when it is moved or zoomed.
 - The chart offers a year as soon as there is one, and then as many whole years as there are, five at most. Where candles would be thinner than two points, a line through the last prices takes their place.
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.

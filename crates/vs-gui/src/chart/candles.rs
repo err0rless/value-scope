@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Galley, Key, Mesh, Painter, Pos2, Rect, Response,
-    Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Galley, Id, Key, Mesh, Painter, Pos2, Rect,
+    Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, Duration, NaiveDate, Timelike};
 use vs_core::{Candle, Currency, Decimal, Interval, Symbol, Time};
@@ -200,6 +200,10 @@ const VOLUME: f32 = 0.17;
 const SMALL: f32 = 13.0;
 /// Shares of a candle move in steps this small.
 const FINE: f32 = 16.0;
+/// What the name of the highest or the lowest price needs beyond it.
+const NAMED: f32 = 20.0;
+/// What the dots of the filings need at the lower edge.
+const MARKS: f32 = 8.0;
 /// Nobody can tell one from the next one below that width. A line says more.
 const THINNEST: f32 = 2.0;
 
@@ -296,7 +300,14 @@ impl Chart {
             right: glide("right", self.right),
         };
         let seen = view.seen(series.bars.len());
-        let wanted = fitting(&series.bars[seen.clone()]);
+        let below = if subject.marks.is_empty() { 0.0 } else { MARKS };
+        let height = plot.height()
+            * if subject.has_volume {
+                1.0 - VOLUME
+            } else {
+                1.0
+            };
+        let wanted = fitting(&series.bars[seen.clone()], [NAMED + below, NAMED], height);
         let scale = self.scale.get_or_insert(Scale::at(wanted));
         scale.follow(ui, wanted);
         let is_far = view.width() < THINNEST;
@@ -318,7 +329,8 @@ impl Chart {
         drawing.averages(self.averages);
         drawing.closes();
         let price = subject.candles.last().map(|c| c.close);
-        drawing.lines(price);
+        let names = drawing.lines(price);
+        drawing.extremes(&names, id);
         let pointed = drawing.pointer(&response, is_held);
         drawing.marks(&response, pointed);
         drawing.legend(rect, pointed);
@@ -407,16 +419,26 @@ fn wheel(ui: &Ui, response: &Response) -> eframe::egui::Vec2 {
     delta / 40.0
 }
 
-/// The lowest and the highest price with a little room.
-fn fitting(bars: &[Bar]) -> [f64; 2] {
-    let (low, high) = bars.iter().fold((f64::MAX, f64::MIN), |(low, high), b| {
-        (low.min(b.low), high.max(b.high))
-    });
-    if low > high {
+/// Where the lowest and the highest of these prices are. Of equal ones the newest counts.
+fn extremes(bars: &[Bar]) -> Option<[usize; 2]> {
+    let all = || bars.iter().enumerate();
+    let low = all().min_by(|(i, a), (j, b)| a.low.total_cmp(&b.low).then(j.cmp(i)))?;
+    let high = all().max_by(|(i, a), (j, b)| a.high.total_cmp(&b.high).then(i.cmp(j)))?;
+    Some([low.0, high.0])
+}
+
+/// The lowest and the highest price with room for their names, `below` and `above` of `height`.
+fn fitting(bars: &[Bar], [below, above]: [f32; 2], height: f32) -> [f64; 2] {
+    let Some([low, high]) = extremes(bars) else {
         return [0.0, 1.0];
-    }
+    };
+    let (low, high) = (bars[low].low, bars[high].high);
     let range = (high - low).max(high.abs() * 0.002).max(1e-9);
-    [low - 0.05 * range, high + 0.07 * range]
+    // A chart that is not high leaves most of itself to the prices.
+    let share = |room: f32| f64::from((room / height.max(1.0)).clamp(0.05, 0.2));
+    let (below, above) = (share(below), share(above));
+    let whole = range / (1.0 - below - above);
+    [low - below * whole, high + above * whole]
 }
 
 #[derive(Clone, Copy)]
@@ -762,8 +784,8 @@ impl Drawing<'_> {
         }
     }
 
-    /// The price of now, and what else matters to the user.
-    fn lines(&self, price: Option<Decimal>) {
+    /// The price of now, and what else matters to the user. Returns where the names are.
+    fn lines(&self, price: Option<Decimal>) -> Vec<Rect> {
         let plot = self.view.plot;
         let painter = self.painter();
         let heights = self.prices().y_range();
@@ -817,6 +839,80 @@ impl Drawing<'_> {
                 painter.multiply_opacity(self.far);
                 curve::dot(&painter, pos2(x, y));
             }
+        }
+        taken
+    }
+
+    /// Names the highest and the lowest price of what can be seen, with its day or minute, right
+    /// at the candle. `taken` is where other names are.
+    fn extremes(&self, taken: &[Rect], id: Id) {
+        let bars = &self.series.bars;
+        let Some([low, high]) = extremes(&bars[self.seen.clone()]) else {
+            return;
+        };
+        let [low, high] = [low, high].map(|i| self.seen.start + i);
+        if bars[low].low >= bars[high].high {
+            return;
+        }
+        let area = self.prices();
+        for (name, index, price, way) in [
+            ("최고", high, bars[high].high, -1.0),
+            ("최저", low, bars[low].low, 1.0),
+        ] {
+            let ui = self.ui;
+            let quiet = || theme::regular(12.5);
+            let name = text::line(ui, name, quiet());
+            let price_text = text::number(ui, &self.label(price), theme::semibold(12.5));
+            let day = text::number(ui, &self.moment(index), quiet());
+            let parts = [
+                (name, theme::muted()),
+                (price_text, theme::text()),
+                (day, theme::muted()),
+            ];
+            let width = parts.iter().map(|(part, _)| part.size().x).sum::<f32>() + 2.0 * 5.0;
+            let size = vec2(width, 16.0);
+            let x = area.x_range().shrink(size.x / 2.0);
+            let y = area.y_range().shrink(size.y / 2.0);
+            let middle = pos2(
+                within(self.view.x(index), x.min, x.max),
+                within(self.y(price) + way * 11.0, y.min, y.max),
+            );
+            let mut place = Rect::from_center_size(middle, size);
+            for other in taken {
+                if other.intersects(place) {
+                    let left = other.right() + 6.0;
+                    place = place.translate(vec2(left - place.left(), 0.0));
+                }
+            }
+            if place.right() > area.right() + 1.0 {
+                continue;
+            }
+            // It fades in at another candle, and goes along with its own.
+            let mut painter = self.painter();
+            let id = id.with(("extreme", self.subject.symbol, way as i8, index));
+            painter.multiply_opacity(motion::appear(ui.ctx(), id, Spring::QUICK).clamp(0.0, 1.0));
+            let mut left = place.left();
+            for (part, color) in parts {
+                let width = part.size().x;
+                let at = pos2(left, place.center().y);
+                text::put(&painter, at, Align2::LEFT_CENTER, part, color);
+                left += width + 5.0;
+            }
+        }
+    }
+
+    /// `10월 13일`, with the year if more than one can be seen, or the minute.
+    fn moment(&self, index: usize) -> String {
+        let bars = &self.series.bars;
+        let at = bars[index].at;
+        let ends = [self.seen.start, self.seen.end - 1].map(|i| bars[i].at);
+        match self.interval {
+            Interval::Minute if ends[0].date_naive() == ends[1].date_naive() => format::clock(at),
+            Interval::Minute => format!("{}일 {}", at.day(), format::clock(at)),
+            Interval::Day if (ends[1] - ends[0]).num_days() > 300 => {
+                format::short_day(at.date_naive())
+            }
+            Interval::Day => format!("{}월 {}일", at.month(), at.day()),
         }
     }
 
@@ -994,6 +1090,43 @@ mod tests {
         assert!((series.averages[0][4].unwrap() - expected).abs() < 1e-6);
         let expected = series.bars[80..200].iter().map(|b| b.close).sum::<f64>() / 120.0;
         assert!((series.averages[3][199].unwrap() - expected).abs() < 1e-3);
+    }
+
+    fn bar(low: f64, high: f64) -> Bar {
+        let at = vs_core::chrono::DateTime::default();
+        let (open, close, volume) = (low, high, 1.0);
+        Bar {
+            at,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        }
+    }
+
+    #[test]
+    fn the_newest_of_equal_extremes_counts() {
+        let bars = [(3.0, 9.0), (1.0, 5.0), (1.0, 9.0), (2.0, 4.0)];
+        let bars = bars.map(|(low, high)| bar(low, high));
+        assert_eq!(extremes(&bars), Some([2, 2]));
+        assert_eq!(extremes(&bars[..2]), Some([1, 0]));
+        assert_eq!(extremes(&[]), None);
+    }
+
+    #[test]
+    fn names_have_room_beyond_the_extremes() {
+        let bars = [bar(100.0, 120.0), bar(90.0, 110.0)];
+        for height in [150.0, 240.0, 600.0] {
+            let [low, high] = fitting(&bars, [NAMED + MARKS, NAMED], height);
+            let size = |price: f64| price / (high - low) * f64::from(height);
+            assert!(size(high - 120.0) >= f64::from(NAMED) - 0.01, "{height}");
+            assert!(
+                size(90.0 - low) >= f64::from(NAMED + MARKS) - 0.01,
+                "{height}"
+            );
+            assert!(size(30.0) > 0.6 * f64::from(height), "{height}");
+        }
     }
 
     #[test]

@@ -371,3 +371,28 @@ fn the_way_to_a_summary_stays_under_the_pointer() {
     hand.rest();
     assert_eq!(hand.count("요약"), 0);
 }
+
+/// What is named is the extreme of what can be seen, whatever that is.
+#[test]
+fn the_chart_names_its_highest_and_its_lowest_price() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; gone; rest");
+    let days = sample::candles(&nvidia(), Interval::Day);
+    for (range, count) in [("1개월", 21), ("3개월", 63), ("6개월", 126)] {
+        hand.click(range);
+        hand.play("gone; rest");
+        let seen = &days[days.len() - count..];
+        let high = seen.iter().map(|day| day.high).max().unwrap();
+        let low = seen.iter().map(|day| day.low).min().unwrap();
+        let chart = hand.place("NVDA 차트").expand(1.0);
+        for (name, price) in [("최고", high), ("최저", low)] {
+            let words = hand.words();
+            let in_chart = |text: &str| {
+                let mut all = words.iter().filter(|(_, at)| chart.contains(*at));
+                all.any(|(word, _)| word == text)
+            };
+            let price = crate::format::price(vs_core::Currency::Usd, price);
+            assert!(in_chart(name) && in_chart(&price), "{range} {name} {price}");
+        }
+    }
+}
