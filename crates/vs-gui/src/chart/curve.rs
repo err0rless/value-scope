@@ -147,6 +147,14 @@ fn fitting(values: impl Iterator<Item = f64>) -> [f64; 2] {
     [low - room, high + room]
 }
 
+/// Between two lines. A single one tells nothing about the distance, so there are two at least.
+fn level_step([low, high]: [f64; 2], wanted: f64) -> f64 {
+    let count = |step: f64| (high / step).floor() - (low / step).ceil() + 1.0;
+    let steps = [1.0, 1.5, 2.0, 3.0].map(|more| step(high - low, wanted * more));
+    let fits = steps.iter().find(|step| count(**step) >= 2.0);
+    *fits.unwrap_or(&steps[0])
+}
+
 /// Lines at round values, which are named beside the plot.
 fn levels(
     ui: &Ui,
@@ -156,7 +164,7 @@ fn levels(
     write: &dyn Fn(f64) -> String,
 ) {
     let wanted = f64::from(plot.height() / 44.0).clamp(2.0, 6.0);
-    let step = step(high - low, wanted);
+    let step = level_step([low, high], wanted);
     let mut value = (low / step).ceil() * step;
     let line = Stroke::new(1.0, theme::line());
     while value <= high {
@@ -407,6 +415,14 @@ mod tests {
     fn as_many_months_have_names_as_there_is_room_for() {
         let named = [100.0, 52.0, 30.0, 18.0, 9.0, 2.0].map(every);
         assert_eq!(named, [1, 1, 2, 3, 6, 12]);
+    }
+
+    #[test]
+    fn a_scale_has_two_lines_at_least() {
+        assert_eq!(level_step([2.6, 3.0], 3.0), 0.2);
+        // Only 600 is a multiple of 200 in there.
+        assert_eq!(level_step([410.0, 660.0], 2.3), 100.0);
+        assert_eq!(level_step([0.0, 0.0], 3.0), 1.0);
     }
 
     #[test]

@@ -85,6 +85,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
 - The curve on the first page is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known.
+- On `시장` a span is offered only if the history reaches back that far, up to five years. What was chosen stays the choice: an indicator with less shows the next shorter span.
 - An indicator that isn't live names its day or month and who publishes it. A fund that stands in for an index says so. What is a percentage itself changes in `%p`.
 - Nothing waits for something that isn't on its way. Without a connection a place says so instead of pulsing.
 - Long lists lay out only the rows near the window.

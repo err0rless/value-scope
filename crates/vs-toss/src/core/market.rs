@@ -27,7 +27,7 @@ const DIRECTORY: &str = "stocks.json";
 const MOST: usize = 200;
 /// Charts that are asked for in one go.
 const CHARTS: usize = 10;
-/// Days for the history of a stock: five years, as far as it has been traded so long.
+/// Days for the history of a stock or an index: five years, as far as it goes back so long.
 const YEARS: usize = 1300;
 /// A book says what an order would meet, but only for a moment.
 const BOOK_AGE: Duration = Duration::from_secs(5);
@@ -140,6 +140,8 @@ pub struct Market {
     levels: HashMap<Symbol, (NaiveDate, Decimal)>,
     /// Daily closes of everything in `INDICATORS` that isn't a fund.
     closes: HashMap<String, Vec<(NaiveDate, Decimal)>>,
+    /// When the years before were asked for.
+    deep: HashMap<&'static str, NaiveDate>,
     directory: Directory,
     /// What was searched for before the list of stocks was there.
     wanted: Option<String>,
@@ -207,10 +209,22 @@ pub fn read_candles(
     interval: Interval,
     count: usize,
 ) -> Result<Vec<Candle>, Failure> {
+    read_pages(client, &candle_call(symbol.as_str(), interval, MOST), count)
+}
+
+/// The daily candles of an index or a bond.
+fn index_call(id: &str) -> Call {
+    let path = format!("/api/v1/market-indicators/{id}/candles");
+    Call::get(Group::IndicatorChart, path)
+        .with("interval", "1d")
+        .with("count", MOST.to_string())
+}
+
+fn read_pages(client: &Client, first: &Call, count: usize) -> Result<Vec<Candle>, Failure> {
     let mut all: Vec<Candle> = Vec::new();
     let mut before: Option<String> = None;
     while all.len() < count {
-        let mut call = candle_call(symbol.as_str(), interval, MOST);
+        let mut call = first.clone();
         if let Some(before) = &before {
             call = call.with("before", before);
         }
@@ -446,6 +460,16 @@ impl Market {
             build(&values, None)
         };
         INDICATORS.iter().filter_map(of).collect()
+    }
+
+    /// Newer closes take the place of the same days, and what is older stays.
+    fn learn_closes(&mut self, id: &str, closes: Vec<(NaiveDate, Decimal)>) {
+        let Some((first, _)) = closes.first().copied() else {
+            return;
+        };
+        let known = self.closes.entry(id.into()).or_default();
+        known.retain(|(day, _)| *day < first);
+        known.extend(closes);
     }
 
     fn notable(&self) -> Vec<Notable> {
@@ -894,6 +918,20 @@ impl Core {
                 },
             });
         }
+        // Nobody waits for the years before of the funds, so they come one by one at last.
+        if due.is_empty() {
+            let lacks_years = |symbol: &Symbol| {
+                let known = market.charts.get(&(symbol.clone(), Interval::Day));
+                known.is_some_and(|c| c.depth < Depth::Whole)
+            };
+            let fund = funds().find(lacks_years);
+            due.extend(fund.map(|symbol| Wish {
+                symbol,
+                interval: Interval::Day,
+                depth: Depth::Whole,
+                count: YEARS,
+            }));
+        }
         due
     }
 
@@ -901,8 +939,10 @@ impl Core {
         let mut due = self.due_charts();
         let has_more = due.len() > CHARTS;
         due.truncate(CHARTS);
-        // The years before follow at once.
-        let is_first = due.iter().any(|wish| wish.depth == Depth::Year);
+        // The years before follow at once, and those of the next fund.
+        let is_first = due
+            .iter()
+            .any(|wish| wish.depth == Depth::Year || is_fund(&wish.symbol));
         if due.is_empty() {
             self.market.awaited.clear();
             return self.settle(Task::Charts);
@@ -1156,9 +1196,12 @@ impl Core {
         );
     }
 
-    /// Closes of the last months, to draw a line and to compare with the day before.
+    /// Closes of the last years, to draw a line and to compare with the day before.
     pub(super) fn ask_trends(&mut self) {
         let today = self.now().date_naive();
+        if let Some(id) = self.lacks_years(today) {
+            return self.ask_years(id, today);
+        }
         let known = self.market.closes.get(DOLLAR).and_then(|c| c.last());
         // The dollar has no candles. Its rates of the past don't change, so once a day does.
         let days = match known {
@@ -1170,10 +1213,7 @@ impl Core {
             move |client| {
                 let mut found = Vec::new();
                 for id in INDICES {
-                    let path = format!("/api/v1/market-indicators/{id}/candles");
-                    let call = Call::get(Group::IndicatorChart, path);
-                    let call = call.with("interval", "1d").with("count", "200");
-                    let candles = or_none(client.read(&call))?.unwrap_or_default();
+                    let candles = or_none(client.read(&index_call(id)))?.unwrap_or_default();
                     let closes = wire::candles(&candles).into_iter();
                     let closes = closes.map(|c| (c.at.date_naive(), c.close));
                     found.push((id, closes.collect::<Vec<_>>()));
@@ -1191,13 +1231,45 @@ impl Core {
                 found.push((DOLLAR, dollar));
                 Ok(found)
             },
-            |core, found| {
+            move |core, found| {
                 for (id, closes) in found {
-                    if !closes.is_empty() {
-                        core.market.closes.insert(id.into(), closes);
-                    }
+                    core.market.learn_closes(id, closes);
                 }
                 core.stale.indicators = true;
+                if core.lacks_years(today).is_some() {
+                    core.settle_for(Task::Trends, 0);
+                }
+            },
+        );
+    }
+
+    /// An index whose last months are known, but not the years before. They are asked for once
+    /// a day at most.
+    fn lacks_years(&self, today: NaiveDate) -> Option<&'static str> {
+        let market = &self.market;
+        let lacks = |id: &&str| {
+            let known = market.closes.get(*id).map_or(0, Vec::len);
+            known > 0 && known < YEARS && market.deep.get(id) != Some(&today)
+        };
+        INDICES.into_iter().find(lacks)
+    }
+
+    fn ask_years(&mut self, id: &'static str, today: NaiveDate) {
+        // Even if it fails, as the newest values matter more.
+        self.market.deep.insert(id, today);
+        self.ask(
+            Task::Trends,
+            move |client| {
+                let candles = or_none(read_pages(client, &index_call(id), YEARS))?;
+                let closes = candles.unwrap_or_default().into_iter();
+                Ok(closes.map(|c| (c.at.date_naive(), c.close)).collect())
+            },
+            move |core, closes| {
+                core.market.learn_closes(id, closes);
+                core.stale.indicators = true;
+                if core.lacks_years(today).is_some() {
+                    core.settle_for(Task::Trends, 0);
+                }
             },
         );
     }

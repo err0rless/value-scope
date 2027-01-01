@@ -46,8 +46,9 @@ done
 - Live ones come from Toss: KOSPI, KOSDAQ, Korean government bonds, the dollar in won, and American funds. Toss has no American index and there is no free live source, so funds such as SPY and QQQ stand in for them, and for gold, oil and the like.
 - The others are published once a day or month, except for currencies. Rates between two currencies are worked out from their rates for one euro.
 - Toss only knows the dollar in won. Every minute the app asks Coinbase for the other currencies, and their change counts from the last daily rate of the European Central Bank before. On a weekend the rate is that of Friday. After ten minutes without an answer the daily rate is shown, with its day.
+- Everything goes back five years. Toss gives 200 days at a time, so the years before come after the newest values, once a day and one indicator after the other. The European Central Bank, the Treasury and the New York Fed are asked for the last twelve months, and for the years before once in 25 days, which are kept in `cache/`.
 - Where both sides know a value, the live one of Toss is shown, and the history is lengthened with the published one.
-- Without a key, the Bureau of Labor Statistics answers 25 questions a day. The app asks three, twice a day, and keeps the answers in a file, so that starting it again asks nothing.
+- Without a key, the Bureau of Labor Statistics answers 25 questions a day. The app asks one for all three series and their years, twice a day, and keeps the answer in a file, so that starting it again asks nothing. If there is no answer to it, it asks for each series without years, which gives the last three.
 - At the start of January the Treasury has nothing about the new year and answers 404. That is no failure.
 
 ## News

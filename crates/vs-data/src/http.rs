@@ -46,18 +46,34 @@ impl Http {
             .header("User-Agent", agent)
             .call()
             .map_err(|_| Failure::Offline)?;
-        let status = response.status().as_u16();
-        if status != 200 {
-            return Err(Failure::Status(status));
-        }
-        let mut bytes = Vec::new();
-        let reader = response.body_mut().with_config().limit(LARGEST).reader();
-        reader
-            .take(LARGEST)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Failure::Offline)?;
-        Ok(bytes)
+        read(&mut response)
     }
+
+    /// Asks a question that is too long for an address.
+    pub fn ask(&self, url: &str, agent: &str, question: &str) -> Result<Vec<u8>, Failure> {
+        let mut response = self
+            .agent
+            .post(url)
+            .header("User-Agent", agent)
+            .header("Content-Type", "application/json")
+            .send(question)
+            .map_err(|_| Failure::Offline)?;
+        read(&mut response)
+    }
+}
+
+fn read(response: &mut ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, Failure> {
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(Failure::Status(status));
+    }
+    let mut bytes = Vec::new();
+    let reader = response.body_mut().with_config().limit(LARGEST).reader();
+    reader
+        .take(LARGEST)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::Offline)?;
+    Ok(bytes)
 }
 
 /// The name of the app, with a contact address only if the user gave one.

@@ -273,7 +273,7 @@ pub fn indicators() -> Vec<Indicator> {
         let mut random = Random::of(kind.id);
         let mut level = before;
         let size = if is_percent { 0.02 } else { value * 0.008 };
-        let count = if is_monthly { 24 } else { 250 };
+        let count = if is_monthly { 61 } else { 1310 };
         let mut values = vec![number(value, places)];
         for _ in 1..count {
             values.push(number(level, places));

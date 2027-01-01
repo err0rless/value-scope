@@ -39,38 +39,60 @@ struct Office {
     name: &'static str,
     ask: Ask,
     every: Duration,
+    /// The years before what `ask` gets, where those aren't in the same answer. They don't
+    /// change, so they are kept in a file of that name.
+    past: Option<(&'static str, Ask)>,
 }
+
+/// How far back everything goes, and a little more.
+const YEARS: u32 = 61;
+/// The years before end so many months ago, while `ask` goes back twelve: nothing is missing
+/// in between for two months.
+const PAST_ENDS: u32 = 10;
+/// How long a file with them is good, and how long what was read from it.
+const PAST_LASTS: Duration = Duration::from_secs(25 * 24 * 60 * 60);
+/// After a failure.
+const PAST_AGAIN: Duration = Duration::from_secs(20 * 60);
+
+/// The years before, by office, and of which year and since when they are.
+type Past = HashMap<&'static str, (i32, Instant, Found)>;
 
 const OFFICES: [Office; 6] = [
     Office {
         name: DAILY_CURRENCIES,
         ask: currencies,
         every: DAILY,
+        past: Some(("past-currencies", past_currencies)),
     },
     Office {
         name: LIVE_CURRENCIES,
         ask: live_currencies,
         every: MINUTE,
+        past: None,
     },
     Office {
         name: "미국 재무부",
         ask: yields,
         every: DAILY,
+        past: Some(("past-yields", past_yields)),
     },
     Office {
         name: "뉴욕 연방준비은행",
         ask: policy_rate,
         every: DAILY,
+        past: Some(("past-policy-rate", past_policy_rate)),
     },
     Office {
         name: "Cboe",
         ask: volatility,
         every: DAILY,
+        past: None,
     },
     Office {
         name: "미국 노동통계국",
         ask: statistics,
         every: MONTHLY,
+        past: None,
     },
 ];
 
@@ -81,6 +103,8 @@ pub fn run(cache: &Cache, inbox: &Receiver<Input>, emit: &Emit) {
     let mut next = [Instant::now(); OFFICES.len()];
     let mut asked: [Option<Instant>; OFFICES.len()] = [None; OFFICES.len()];
     let mut live_at = Instant::now();
+    let mut past = Past::new();
+    let mut past_next = Instant::now();
     if let Some(found) = cache.get(STATISTICS, STATISTICS_LAST).map(named)
         && let Some(i) = OFFICES.iter().position(|office| office.every == MONTHLY)
     {
@@ -117,7 +141,18 @@ pub fn run(cache: &Cache, inbox: &Receiver<Input>, emit: &Emit) {
                     known.remove(office.name);
                 }
             }
-            let all = indicators(&known);
+            let all = indicators(&whole(&known, &past));
+            if all != shown {
+                shown.clone_from(&all);
+                emit(Event::Indicators(all));
+            }
+        }
+        // What is new comes first, as the years before take a while.
+        if Instant::now() >= past_next {
+            if !learn_past(&http, cache, &mut past) {
+                past_next = Instant::now() + PAST_AGAIN;
+            }
+            let all = indicators(&whole(&known, &past));
             if all != shown {
                 shown.clone_from(&all);
                 emit(Event::Indicators(all));
@@ -136,6 +171,56 @@ pub fn run(cache: &Cache, inbox: &Receiver<Input>, emit: &Emit) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Returns whether everything is there.
+fn learn_past(http: &Http, cache: &Cache, past: &mut Past) -> bool {
+    let today = now().date_naive();
+    let mut is_whole = true;
+    for office in &OFFICES {
+        let Some((name, ask)) = office.past else {
+            continue;
+        };
+        let is_good = |(year, at, _): &(i32, Instant, Found)| {
+            *year == today.year() && at.elapsed() < PAST_LASTS
+        };
+        if past.get(office.name).is_some_and(is_good) {
+            continue;
+        }
+        // Another year has other years before it.
+        let file = format!("{name}-{}", today.year());
+        let found = cache.get(&file, PAST_LASTS).map(named).or_else(|| {
+            let found = ask(http, today).ok()?;
+            cache.put(&file, &found);
+            Some(found)
+        });
+        match found {
+            Some(found) => {
+                past.insert(office.name, (today.year(), Instant::now(), found));
+            }
+            None => is_whole = false,
+        }
+    }
+    is_whole
+}
+
+/// What is known with the years before it.
+fn whole(known: &HashMap<&'static str, Found>, past: &Past) -> HashMap<&'static str, Found> {
+    let mut known = known.clone();
+    for (name, found) in &mut known {
+        let Some((.., past)) = past.get(name) else {
+            continue;
+        };
+        for (id, values) in found {
+            let first = values.first().map(|(day, _)| *day);
+            let before = past.iter().filter(|(other, _)| other == id);
+            let before = before.flat_map(|(_, values)| values);
+            let before = before.filter(|(day, _)| first.is_some_and(|first| *day < first));
+            let before: Vec<_> = before.copied().collect();
+            values.splice(0..0, before);
+        }
+    }
+    known
 }
 
 /// The same from a file, without what the app doesn't know any more.
@@ -191,10 +276,18 @@ fn some(found: Found) -> Result<Found, Failure> {
 }
 
 fn currencies(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
-    let from = today - Months::new(12);
+    currencies_between(http, today - Months::new(12), today)
+}
+
+fn past_currencies(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let ends = today - Months::new(PAST_ENDS);
+    currencies_between(http, today - Months::new(YEARS), ends)
+}
+
+fn currencies_between(http: &Http, from: NaiveDate, to: NaiveDate) -> Result<Found, Failure> {
     let url = format!(
         "https://data-api.ecb.europa.eu/service/data/EXR/D.USD+KRW+JPY+CNY+GBP.EUR.SP00.A\
-         ?startPeriod={from}&format=csvdata&detail=dataonly"
+         ?startPeriod={from}&endPeriod={to}&format=csvdata&detail=dataonly"
     );
     some(read_currencies(&text(http, &url)?))
 }
@@ -262,17 +355,24 @@ fn pairs(days: &BTreeMap<NaiveDate, HashMap<&str, Decimal>>) -> Found {
     ]
 }
 
+fn yields_of(http: &Http, year: i32) -> Result<String, Failure> {
+    let url = format!(
+        "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml\
+         ?data=daily_treasury_yield_curve&field_tdr_date_value={year}"
+    );
+    text(http, &url)
+}
+
+fn past_yields(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let first = (today - Months::new(YEARS)).year();
+    let years = (first..today.year() - 1).map(|year| yields_of(http, year));
+    some(read_yields(&years.collect::<Result<String, _>>()?))
+}
+
 fn yields(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
-    let of = |year: i32| {
-        let url = format!(
-            "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml\
-             ?data=daily_treasury_yield_curve&field_tdr_date_value={year}"
-        );
-        text(http, &url)
-    };
-    let last = of(today.year() - 1)?;
+    let last = yields_of(http, today.year() - 1)?;
     // Until the first trading day of a year there is nothing about it, which is a 404.
-    let current = match of(today.year()) {
+    let current = match yields_of(http, today.year()) {
         Err(Failure::Status(404)) if today.month() == 1 => String::new(),
         other => other?,
     };
@@ -322,6 +422,15 @@ fn policy_rate(http: &Http, _: NaiveDate) -> Result<Found, Failure> {
     some(read_policy_rate(&text(http, url)?))
 }
 
+fn past_policy_rate(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let (from, to) = (today - Months::new(YEARS), today - Months::new(PAST_ENDS));
+    let url = format!(
+        "https://markets.newyorkfed.org/api/rates/unsecured/effr/search.json\
+         ?startDate={from}&endDate={to}"
+    );
+    some(read_policy_rate(&text(http, &url)?))
+}
+
 fn read_policy_rate(text: &str) -> Found {
     let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
     let rates = answer["refRates"].as_array().into_iter().flatten();
@@ -338,7 +447,7 @@ fn read_policy_rate(text: &str) -> Found {
 
 fn volatility(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
     let url = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv";
-    let from = today - Days::new(370);
+    let from = today - Months::new(YEARS);
     some(read_volatility(&text(http, url)?, from))
 }
 
@@ -353,32 +462,60 @@ fn read_volatility(text: &str, from: NaiveDate) -> Found {
     vec![("VIX", values.collect())]
 }
 
-fn statistics(http: &Http, _: NaiveDate) -> Result<Found, Failure> {
-    let of = |series: &str| {
+const JOBLESS: &str = "LNS14000000";
+const PRICES: &str = "CUUR0000SA0";
+const CORE_PRICES: &str = "CUUR0000SA0L1E";
+
+fn statistics(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    // Inflation needs the year before the first one, too.
+    let from = (today - Months::new(YEARS + 12)).year();
+    let question = serde_json::json!({
+        "seriesid": [JOBLESS, PRICES, CORE_PRICES],
+        "startyear": from.to_string(),
+        "endyear": today.year().to_string(),
+    });
+    let url = "https://api.bls.gov/publicAPI/v1/timeseries/data/";
+    let answer = http.ask(url, &agent(""), &question.to_string())?;
+    let found = found_statistics(&String::from_utf8_lossy(&answer));
+    if let Ok(found) = some(found) {
+        return Ok(found);
+    }
+    // One by one and without years there are at least the last three.
+    let mut all = Vec::new();
+    for series in [JOBLESS, PRICES, CORE_PRICES] {
         let url = format!("https://api.bls.gov/publicAPI/v1/timeseries/data/{series}");
-        Ok(read_statistics(&text(http, &url)?))
-    };
-    let jobless = of("LNS14000000")?.into_iter().collect();
-    some(vec![
-        ("US_CPI", over_a_year(&of("CUUR0000SA0")?)),
-        ("US_CORE_CPI", over_a_year(&of("CUUR0000SA0L1E")?)),
-        ("US_JOBLESS", jobless),
-    ])
+        all.extend(found_statistics(&text(http, &url)?));
+    }
+    all.retain(|(_, values)| !values.is_empty());
+    some(all)
 }
 
-/// By the first day of the month. Months without a value are left out.
-fn read_statistics(text: &str) -> BTreeMap<NaiveDate, Decimal> {
+fn found_statistics(text: &str) -> Found {
+    let levels = read_statistics(text);
+    let of = |series: &str| levels.get(series).cloned().unwrap_or_default();
+    vec![
+        ("US_CPI", over_a_year(&of(PRICES))),
+        ("US_CORE_CPI", over_a_year(&of(CORE_PRICES))),
+        ("US_JOBLESS", of(JOBLESS).into_iter().collect()),
+    ]
+}
+
+/// By series and the first day of the month. Months without a value are left out.
+fn read_statistics(text: &str) -> HashMap<String, BTreeMap<NaiveDate, Decimal>> {
     let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    let values = answer["Results"]["series"][0]["data"].as_array();
-    let values = values.into_iter().flatten().filter_map(|value| {
-        let year = value["year"].as_str()?.parse().ok()?;
-        // `M13` is the average of a year.
-        let month = value["period"].as_str()?.strip_prefix('M')?.parse().ok()?;
-        let day = NaiveDate::from_ymd_opt(year, month, 1)?;
-        let value = Decimal::from_str(value["value"].as_str()?).ok()?;
-        (value > Decimal::ZERO).then_some((day, value))
+    let all = answer["Results"]["series"].as_array().into_iter().flatten();
+    let all = all.filter_map(|series| {
+        let values = series["data"].as_array()?.iter().filter_map(|value| {
+            let year = value["year"].as_str()?.parse().ok()?;
+            // `M13` is the average of a year.
+            let month = value["period"].as_str()?.strip_prefix('M')?.parse().ok()?;
+            let day = NaiveDate::from_ymd_opt(year, month, 1)?;
+            let value = Decimal::from_str(value["value"].as_str()?).ok()?;
+            (value > Decimal::ZERO).then_some((day, value))
+        });
+        Some((series["seriesID"].as_str()?.to_owned(), values.collect()))
     });
-    values.collect()
+    all.collect()
 }
 
 /// By how many percent prices have gone up, to one place as it is published.
@@ -459,12 +596,35 @@ mod tests {
 
     #[test]
     fn inflation_needs_the_month_of_the_year_before() {
-        let text = r#"{"Results":{"series":[{"data":[
+        let text = r#"{"Results":{"series":[{"seriesID":"CUUR0000SA0","data":[
             {"year":"2026","period":"M11","value":"336.0"},{"year":"2026","period":"M10","value":"337.5"},
             {"year":"2025","period":"M13","value":"1"},{"year":"2025","period":"M11","value":"320.0"},
             {"year":"2025","period":"M10","value":"-"}]}]}}"#;
-        let inflation = over_a_year(&read_statistics(text));
-        assert_eq!(inflation, [(day("2026-11-01"), dec!(5.0))]);
+        let found = found_statistics(text);
+        assert_eq!(of(&found, "US_CPI"), [(day("2026-11-01"), dec!(5.0))]);
+        assert!(of(&found, "US_JOBLESS").is_empty());
+        let refusal = r#"{"status":"REQUEST_NOT_PROCESSED","Results":{}}"#;
+        assert!(some(found_statistics(refusal)).is_err());
+    }
+
+    #[test]
+    fn the_years_before_end_where_the_newest_answer_begins() {
+        let value = |text, value: i32| (day(text), Decimal::from(value));
+        let office = "Cboe";
+        let newest = vec![value("2026-01-02", 3), value("2026-01-05", 4)];
+        let known = HashMap::from([(office, vec![("VIX", newest)])]);
+        let before = vec![
+            value("2025-12-31", 1),
+            value("2026-01-02", 2),
+            value("2026-01-05", 2),
+        ];
+        let found = vec![("VIX", before), ("US_10Y", vec![value("2025-12-31", 9)])];
+        let past = Past::from([(office, (2026, Instant::now(), found))]);
+        let all = whole(&known, &past);
+        let values: Vec<Decimal> = of(&all[office], "VIX").iter().map(|(_, v)| *v).collect();
+        assert_eq!(values, [dec!(1), dec!(3), dec!(4)]);
+        assert_eq!(all[office].len(), 1);
+        assert_eq!(whole(&known, &Past::new()), known);
     }
 
     #[test]
@@ -483,18 +643,35 @@ mod tests {
         let http = Http::new();
         for office in &OFFICES {
             let started = Instant::now();
-            let found = (office.ask)(&http, now().date_naive()).expect(office.name);
+            let today = now().date_naive();
+            let found = match (office.ask)(&http, today) {
+                Ok(found) => found,
+                // It may have no more answers for today.
+                Err(failure) if office.every == MONTHLY => {
+                    println!("{} {failure:?}", office.name);
+                    continue;
+                }
+                Err(failure) => panic!("{} {failure:?}", office.name),
+            };
+            let past = office
+                .past
+                .map(|(_, ask)| ask(&http, today).expect(office.name));
+            let past = past.map(|past| (office.name, (today.year(), started, past)));
+            let known = HashMap::from([(office.name, found)]);
+            let found = whole(&known, &past.into_iter().collect());
+            let found = found.into_values().flatten();
             println!("{} {:?}", office.name, started.elapsed());
             for (id, values) in found {
                 let shown = Indicator::of(id, &values, None, office.name, Origin::Live).unwrap();
                 println!(
-                    "  {} {} ({:?}, {:?}) {:?}, {} values",
+                    "  {} {} ({:?}, {:?}) {:?}, {} values from {}",
                     shown.name,
                     shown.value,
                     shown.change,
                     shown.change_rate,
                     shown.date,
-                    values.len()
+                    values.len(),
+                    values[0].0
                 );
             }
         }

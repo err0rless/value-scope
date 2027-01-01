@@ -166,6 +166,36 @@ fn indicators_begin_with_america() {
 }
 
 #[test]
+fn the_years_before_of_funds_and_indices_follow() {
+    let mut screen = Screen::off();
+    for name in ["SPY", "INDEX"] {
+        let closes = (1..=1_500).map(won).collect();
+        screen.server.world().daily.insert(name.into(), closes);
+    }
+    screen.connect();
+    screen.wait("five years", |s| {
+        let of = |id| s.store.indicators.iter().find(|i| i.id == id);
+        let has_all = |id| of(id).is_some_and(|i| i.history.len() >= 1_300);
+        ["SPY", "KOSPI", "KR_BOND_10Y"].into_iter().all(has_all)
+    });
+    let seen = screen.seen();
+    for indicator in &seen.store.indicators {
+        let days = indicator.history.windows(2);
+        assert!(
+            days.into_iter().all(|two| two[0].0 < two[1].0),
+            "{}",
+            indicator.id
+        );
+    }
+    drop(seen);
+    // Once a day is enough.
+    let path = "/api/v1/market-indicators/KOSPI/candles";
+    let count = asked(&screen, path).len();
+    screen.rest();
+    assert_eq!(asked(&screen, path).len(), count);
+}
+
+#[test]
 fn stocks_have_names_and_funds_are_known_as_such() {
     let screen = Screen::connected();
     screen.wait("the names", |s| {

@@ -130,8 +130,8 @@ pub const INDICATORS: [IndicatorKind; 38] = {
     ]
 };
 
-/// Values of a history, about a year of days.
-const LONGEST: usize = 260;
+/// Values of a history, about five years of working days.
+const LONGEST: usize = 1320;
 /// Values of the small line.
 const LINE: usize = 40;
 
@@ -147,7 +147,8 @@ pub struct Indicator {
     pub change: Option<Decimal>,
     /// The same as a rate. Not for percentages.
     pub change_rate: Option<Decimal>,
-    /// Values by day or month with the newest last, which is the one above. Up to a year.
+    /// Values by day or month with the newest last, which is the one above. Up to
+    /// five years.
     pub history: Vec<(NaiveDate, f32)>,
     /// Oldest first, for a small line: the last weeks of the history.
     pub trend: Vec<f32>,

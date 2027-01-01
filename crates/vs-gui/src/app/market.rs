@@ -2,7 +2,7 @@
 //! shown large, and the stocks that stand out today are beside it.
 
 use eframe::egui::{Align, Align2, Layout, Rect, Sense, Ui, pos2, vec2};
-use vs_core::chrono::{Datelike, Months, NaiveDate};
+use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
 use vs_core::{
     Country, Currency, Decimal, INDICATORS, Indicator, IndicatorGroup, IndicatorKind,
     IndicatorUnit, Notable, Origin, Store, Symbol, Time,
@@ -342,22 +342,17 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
         .iter()
         .find(|terms| terms.iter().any(|(id, _)| *id == state.chosen));
     let views = views(indicator, terms.is_some());
-    if !views.iter().any(|(view, _)| *view == state.view) {
-        // The longest there is, or what is said about a bond first.
-        let first = views.iter().find(|(view, _)| *view == View::Terms);
-        state.view = first.or(views.last()).map_or(View::Months(1), |v| v.0);
-    }
+    // What was chosen for another one stays the choice, for when it can be seen again.
+    let mut view = nearest(&views, state.view);
+    let before = view;
     let choices: Vec<Choice<View>> = views
         .iter()
         .map(|(view, name)| Choice::new(*view, name))
         .collect();
-    words(
-        ui,
-        "view",
-        (around.below, Align::Max),
-        &mut state.view,
-        &choices,
-    );
+    words(ui, "view", (around.below, Align::Max), &mut view, &choices);
+    if view != before {
+        state.view = view;
+    }
     // Which way it went, and from when it is.
     let (text, trend) = change(indicator);
     let text = match indicator.change.filter(|_| indicator.change_rate.is_some()) {
@@ -377,7 +372,7 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
     let id = ui.id().with(("chosen", state.chosen));
     // Whatever is chosen, its line comes from the one before.
     let place = ui.id().with("line");
-    match (state.view, terms) {
+    match (view, terms) {
         (View::Terms, Some(terms)) => {
             let lines = lines(store, terms);
             let names: Vec<&str> = terms.iter().map(|(_, name)| *name).collect();
@@ -398,37 +393,45 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
 
 /// What can be seen of it. Nothing is offered that its history is too short for.
 fn views(indicator: &Indicator, has_terms: bool) -> Vec<(View, &'static str)> {
-    let daily = [(1, "1개월"), (3, "3개월"), (6, "6개월"), (12, "1년")];
-    let monthly = [(12, "1년"), (24, "2년")];
-    let all: &[(u32, &str)] = if is_monthly(indicator) {
-        &monthly
-    } else {
-        &daily
-    };
+    const MONTHS: [(u32, &str); 3] = [(1, "1개월"), (3, "3개월"), (6, "6개월")];
+    const YEARS: [(u32, &str); 3] = [(12, "1년"), (36, "3년"), (60, "5년")];
+    let months = MONTHS.iter().filter(|_| !is_monthly(indicator));
     let history = &indicator.history;
     let mut views = Vec::new();
     if has_terms {
         views.push((View::Terms, "금리 곡선"));
     }
-    let mut last = 0;
-    for (months, name) in all {
-        let count = count_since(history, *months);
-        if count > last {
+    let (Some((oldest, _)), Some((newest, _))) = (history.first(), history.last()) else {
+        return views;
+    };
+    for (at, (months, name)) in months.chain(&YEARS).enumerate() {
+        // The first day of a span may be a holiday.
+        let start = newest.checked_sub_months(Months::new(*months));
+        let start = start.and_then(|start| start.checked_add_days(Days::new(10)));
+        if at == 0 || start.is_some_and(|start| *oldest <= start) {
             views.push((View::Months(*months), *name));
         }
-        last = count;
     }
     views
 }
 
-fn count_since(history: &[(NaiveDate, f32)], months: u32) -> usize {
-    let Some((newest, _)) = history.last() else {
-        return 0;
+/// The one that was chosen, or else the next shorter one. What is chosen for bonds only is a
+/// year for all others.
+fn nearest(views: &[(View, &str)], chosen: View) -> View {
+    if views.iter().any(|(view, _)| *view == chosen) {
+        return chosen;
+    }
+    let most = match chosen {
+        View::Months(months) => months,
+        View::Terms => 12,
     };
-    let start = newest.checked_sub_months(Months::new(months));
-    let days = history.iter().rev();
-    days.take_while(|(day, _)| start.is_none_or(|start| *day >= start))
-        .count()
+    let mut spans = views.iter().filter_map(|(view, _)| match view {
+        View::Months(months) => Some(*months),
+        View::Terms => None,
+    });
+    let first = spans.next().unwrap_or(1);
+    let fits = spans.rfind(|months| *months <= most);
+    View::Months(fits.unwrap_or(first))
 }
 
 /// Its own way, with a scale beside it.
@@ -721,9 +724,26 @@ mod tests {
         let names = |i: &Indicator| -> Vec<&str> {
             views(i, true).into_iter().map(|(_, name)| name).collect()
         };
-        assert_eq!(names(&bond).len(), 5);
+        let all = ["금리 곡선", "1개월", "3개월", "6개월", "1년", "3년", "5년"];
+        assert_eq!(names(&bond), all);
+        // That many days of trading aren't a year.
         let days = bond.history.len();
-        bond.history.drain(..days - 15);
-        assert_eq!(names(&bond), ["금리 곡선", "1개월"]);
+        bond.history.drain(..days - 200);
+        assert_eq!(names(&bond), all[..4]);
+        bond.history.drain(..185);
+        assert_eq!(names(&bond), all[..2]);
+        bond.history.clear();
+        assert_eq!(names(&bond), all[..1]);
+    }
+
+    #[test]
+    fn a_span_that_isnt_there_gives_way_to_the_next_shorter_one() {
+        let days = [1, 3, 6, 12, 36].map(|months| (View::Months(months), ""));
+        assert_eq!(nearest(&days, View::Months(3)), View::Months(3));
+        assert_eq!(nearest(&days, View::Months(60)), View::Months(36));
+        assert_eq!(nearest(&days, View::Terms), View::Months(12));
+        let months = [12, 36].map(|months| (View::Months(months), ""));
+        assert_eq!(nearest(&months, View::Months(1)), View::Months(12));
+        assert_eq!(nearest(&[], View::Terms), View::Months(1));
     }
 }
