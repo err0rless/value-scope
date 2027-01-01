@@ -622,19 +622,47 @@ impl<'a, T> Choice<'a, T> {
 /// How far the ground of the chosen word reaches beyond it. Among fields the words begin that
 /// much later, so it has the same edge as those.
 pub const AROUND_WORD: f32 = 10.0;
-/// Between two of the plain words.
-const BETWEEN_WORDS: f32 = 2.0 * AROUND_WORD;
 const WORD: f32 = 14.0;
+
+/// How large the words are that one chooses from.
+struct Words {
+    size: f32,
+    /// How far the ground reaches beyond the chosen one. Between two of them is twice as much.
+    around: f32,
+    /// Of what can be pressed. The ground is a little lower.
+    height: f32,
+}
+
+const WORDS: Words = Words {
+    size: WORD,
+    around: AROUND_WORD,
+    height: 32.0,
+};
+
+/// What a page is divided into.
+const PARTS: Words = Words {
+    size: 20.0,
+    around: 15.0,
+    height: 44.0,
+};
+
+impl Words {
+    /// Each keeps the room of its stronger form, so nothing moves.
+    fn width(&self, ui: &Ui, text: &str) -> f32 {
+        let galley = text::line(ui, text, theme::semibold(self.size));
+        galley.size().x.ceil()
+    }
+
+    /// Of all of them.
+    fn whole<T>(&self, ui: &Ui, choices: &[Choice<T>]) -> f32 {
+        let widths = choices.iter().map(|choice| self.width(ui, choice.text));
+        widths.sum::<f32>() + 2.0 * self.around * (choices.len().max(1) - 1) as f32
+    }
+}
 
 /// How wide such choices are.
 pub fn words_width<T>(ui: &Ui, choices: &[Choice<T>]) -> f32 {
-    let widths = choices.iter().map(|choice| word_width(ui, choice.text));
-    widths.sum::<f32>() + BETWEEN_WORDS * (choices.len().max(1) - 1) as f32
-}
-
-/// Each keeps the room of its wider form, so nothing moves.
-fn word_width(ui: &Ui, text: &str) -> f32 {
-    text::line(ui, text, theme::semibold(WORD)).size().x.ceil()
+    WORDS.whole(ui, choices)
 }
 
 /// Exclusive choices as plain words, at the left or the right end of the place. The chosen
@@ -643,31 +671,58 @@ fn word_width(ui: &Ui, text: &str) -> f32 {
 pub fn words<T: Copy + PartialEq>(
     ui: &mut Ui,
     salt: impl Hash,
-    (place, align): (Rect, Align),
+    place: (Rect, Align),
     current: &mut T,
     choices: &[Choice<T>],
 ) -> bool {
+    let before = *current;
+    if let Some(clicked) = put_words(ui, salt, place, before, choices, &WORDS) {
+        *current = clicked;
+    }
+    *current != before
+}
+
+/// The parts of a page as large words, at the left end of its first line. Returns the one that
+/// was clicked, which may be the one that is there already.
+pub fn parts<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    salt: impl Hash,
+    line: Rect,
+    current: T,
+    choices: &[Choice<T>],
+) -> Option<T> {
+    put_words(ui, salt, (line, Align::Min), current, choices, &PARTS)
+}
+
+fn put_words<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    salt: impl Hash,
+    (place, align): (Rect, Align),
+    mut current: T,
+    choices: &[Choice<T>],
+    look: &Words,
+) -> Option<T> {
     let id = ui.id().with(salt);
     let slot = ui.painter().add(Shape::Noop);
-    let mut is_changed = false;
+    let mut clicked = None;
     let mut chosen = None;
     let mut grounds = Vec::with_capacity(choices.len());
     let mut left = match align {
-        Align::Max => place.right() - words_width(ui, choices),
+        Align::Max => place.right() - look.whole(ui, choices),
         _ => place.left(),
     };
     for (i, choice) in choices.iter().enumerate() {
-        let width = word_width(ui, choice.text);
+        let width = look.width(ui, choice.text);
         let word = Rect::from_x_y_ranges(left..=left + width, place.y_range());
-        left += width + BETWEEN_WORDS;
-        let size = vec2(width + 2.0 * AROUND_WORD, 32.0);
+        left += width + 2.0 * look.around;
+        let size = vec2(width + 2.0 * look.around, look.height);
         let area = Rect::from_center_size(word.center(), size);
         let response = ui.interact(area, id.with(i), Sense::click());
-        if response.clicked() && *current != choice.value {
-            *current = choice.value;
-            is_changed = true;
+        if response.clicked() {
+            current = choice.value;
+            clicked = Some(current);
         }
-        let is_chosen = *current == choice.value;
+        let is_chosen = current == choice.value;
         response.widget_info(|| {
             let kind = WidgetType::RadioButton;
             WidgetInfo::selected(kind, ui.is_enabled(), is_chosen, choice.name)
@@ -685,13 +740,13 @@ pub fn words<T: Copy + PartialEq>(
         motion::scaled(ui, area.center(), 1.0 - 0.06 * touch.press, |ui| {
             // The stronger letters grow out of the plain ones.
             if on < 1.0 {
-                let galley = text::line(ui, choice.text, theme::regular(WORD));
+                let galley = text::line(ui, choice.text, theme::regular(look.size));
                 let color = plain.lerp_to_gamma(choice.color, on);
                 let color = color.gamma_multiply(1.0 - on * on);
                 text::put(ui.painter(), at, anchor, galley, color);
             }
             if on > 0.0 {
-                let galley = text::line(ui, choice.text, theme::semibold(WORD));
+                let galley = text::line(ui, choice.text, theme::semibold(look.size));
                 let color = choice.color.gamma_multiply(on);
                 text::put(ui.painter(), at, anchor, galley, color);
             }
@@ -702,7 +757,7 @@ pub fn words<T: Copy + PartialEq>(
         response.on_hover_cursor(CursorIcon::PointingHand);
     }
     paint_choice(ui, id.with("ground"), slot, &grounds, chosen);
-    is_changed
+    clicked
 }
 
 /// The ground below the chosen word. Without one it fades where it was.
@@ -739,19 +794,28 @@ pub fn more_width(ui: &Ui, text: &str) -> f32 {
 
 /// Goes on to all there is of something. A plain word with an arrow.
 pub fn more(ui: &mut Ui, text: &str, name: &str) -> Response {
+    link(ui, text, name, theme::regular(WORD), theme::muted())
+}
+
+/// The name of a part of a page that leads to a page of its own, with the same arrow.
+pub fn title_link(ui: &mut Ui, text: &str, name: &str, size: f32) -> Response {
+    link(ui, text, name, theme::semibold(size), theme::text())
+}
+
+fn link(ui: &mut Ui, text: &str, name: &str, font: FontId, color: Color32) -> Response {
     let room = (ui.available_width() - MORE).max(24.0);
-    let galley = text::elided(ui, text, theme::regular(WORD), room);
+    let galley = text::elided(ui, text, font, room);
     let size = vec2(galley.size().x + MORE, 32.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     let touch = Touch::of(ui, &response);
-    let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
+    let lit = |color: Color32| color.lerp_to_gamma(theme::text(), touch.hover);
     motion::scaled(ui, rect.center(), 1.0 - 0.05 * touch.press, |ui| {
         let (at, left) = (rect.left_center(), Align2::LEFT_CENTER);
-        let end = text::put(ui.painter(), at, left, galley, color);
+        let end = text::put(ui.painter(), at, left, galley, lit(color));
         // It points a little farther under the pointer.
         let at = pos2(end.right() + 9.0 + 2.0 * touch.hover, rect.center().y);
-        paint_icon(ui.painter(), at, 12.0, Icon::Forward, color);
+        paint_icon(ui.painter(), at, 12.0, Icon::Forward, lit(theme::muted()));
     });
     focus_ring(ui, &response, rect.expand2(vec2(4.0, -3.0)), 9.0);
     response.on_hover_cursor(CursorIcon::PointingHand)

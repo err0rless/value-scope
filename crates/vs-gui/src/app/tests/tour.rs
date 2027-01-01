@@ -206,13 +206,84 @@ pub const TOUR: &[Stop] = &[
         "page 뉴스; hover [예시] 한국은행, 기준금리 동결… 물가 흐름 지켜보기로; rest",
     ),
     (
+        "how important the news about a theme are",
+        World::Sample,
+        "page 뉴스; hover 무역, 기사 8건; rest; run 60",
+    ),
+    (
         "the end of the news",
-        World::Extreme,
+        World::Sample,
         "page 뉴스; scroll -99",
+    ),
+    (
+        "all news about a theme",
+        World::Sample,
+        "page 뉴스; click 무역 뉴스 모두 보기; rest",
+    ),
+    (
+        "the only news about a theme",
+        World::Sample,
+        "page 뉴스; click 환율, 기사 1건; rest",
+    ),
+    (
+        "news about fields",
+        World::Sample,
+        "page 뉴스; click 분야별; rest",
+    ),
+    (
+        "a field without any news",
+        World::Sample,
+        "page 뉴스; click 분야별; rest; click 반도체, 기사 7건; rest; news market",
+    ),
+    (
+        "no news about fields",
+        World::Sample,
+        "news market; page 뉴스; click 분야별; rest",
+    ),
+    (
+        "news about stocks",
+        World::Sample,
+        "page 뉴스; click 종목별; rest",
+    ),
+    (
+        "their end",
+        World::Sample,
+        "page 뉴스; click 종목별; rest; scroll -99",
+    ),
+    (
+        "stocks that have no line",
+        World::Sample,
+        "page 뉴스; click 종목별; rest; click 다른 종목 4개 보기; rest",
+    ),
+    (
+        "all news about a stock",
+        World::Sample,
+        "page 뉴스; click 종목별; rest; click 삼성전자, 보유; rest",
+    ),
+    (
+        "news for somebody without stocks",
+        World::Sample,
+        "without stocks; page 뉴스; click 종목별; rest",
+    ),
+    ("a single article", World::Sample, "news one; page 뉴스"),
+    (
+        "news from before the connection was lost",
+        World::Sample,
+        "news lost; page 뉴스",
     ),
     ("no news", World::Empty, "page 뉴스"),
     ("no connection for news", World::Broken, "page 뉴스"),
     ("endless news", World::Extreme, "page 뉴스"),
+    (
+        "the end of endless news",
+        World::Extreme,
+        "page 뉴스; click 분야별; rest; scroll -99",
+    ),
+    (
+        "endless stocks in the news",
+        World::Extreme,
+        "page 뉴스; click 종목별; rest; click 다른 종목 83개 보기; rest",
+    ),
     ("settings", World::Sample, "page 설정"),
     (
         "the middle of the settings",

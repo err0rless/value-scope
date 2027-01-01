@@ -202,7 +202,8 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
                 let link = if answered > 0 {
                     Link::Connected
                 } else {
-                    Link::Failed("뉴스를 받지 못했습니다. 인터넷 연결을 확인해 주세요.".into())
+                    // The screen says itself that there are no news.
+                    Link::Failed("인터넷 연결을 확인해 주세요.".into())
                 };
                 emit(Event::Link(Source::News, link));
             }

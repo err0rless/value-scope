@@ -42,3 +42,41 @@ fn side_buttons_go_back_and_forward() {
     }
     assert_eq!(place(&mut hand).0, Page::Home);
 }
+
+/// Each of them is as it was left, and one that is opened begins at the top.
+#[test]
+fn what_is_opened_in_the_news_is_a_place_as_well() {
+    let (back, forward) = (PointerButton::Extra1, PointerButton::Extra2);
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 뉴스; click 분야별; rest; scroll -3");
+    let scrolled = hand.headlines();
+    hand.play("click 반도체 뉴스 모두 보기; rest");
+    assert_eq!(hand.marked()[2], "반도체, 기사 7건");
+    let opened = hand.headlines();
+    assert!(opened[0].1.y < 120.0, "{opened:?}");
+    hand.side_button(back);
+    assert_eq!(hand.headlines(), scrolled);
+    hand.side_button(back);
+    assert_eq!(hand.marked()[2], "모든 주제, 기사 21건");
+    hand.side_button(back);
+    assert_eq!(hand.app().page, Page::Home);
+    for _ in 0..3 {
+        hand.side_button(forward);
+    }
+    assert_eq!(hand.headlines(), opened);
+    // A stock that the news have led to lies behind them.
+    hand.play("click SK하이닉스 종목 보기; rest");
+    assert_eq!(hand.app().page, Page::Stock);
+    hand.key(Modifiers::ALT, Key::ArrowLeft);
+    hand.rest();
+    assert_eq!(hand.headlines(), opened);
+    // The cross goes to where all of them are, and the page is as it was there.
+    hand.play("click 모든 분야 보기; rest");
+    assert_eq!(hand.headlines(), scrolled);
+    hand.key(Modifiers::ALT, Key::ArrowLeft);
+    hand.rest();
+    assert_eq!(hand.headlines(), opened);
+    // Whoever chooses the part begins at its top.
+    hand.play("click 분야별; rest");
+    assert!(hand.headlines()[0].1.y < 120.0);
+}

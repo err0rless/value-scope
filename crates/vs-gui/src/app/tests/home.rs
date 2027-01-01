@@ -113,7 +113,7 @@ fn no_word_is_about_the_account() {
         }
     }
     let mut hand = Hand::new(World::Sample);
-    hand.play("page 뉴스");
+    hand.play("page 뉴스; click 종목별; rest");
     assert!(hand.texts().iter().any(|text| text.contains("보유")));
 }
 

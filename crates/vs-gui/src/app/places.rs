@@ -2,19 +2,23 @@
 
 use vs_core::Symbol;
 
-use super::Page;
+use super::{Page, news};
 
-/// A page, and the stock if it is the page of one.
+/// A page, with the stock if it is the page of one, and with what of the news is on theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub page: Page,
     pub symbol: Option<Symbol>,
+    pub news: Option<news::Spot>,
 }
 
 impl Place {
-    pub fn new(page: Page, symbol: Option<&Symbol>) -> Self {
-        let symbol = symbol.filter(|_| page == Page::Stock).cloned();
-        Self { page, symbol }
+    pub fn new(page: Page, symbol: Option<&Symbol>, news: &news::Spot) -> Self {
+        Self {
+            page,
+            symbol: symbol.filter(|_| page == Page::Stock).cloned(),
+            news: (page == Page::News).then(|| news.clone()),
+        }
     }
 }
 
@@ -41,7 +45,8 @@ impl Places {
             return;
         }
         // The page of a stock waits until there is one to show.
-        let is_same = self.here.page == place.page && self.here.symbol.is_none();
+        let is_waiting = self.here.page == Page::Stock && self.here.symbol.is_none();
+        let is_same = is_waiting && place.page == Page::Stock;
         let left = std::mem::replace(&mut self.here, place);
         if is_same {
             return;
@@ -72,14 +77,19 @@ impl Places {
 mod tests {
     use super::*;
 
+    fn page(page: Page, symbol: Option<&str>) -> Place {
+        let symbol = symbol.map(Symbol::new);
+        Place::new(page, symbol.as_ref(), &news::Spot::default())
+    }
+
     fn stock(symbol: &str) -> Place {
-        Place::new(Page::Stock, Some(&Symbol::new(symbol)))
+        page(Page::Stock, Some(symbol))
     }
 
     #[test]
     fn places_are_visited_again_in_both_directions() {
-        let home = Place::new(Page::Home, Some(&Symbol::new("AAPL")));
-        let news = Place::new(Page::News, None);
+        let home = page(Page::Home, Some("AAPL"));
+        let news = page(Page::News, None);
         let mut places = Places::new(home.clone());
         assert_eq!((places.back(), places.forward()), (None, None));
         places.visit(stock("AAPL"));
@@ -94,5 +104,15 @@ mod tests {
         assert_eq!(places.forward(), None);
         assert_eq!(places.back(), Some(stock("AAPL")));
         assert_eq!(places.back(), Some(home));
+    }
+
+    #[test]
+    fn a_stock_that_had_to_be_waited_for_is_no_second_place() {
+        let home = page(Page::Home, None);
+        let mut places = Places::new(home.clone());
+        places.visit(page(Page::Stock, None));
+        places.visit(stock("AAPL"));
+        assert_eq!(places.back(), Some(home));
+        assert_eq!(places.back(), None);
     }
 }

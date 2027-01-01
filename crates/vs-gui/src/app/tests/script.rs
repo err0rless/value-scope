@@ -116,6 +116,19 @@ impl Hand {
                     self.engine.push(world::fund(&Symbol::new(rest)));
                     self.steps(2);
                 }
+                // Which news there are.
+                "news" => {
+                    world::news(rest)
+                        .into_iter()
+                        .for_each(|e| self.engine.push(e));
+                    self.rest();
+                }
+                "without" => {
+                    assert_eq!(rest, "stocks", "what the user doesn't have");
+                    let events = world::without_stocks();
+                    events.into_iter().for_each(|e| self.engine.push(e));
+                    self.rest();
+                }
                 // How much is known about the markets, and of which day.
                 "markets" => {
                     let events = match rest {

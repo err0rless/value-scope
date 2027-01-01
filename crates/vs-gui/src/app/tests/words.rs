@@ -11,12 +11,12 @@ const PLACES: [(&str, &str, &str); 11] = [
     ("page 계좌", "원화로 보기", "달러로 보기"),
     ("open NVDA", "6개월, 일봉", "1개월, 일봉"),
     ("open NVDA", "6개월, 일봉", "3년, 종가"),
-    ("open NVDA; scroll -6", "분기", "연간"),
+    ("open NVDA; scroll -10", "분기", "연간"),
     ("page 매매", "보유 종목에서 고르기", "관심 종목에서 고르기"),
     ("trade NVDA", "지정가", "금액으로 주문"),
     ("page 매매; enter 규칙 만들기; rest", "3개월", "1년"),
-    ("page 뉴스", "전체", "경제"),
-    ("page 뉴스", "전체", "눈여겨볼 종목"),
+    ("page 뉴스", "시장 전체", "분야별"),
+    ("page 뉴스", "시장 전체", "종목별"),
     ("page 뉴스", "중요한 순", "최신순"),
     (
         "open NVDA; enter 모든 공시와 공지 보기; rest",
@@ -50,14 +50,18 @@ impl Hand {
         grounds.filter(is_in_line).collect()
     }
 
-    /// How far the ground below this text begins before it. Nothing is there without the text.
+    /// How far the ground below this part of a page begins before its name. Nothing is there
+    /// without the name.
     fn worn(&self, text: &str) -> Option<Option<f32>> {
+        const HEIGHT: f32 = 38.0;
         let words = self.words();
         let (_, at) = words.iter().find(|(other, _)| other == text)?;
         let shapes = self.harness.output().shapes.iter();
         let mut grounds = shapes.filter_map(|clipped| match &clipped.shape {
             // It may still be on its way to its color.
-            Shape::Rect(ground) if (ground.rect.height() - 26.0).abs() < 0.01 => Some(ground.rect),
+            Shape::Rect(ground) if (ground.rect.height() - HEIGHT).abs() < 0.01 => {
+                Some(ground.rect)
+            }
             _ => None,
         });
         let ground = grounds.find(|ground| ground.contains(*at));
@@ -123,58 +127,51 @@ fn without_animations_the_ground_is_there_at_once() {
 /// It never flies in from somewhere else, and is never behind.
 #[test]
 fn the_ground_stays_with_its_word() {
+    const NAME: &str = "시장 전체";
     let mut hand = Hand::new(World::Sample);
     hand.rest();
-    let count = hand.app().store.news.len();
-    let name = format!("전체 {count}");
     hand.click("뉴스");
     hand.steps(1);
-    let check = |hand: &mut Hand, name: &str, what: &str| {
+    let check = |hand: &mut Hand, what: &str| {
         let mut seen = 0;
         for frame in 0..SECOND / 2 {
-            if let Some(apart) = hand.worn(name) {
-                let is_there = apart.is_some_and(|apart| (apart - 10.0).abs() < 1.0);
+            if let Some(apart) = hand.worn(NAME) {
+                let is_there = apart.is_some_and(|apart| (apart - 15.0).abs() < 1.0);
                 assert!(is_there, "{what}: {apart:?} after {frame} frames");
                 seen += 1;
             }
             hand.steps(1);
         }
-        assert!(seen > 20, "{what}: {name} is there for {seen} frames");
+        assert!(seen > 20, "{what}: {NAME} is there for {seen} frames");
     };
-    check(&mut hand, &name, "while the page comes in");
+    check(&mut hand, "while the page comes in");
     hand.point(Pos2::new(1.0, 300.0));
     hand.wheel(-0.5);
-    check(&mut hand, &name, "while the page scrolls");
-    // There are more of them, so the word gets wider.
-    let mut news = vs_core::sample::news();
-    let more: Vec<_> = (0..120)
-        .map(|i| {
-            let mut news = news[i % news.len()].clone();
-            news.id = format!("another {i}");
-            news
-        })
-        .collect();
-    news.extend(more);
-    let name = format!("전체 {}", news.len());
-    hand.engine.push(vs_core::Event::News(news));
+    check(&mut hand, "while the page scrolls");
+    hand.play("news one");
+    hand.engine
+        .push(vs_core::Event::News(vs_core::sample::news()));
     hand.steps(1);
-    let word = hand.place(&name);
-    assert!(hand.grounds(word).iter().any(|g| is_same(*g, below(word))));
-    check(&mut hand, &name, "with more of them");
+    check(&mut hand, "with other news");
 }
 
-/// Those of another topic come from the side where its word is. They can be read and clicked
+/// Those of another part come from the side where its word is. They can be read and clicked
 /// from the first frame on.
 #[test]
 fn what_a_word_is_about_comes_from_its_side() {
     let mut hand = Hand::new(World::Sample);
     hand.play("page 뉴스");
     for (word, side) in [
-        ("경제", 1.0),
-        ("눈여겨볼 종목", 1.0),
+        ("분야별", 1.0),
+        ("종목별", 1.0),
         ("최신순", 1.0),
         ("중요한 순", -1.0),
-        ("전체", -1.0),
+        ("시장 전체", -1.0),
+        // All of a group lies further on than something of each.
+        ("무역 뉴스 모두 보기", 1.0),
+        ("모든 주제 보기", -1.0),
+        ("미국 증시, 기사 4건", 1.0),
+        ("무역, 기사 8건", -1.0),
     ] {
         hand.click(word);
         hand.steps(3);
@@ -188,11 +185,9 @@ fn what_a_word_is_about_comes_from_its_side() {
         }
         assert_eq!(hand.controls().len(), first, "{word}");
         // How far the headlines still had to go, if they stand in the same line.
-        let late = hand.words();
-        let titles = hand.app().store.news.iter().map(|news| news.title.clone());
-        let titles: Vec<String> = titles.collect();
-        let listed = late.iter().filter(|(text, _)| titles.contains(text));
-        let ways: Vec<f32> = listed
+        let late = hand.headlines();
+        let ways: Vec<f32> = late
+            .iter()
             .flat_map(|(text, at)| {
                 let same = early.iter().filter(move |(other, _)| other == text);
                 let in_line = same.filter(|(_, from)| (from.y - at.y).abs() < 0.5);
@@ -211,12 +206,12 @@ fn what_a_word_is_about_comes_from_its_side() {
 fn many_quick_choices_end_at_the_last_one() {
     let mut hand = Hand::new(World::Sample);
     hand.play("page 뉴스");
-    for word in ["경제", "보유", "전체", "눈여겨볼 종목", "경제"] {
+    for word in ["분야별", "종목별", "시장 전체", "종목별", "분야별"] {
         hand.click(word);
         hand.steps(2);
     }
     hand.rest();
-    let word = hand.place("경제");
+    let word = hand.place("분야별");
     let grounds = hand.grounds(word);
     assert!(grounds.iter().any(|ground| is_same(*ground, below(word))));
     assert!(hand.pause() >= SOON);
@@ -245,24 +240,30 @@ fn marks(hand: &Hand) -> Vec<Rect> {
 
 #[test]
 fn the_mark_of_the_chosen_row_glides_over_to_the_next_one() {
-    let mut hand = Hand::new(World::Sample);
-    hand.play("page 설정; focus Codex; rest");
-    let [from] = marks(&hand)[..] else {
-        panic!("{:?}", marks(&hand));
-    };
-    hand.click("Codex");
-    let mut places = Vec::new();
-    for _ in 0..90 {
-        hand.steps(1);
-        let [mark] = marks(&hand)[..] else {
-            panic!("{:?}", marks(&hand));
+    for (script, row) in [
+        ("page 설정; focus Codex; rest", "Codex"),
+        ("page 뉴스", "물가·경기, 기사 1건"),
+    ] {
+        let mut hand = Hand::new(World::Sample);
+        hand.play(script);
+        let [from] = marks(&hand)[..] else {
+            panic!("{script}: {:?}", marks(&hand));
         };
-        places.push(mark.center().y);
+        hand.click(row);
+        let mut places = Vec::new();
+        for _ in 0..90 {
+            hand.steps(1);
+            let [mark] = marks(&hand)[..] else {
+                panic!("{script}: {:?}", marks(&hand));
+            };
+            places.push(mark.center().y);
+        }
+        let to = *places.last().unwrap();
+        let wanted = hand.place(row).center().y;
+        assert!((to - wanted).abs() < 0.5, "{script}: {wanted} {to}");
+        let between = places
+            .iter()
+            .filter(|y| **y > from.center().y + 2.0 && **y < to - 2.0);
+        assert!(between.count() >= 3, "{script}: {places:?}");
     }
-    let to = *places.last().unwrap();
-    assert!((to - from.center().y - 40.0).abs() < 0.5, "{from:?} {to}");
-    let between = places
-        .iter()
-        .filter(|y| **y > from.center().y + 2.0 && **y < to - 2.0);
-    assert!(between.count() >= 3, "{places:?}");
 }

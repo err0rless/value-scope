@@ -904,10 +904,17 @@ fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) {
         .filter(|n| n.symbols.contains(symbol))
         .collect();
     list.sort_by_key(|n| std::cmp::Reverse(n.at));
+    let count = list.len();
     list.truncate(most);
     page::section(ui, "이 종목의 뉴스", |ui| {
-        if more(ui, "전체 뉴스", "전체 뉴스 보기").clicked() {
-            cx.act(Act::Go(Page::News));
+        let (stock, text, name) = if count > most {
+            let name = format!("{} 뉴스 모두 보기", store.name(symbol));
+            (Some(symbol.clone()), format!("{count}건 모두 보기"), name)
+        } else {
+            (None, "전체 뉴스".into(), "전체 뉴스 보기".into())
+        };
+        if more(ui, &text, &name).clicked() {
+            cx.act(Act::News(stock));
         }
     });
     if list.is_empty() {

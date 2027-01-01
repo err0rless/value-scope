@@ -115,6 +115,13 @@ pub fn explain_beside(response: &Response, add: impl FnOnce(&mut Ui)) {
     explain_at(response, RectAlign::LEFT_START, 320.0, add);
 }
 
+/// A few words at the same place.
+pub fn hint_beside(response: &Response, words: &str) {
+    let mut tooltip = Tooltip::for_enabled(response).gap(GAP);
+    tooltip.popup = tooltip.popup.align(RectAlign::LEFT);
+    tooltip.show(|ui| ui.label(words));
+}
+
 fn explain_at(response: &Response, place: RectAlign, width: f32, add: impl FnOnce(&mut Ui)) {
     let mut tooltip = Tooltip::for_enabled(response);
     let has_focus = response.has_focus()

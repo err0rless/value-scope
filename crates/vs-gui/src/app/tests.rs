@@ -7,6 +7,7 @@ mod contrast;
 mod glass;
 mod hidden;
 mod home;
+mod news;
 mod orders;
 mod pages;
 mod pictures;

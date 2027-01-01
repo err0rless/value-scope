@@ -301,17 +301,19 @@ pub fn watched() -> Vec<Symbol> {
     ["035420", "196170", "NVDA", "TSLA"].map(Symbol::new).into()
 }
 
+/// How many of which, and what was paid for one as a part of its present price.
+const OWNED: [(&str, i64, f64); 6] = [
+    ("005930", 42, 0.91),
+    ("000660", 6, 0.78),
+    ("005380", 9, 1.07),
+    ("AAPL", 12, 0.84),
+    ("MSFT", 5, 0.95),
+    ("KO", 30, 1.02),
+];
+
 /// What the user of the samples owns.
 pub fn portfolio(quotes: &HashMap<Symbol, Quote>) -> Portfolio {
-    let owned = [
-        ("005930", 42, 0.91),
-        ("000660", 6, 0.78),
-        ("005380", 9, 1.07),
-        ("AAPL", 12, 0.84),
-        ("MSFT", 5, 0.95),
-        ("KO", 30, 1.02),
-    ];
-    let holdings = owned.into_iter().filter_map(|(symbol, quantity, paid)| {
+    let holdings = OWNED.into_iter().filter_map(|(symbol, quantity, paid)| {
         let symbol = Symbol::new(symbol);
         let stock = stock(&symbol)?;
         let quote = quotes
@@ -586,149 +588,124 @@ pub fn filings(symbol: &Symbol) -> Vec<Filing> {
         .collect()
 }
 
+/// How many minutes ago, how important, what it is about, the stocks that it names, why it is
+/// important, and the title. It is about the theme of the market or the fields that it names,
+/// `시장` if that has no theme, or `기업`. There is much about a few things and little about the
+/// others, as on a real day.
+const NEWS: &str = "\
+22  | 94 | 금리 | | 기준금리, 5개 매체 보도 | 한국은행, 기준금리 동결… 물가 흐름 지켜보기로
+48  | 88 | 물가·경기 | | 물가, 4개 매체 보도 | 미국 소비자물가 예상치 부합, 달러 약세
+75  | 81 | 반도체 | 005930, 000660 | 수출, 반도체, 7개 매체 보도 | 반도체 수출 석 달 연속 증가
+96  | 73 | 기업 | 005930 | 6개 매체 보도 | 삼성전자, 차세대 메모리 양산 일정 공개
+130 | 62 | 기업 | AAPL | 실적, 2개 매체 보도 | 애플, 서비스 매출 비중 확대
+155 | 58 | 기업 | 035420 | 3개 매체 보도 | NAVER, 검색 서비스 개편
+190 | 67 | 기업 | NVDA | 4개 매체 보도 | 엔비디아 공급망에 쏠린 눈… 거래대금 급증
+240 | 55 | 기업 | 247540 | 수주·계약 | 에코프로비엠, 공급 계약 공시 후 거래 급증
+310 | 52 | 기업 | 005380 | 실적 | 현대차, 미국 판매 실적 발표
+400 | 64 | 금리 | | 국채 금리 | 국고채 금리 하락… 3년물 2.61%
+35  | 84 | 무역 | | 무역, 12개 매체 보도 | 미국, 수입 부품 관세 인하 검토… 다음 주 협상 재개
+140 | 77 | 무역 | | 수출, 8개 매체 보도 | 지난달 수출 3.1% 증가… 석 달째 늘어
+85  | 59 | 무역 | 005380 | 무역, 3개 매체 보도 | \"관세 내려도 공장은 그대로\"… 완성차 업계가 현지 생산을 늘리는 까닭
+260 | 54 | 무역 | | 무역, 2개 매체 보도 | [초점] 관세 협상에서 남은 쟁점 세 가지
+520 | 49 | 무역 | | 수출 | 무역수지 흑자 폭 축소… 에너지 수입액이 늘어난 영향
+610 | 46 | 무역 | | 무역 | 부품 수입처를 바꾸는 중소 제조업체들, 관세 부담은 여전
+880 | 41 | 무역 | | 수출 | 수출 기업 절반 \"내년 물류비 오를 것\"
+990 | 33 | 무역 | | 무역 | 통관 절차 간소화 방안 다음 달 발표
+18  | 79 | 미국 증시 | NVDA, MSFT | 미국 증시, 9개 매체 보도 | 뉴욕증시 혼조 마감… 기술주는 나흘 만에 반등
+160 | 61 | 미국 증시 | | 미국 증시, 실적 | 월가, 실적 발표 앞두고 관망… \"숫자보다 전망에 주목\"
+330 | 55 | 미국 증시 | AAPL, TSLA, NVDA | 미국 증시 | 대형 기술주 7곳의 한 해 성적표… 오른 종목과 내린 종목
+700 | 38 | 미국 증시 | | 미국 증시 | 미국 증시 휴장일 안내: 다음 주 월요일 거래 없음
+210 | 71 | 금리 | | 미 연준, 4개 매체 보도 | 미 연준 위원 \"물가 지표 더 지켜봐야\"
+55  | 68 | 국내 증시 | 005930 | 국내 증시, 6개 매체 보도 | 코스피 이틀째 상승… 외국인 3천억원 순매수
+450 | 46 | 국내 증시 | | 국내 증시 | 코스닥 거래대금 한 달 만에 최대
+120 | 63 | 환율 | | 환율, 3개 매체 보도 | 원/달러 환율 사흘째 하락… 수입 업체는 한숨 돌려
+370 | 44 | 원자재 | | 유가 | 국제유가 소폭 상승… 산유국 회의 결과 대기
+600 | 35 | 시장 | | | 이번 주 주요 경제 일정
+65  | 66 | 반도체 | 000660 | 3개 매체 보도 | D램 고정 거래가격 두 달째 보합… 서버용 수요가 받쳐
+280 | 64 | 반도체, AI·소프트웨어 | NVDA | 수주·계약, 2개 매체 보도 | AI 서버에 들어가는 메모리 공급 계약 잇따라
+430 | 57 | 반도체 | | 수주·계약, 반도체 | 반도체 장비 업계, 내년 투자 계획 속속 확정
+560 | 51 | 반도체 | | 반도체 | 파운드리 가동률 80% 회복… 하반기 증설 논의
+820 | 43 | 반도체 | | 수출, 반도체 | 중고 반도체 장비 수출액 3년 만에 증가
+1100 | 32 | 반도체 | | | 반도체 인력 양성 과정, 올해 1천2백 명 모집
+105 | 74 | 자동차, 2차전지 | TSLA | 5개 매체 보도 | 미국 전기차 세액공제 연장 논의… 업계는 환영
+230 | 60 | 자동차 | 005380 | 실적, 2개 매체 보도 | 완성차 5개사 지난달 판매 2.4% 증가
+640 | 45 | 자동차 | | 무역 | 자동차 부품 물류비 부담 완화… 운임 석 달째 내려
+930 | 37 | 자동차 | | | 수입차 등록 대수 소폭 감소
+150 | 69 | AI·소프트웨어, 에너지 | MSFT | 4개 매체 보도 | 데이터센터 전력 수요 급증… 지역별 공급 계획 다시 짠다
+680 | 48 | AI·소프트웨어 | | | 생성형 AI를 쓰는 기업 절반 넘어, 용도는 문서 작성이 최다
+90  | 56 | 가상자산 | | 3개 매체 보도 | 비트코인 2% 하락… 거래량도 감소
+760 | 39 | 가상자산 | | | 가상자산 거래소 이용자 보호 기준 정비
+350 | 53 | 제약·바이오 | 196170, 068270 | 2개 매체 보도 | 제약·바이오 업계 임상 결과 발표 이번 주 집중
+500 | 55 | 방산·조선 | | 수주·계약 | 조선업 수주 잔량 3년 치 확보
+40  | 72 | 기업 | NVDA | 11개 매체 보도 | 엔비디아, 개발자 행사에서 새 가속기 계획 공개
+300 | 63 | 기업 | NVDA, MSFT | 수주·계약, 2개 매체 보도 | 엔비디아·마이크로소프트, 데이터센터 협력 범위 확대
+470 | 51 | 기업 | MSFT | | 마이크로소프트, 업무용 소프트웨어 요금제 개편
+115 | 70 | 기업 | 005930 | 실적, 9개 매체 보도 | 삼성전자, 4분기 잠정 실적 다음 주 발표
+270 | 60 | 기업 | 005930, 000660 | 3개 매체 보도 | 삼성전자·SK하이닉스, 차세대 메모리 규격 표준화에 참여
+720 | 42 | 기업 | 005930 | | 삼성전자, 신제품 공개 행사 일정 확정
+390 | 54 | 기업 | 000660 | | SK하이닉스, 연구소 증축 계획 이사회 의결
+70  | 65 | 기업 | TSLA | 6개 매체 보도 | 테슬라, 일부 차종 가격 조정… 소비자 반응은 엇갈려
+580 | 47 | 기업 | TSLA | | 테슬라 충전망, 다른 제조사 차량에도 추가 개방
+540 | 49 | 기업 | AAPL | | 애플, 새 운영체제 시험판 배포 시작
+650 | 45 | 기업 | KO | 배당 | 코카콜라, 분기 배당 유지
+420 | 52 | 기업 | 196170 | | 알테오젠, 기술 이전 협의 진행 상황 설명회 개최
+790 | 44 | 기업 | 068270 | | 셀트리온, 해외 판매망 정비
+";
+
 pub fn news() -> Vec<News> {
-    use Topic::*;
-    /// The scope with what belongs to it.
-    enum About {
-        Market(Theme),
-        Sector(Sector),
-        Company(&'static [Sector]),
+    let rows = NEWS.lines().enumerate();
+    rows.filter_map(|(i, row)| article(i, row)).collect()
+}
+
+/// None for a row that can't be read.
+fn article(i: usize, row: &str) -> Option<News> {
+    const PUBLISHERS: [&str; 4] = ["예시경제", "예시뉴스", "예시일보", "예시테크"];
+    fn list(text: &str) -> Vec<&str> {
+        text.split(", ").filter(|part| !part.is_empty()).collect()
     }
-    #[allow(clippy::type_complexity)]
-    let rows: &[(&str, &str, i64, About, &[Topic], &[&str], u8, &[&str])] = &[
-        (
-            "[예시] 한국은행, 기준금리 동결… 물가 흐름 지켜보기로",
-            "예시경제",
-            22,
-            About::Market(Theme::Rates),
-            &[Economy],
-            &[],
-            94,
-            &["기준금리", "5개 매체 보도"],
-        ),
-        (
-            "[예시] 미국 소비자물가 예상치 부합, 달러 약세",
-            "예시뉴스",
-            48,
-            About::Market(Theme::Growth),
-            &[Economy],
-            &[],
-            88,
-            &["소비자물가", "4개 매체 보도"],
-        ),
-        (
-            "[예시] 반도체 수출 석 달 연속 증가",
-            "예시경제",
-            75,
-            About::Sector(Sector::Chips),
-            &[Economy, Holding],
-            &["005930", "000660"],
-            81,
-            &["수출", "보유 종목 2개"],
-        ),
-        (
-            "[예시] 삼성전자, 차세대 메모리 양산 일정 공개",
-            "예시일보",
-            96,
-            About::Company(&[Sector::Chips]),
-            &[Holding],
-            &["005930"],
-            73,
-            &["보유 종목"],
-        ),
-        (
-            "[예시] 애플, 서비스 매출 비중 확대",
-            "예시뉴스",
-            130,
-            About::Company(&[]),
-            &[Holding],
-            &["AAPL"],
-            62,
-            &["보유 종목"],
-        ),
-        (
-            "[예시] NAVER, 검색 서비스 개편",
-            "예시테크",
-            155,
-            About::Company(&[]),
-            &[Watched],
-            &["035420"],
-            58,
-            &["관심 종목"],
-        ),
-        (
-            "[예시] 엔비디아 공급망에 쏠린 눈… 거래대금 급증",
-            "예시경제",
-            190,
-            About::Company(&[Sector::Chips]),
-            &[Watched, Notable],
-            &["NVDA"],
-            67,
-            &["관심 종목", "거래대금 상위"],
-        ),
-        (
-            "[예시] 에코프로비엠, 공급 계약 공시 후 거래 급증",
-            "예시일보",
-            240,
-            About::Company(&[Sector::Batteries]),
-            &[Notable],
-            &["247540"],
-            55,
-            &["신규 공시"],
-        ),
-        (
-            "[예시] 현대차, 미국 판매 실적 발표",
-            "예시뉴스",
-            310,
-            About::Company(&[Sector::Cars]),
-            &[Holding],
-            &["005380"],
-            52,
-            &["보유 종목"],
-        ),
-        (
-            "[예시] 국고채 금리 하락… 3년물 2.61%",
-            "예시경제",
-            400,
-            About::Market(Theme::Rates),
-            &[Economy],
-            &[],
-            64,
-            &["국고채"],
-        ),
+    let mut parts = row.splitn(6, '|').map(str::trim);
+    let minutes = parts.next()?.parse().ok()?;
+    let importance = parts.next()?.parse().ok()?;
+    let about = list(parts.next()?);
+    let symbols: Vec<Symbol> = list(parts.next()?).into_iter().map(Symbol::new).collect();
+    let reasons = list(parts.next()?).into_iter().map(Into::into).collect();
+    let title = parts.next()?;
+    let theme = Theme::ALL.into_iter().find(|t| about == [t.name()]);
+    let sectors = Sector::ALL
+        .into_iter()
+        .filter(|s| about.contains(&s.name()));
+    let sectors: Vec<Sector> = sectors.collect();
+    let scope = match about[..] {
+        ["기업"] => Scope::Company,
+        ["시장"] => Scope::Market,
+        _ if theme.is_some() => Scope::Market,
+        _ if !sectors.is_empty() => Scope::Sector,
+        _ => return None,
+    };
+    let names = |known: &[Symbol]| symbols.iter().any(|symbol| known.contains(symbol));
+    let own: Vec<Symbol> = OWNED.iter().map(|(s, ..)| Symbol::new(*s)).collect();
+    let topics = [
+        (Topic::Holding, names(&own)),
+        (Topic::Watched, names(&watched())),
+        (Topic::Economy, scope != Scope::Company),
     ];
-    rows.iter()
-        .enumerate()
-        .map(
-            |(i, (title, publisher, minutes, about, topics, symbols, importance, reasons))| News {
-                id: format!("sample-{i}"),
-                title: (*title).into(),
-                publisher: (*publisher).into(),
-                url: String::new(),
-                summary: Some("화면 확인용 예시 기사입니다. 실제 뉴스가 아닙니다.".into()),
-                at: Some(now() - Duration::minutes(*minutes)),
-                topics: topics.to_vec(),
-                scope: match about {
-                    About::Market(_) => Scope::Market,
-                    About::Sector(_) => Scope::Sector,
-                    About::Company(_) => Scope::Company,
-                },
-                theme: match about {
-                    About::Market(theme) => Some(*theme),
-                    _ => None,
-                },
-                sectors: match about {
-                    About::Market(_) => Vec::new(),
-                    About::Sector(sector) => vec![*sector],
-                    About::Company(sectors) => sectors.to_vec(),
-                },
-                symbols: symbols.iter().map(|s| Symbol::new(*s)).collect(),
-                importance: *importance,
-                reasons: reasons.iter().map(|r| (*r).into()).collect(),
-                origin: Origin::Sample,
-            },
-        )
-        .collect()
+    let topics = topics.into_iter().filter(|(_, is_it)| *is_it);
+    Some(News {
+        id: format!("sample-{i}"),
+        title: format!("[예시] {title}"),
+        publisher: PUBLISHERS[i % PUBLISHERS.len()].into(),
+        url: String::new(),
+        summary: Some("화면 확인용 예시 기사입니다. 실제 뉴스가 아닙니다.".into()),
+        at: Some(now() - Duration::minutes(minutes)),
+        topics: topics.map(|(topic, _)| topic).collect(),
+        scope,
+        theme,
+        sectors,
+        symbols,
+        importance,
+        reasons,
+        origin: Origin::Sample,
+    })
 }
 
 pub fn notable() -> Vec<Notable> {

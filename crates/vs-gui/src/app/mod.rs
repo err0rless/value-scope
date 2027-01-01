@@ -83,6 +83,8 @@ pub(crate) enum Act {
     Open(Symbol),
     /// Shows one of the indicators large, on the page of the markets.
     Indicator(&'static str),
+    /// Shows all news about a stock, or something of everything.
+    News(Option<Symbol>),
     /// Only makes it the one that orders are about.
     Choose(Symbol),
     /// Opens an address in the browser.
@@ -232,7 +234,7 @@ impl App {
             choices: Choices::default(),
             dir: None,
             page: Page::Home,
-            places: Places::new(Place::new(Page::Home, None)),
+            places: Places::new(Place::new(Page::Home, None, &news::Spot::default())),
             turn: 0.0,
             symbol: None,
             recent: Vec::new(),
@@ -385,6 +387,7 @@ impl App {
                 self.market.choose(id);
                 self.go(Page::Market);
             }
+            Act::News(stock) => self.news.start(stock),
             Act::Choose(symbol) => self.choose(symbol),
             Act::Browse(address) => {
                 if !crate::browse(ctx, &address) {
@@ -612,6 +615,9 @@ impl App {
             if let Some(symbol) = place.symbol {
                 self.choose(symbol);
             }
+            if let Some(spot) = place.news {
+                self.news.go(spot, !back);
+            }
             self.go(place.page);
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
@@ -665,8 +671,8 @@ impl App {
             self.read(task);
         }
         self.forget_read();
-        self.places
-            .visit(Place::new(self.page, self.symbol.as_ref()));
+        let (symbol, spot) = (self.symbol.as_ref(), self.news.spot());
+        self.places.visit(Place::new(self.page, symbol, spot));
         motion::fade(ctx, Order::Foreground);
     }
 
@@ -697,6 +703,10 @@ impl App {
             Act::Go(next) => {
                 page = *next;
                 false
+            }
+            Act::News(_) => {
+                page = Page::News;
+                true
             }
             _ => true,
         });

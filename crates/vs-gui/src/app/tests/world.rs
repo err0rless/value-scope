@@ -269,6 +269,28 @@ pub fn closed() -> Vec<Event> {
     vec![Event::Hours(hours.into()), Event::Indicators(indicators)]
 }
 
+/// Not the usual news.
+pub fn news(which: &str) -> Vec<Event> {
+    let mut news = sample::news();
+    match which {
+        "none" => news.clear(),
+        "one" => news.truncate(1),
+        // None is about a field or names a stock.
+        "market" => news.retain(|n| n.scope == Scope::Market && n.symbols.is_empty()),
+        // Those from before are still there.
+        "lost" => return vec![Event::Link(Source::News, Link::Failed(OFFLINE.into()))],
+        other => panic!("unknown news: {other}"),
+    }
+    vec![Event::News(news)]
+}
+
+/// The user neither has a stock nor watches one.
+pub fn without_stocks() -> Vec<Event> {
+    let mut portfolio = sample::portfolio(&std::collections::HashMap::new());
+    portfolio.holdings.clear();
+    vec![Event::Portfolio(portfolio), Event::Watched(Vec::new())]
+}
+
 /// The app has just been started, and the answers are still on their way. For [`World::Empty`].
 pub fn awaited() -> Vec<Event> {
     vec![
@@ -655,6 +677,7 @@ fn extreme() -> Vec<Event> {
             .collect(),
     ));
     let article = sample::news()[0].clone();
+    let fields = Sector::ALL.len();
     events.push(Event::News(
         (0..300)
             .map(|i| News {
@@ -664,8 +687,15 @@ fn extreme() -> Vec<Event> {
                 url: "https://example.com".into(),
                 importance: (i % 101) as u8,
                 reasons: vec![LONG.into(), "기준금리".into()],
-                symbols: vec![symbol.clone(); 3],
+                symbols: vec![
+                    symbol.clone(),
+                    symbol.clone(),
+                    Symbol::new(format!("TEST{}", i % 90)),
+                ],
                 at: (i % 2 == 0).then(sample::now),
+                scope: [Scope::Market, Scope::Sector, Scope::Company][i % 3],
+                theme: Theme::ALL.get(i % (Theme::ALL.len() + 1)).copied(),
+                sectors: vec![Sector::ALL[i % fields], Sector::ALL[i / fields % fields]],
                 ..article.clone()
             })
             .collect(),

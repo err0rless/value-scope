@@ -108,8 +108,11 @@ fn nothing_keeps_the_user_waiting() {
     check("another kind of money", &|hand| {
         hand.click("모의투자로 돌아가기")
     });
-    check("another topic", &|hand| hand.play("page 뉴스; click 경제"));
+    check("other news", &|hand| hand.play("page 뉴스; click 분야별"));
     check("another order", &|hand| hand.click("최신순"));
+    check("all about a field", &|hand| hand.click("반도체, 기사 7건"));
+    check("another field", &|hand| hand.click("자동차, 기사 4건"));
+    check("something of each", &|hand| hand.click("모든 분야 보기"));
     check("another multiple", &|hand| {
         hand.play("open NVDA; click PBR")
     });
@@ -179,8 +182,11 @@ fn without_animations_everything_is_there_at_once() {
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a form", &|hand| hand.play("page 매매; enter 규칙 만들기"));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
-    check("another topic", &|hand| hand.play("page 뉴스; click 경제"));
+    check("other news", &|hand| hand.play("page 뉴스; click 분야별"));
     check("another order", &|hand| hand.click("최신순"));
+    check("all about a field", &|hand| hand.click("반도체, 기사 7건"));
+    check("another field", &|hand| hand.click("자동차, 기사 4건"));
+    check("something of each", &|hand| hand.click("모든 분야 보기"));
     check("another multiple", &|hand| {
         hand.play("open NVDA; click PBR")
     });

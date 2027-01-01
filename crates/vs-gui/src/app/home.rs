@@ -359,10 +359,10 @@ fn other_day(
 /// The most important ones, in the order of their own page.
 fn headlines(ui: &mut Ui, cx: &mut Cx, grid: &Grid, is_sample: bool) {
     let store = cx.store;
-    let mut list = news::chosen(store, &news::State::default());
+    let mut list = news::ranked(store);
     page::section_about(ui, "주요 뉴스", "", is_sample, |ui| {
         if !list.is_empty() && more(ui, "모두 보기", "뉴스 모두 보기").clicked() {
-            cx.act(Act::Go(Page::News));
+            cx.act(Act::News(None));
         }
     });
     if list.is_empty() {
