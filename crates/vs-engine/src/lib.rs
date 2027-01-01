@@ -229,24 +229,28 @@ mod tests {
                 tool: Some(tool),
                 shares_amounts: false,
             }));
-            let first = n as u64 * 100;
-            for (id, (symbol, filing)) in (first..).zip(&asked) {
-                engine.send(Command::AskAi(
-                    id,
-                    AiTask::Filing(symbol.clone(), filing.clone()),
-                ));
-            }
-            let (started, mut left) = (Instant::now(), asked.len());
-            wait(&mut |event| {
-                if let Event::Ai(job) = event
-                    && job.state != AiState::Working
-                {
-                    println!("{tool:?} {:?} {job:#?}", started.elapsed());
-                    failed += usize::from(!matches!(job.state, AiState::Done(_)));
-                    left -= 1;
+            let started = Instant::now();
+            let jobs: Vec<_> = (n as u64 * 100..).zip(&asked).collect();
+            // More at once are refused.
+            for jobs in jobs.chunks(3) {
+                for (id, (symbol, filing)) in jobs {
+                    let task = AiTask::Filing(symbol.clone(), filing.clone());
+                    engine.send(Command::AskAi(*id, task));
                 }
-                left == 0
-            });
+                let mut left = jobs.len();
+                wait(&mut |event| {
+                    if let Event::Ai(job) = event
+                        && job.state != AiState::Working
+                    {
+                        println!("{tool:?} {:?} {job:#?}", started.elapsed());
+                        failed += usize::from(!matches!(job.state, AiState::Done(_)));
+                        left -= 1;
+                    }
+                    left == 0
+                });
+                // The last one has to sign off.
+                std::thread::sleep(Duration::from_millis(200));
+            }
         }
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);

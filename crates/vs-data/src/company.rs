@@ -604,6 +604,29 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Keeps the latest annual and quarterly reports in a directory for `reports_look`:
+    /// `VS_SEC_CONTACT=… VS_PAGES=dir VS_STOCKS="AAPL KO" cargo test -p vs-data real_reports -- --ignored`
+    #[test]
+    #[ignore = "uses the internet"]
+    fn real_reports() {
+        let var = |name| std::env::var(name).unwrap();
+        let (http, agent) = (Http::new(), agent(&var("VS_SEC_CONTACT")));
+        for symbol in var("VS_STOCKS").split(' ').map(Symbol::new) {
+            let cik = known(symbol.as_str()).unwrap();
+            let url = format!("https://data.sec.gov/submissions/CIK{cik:010}.json");
+            let found = http.get(&url, &agent).unwrap();
+            let found = sec::filings(serde_json::from_slice(&found).unwrap(), &symbol, cik);
+            for form in ["10-K", "10-Q", "20-F"] {
+                let of_form = |f: &&Filing| f.form.as_deref() == Some(form);
+                if let Some(url) = found.iter().find(of_form).and_then(|f| f.url.as_deref()) {
+                    let page = http.get(url, &agent).unwrap();
+                    let path = Path::new(&var("VS_PAGES")).join(format!("{symbol}-{form}.htm"));
+                    std::fs::write(path, page).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn names_of_cached_files_stay_inside_their_directory() {
         let cache = Cache(PathBuf::from("c"));
