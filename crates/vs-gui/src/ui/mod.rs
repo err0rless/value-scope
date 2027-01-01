@@ -2,6 +2,7 @@
 
 pub mod chrome;
 pub mod clicks;
+pub mod frost;
 pub mod glass;
 pub mod icons;
 pub mod menus;

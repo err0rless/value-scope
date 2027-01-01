@@ -11,6 +11,7 @@ use eframe::egui::{
 
 use crate::format::own::MASK;
 use crate::theme;
+use crate::ui::frost;
 
 /// What is hidden looks the same everywhere, whatever color and weight the text around it has.
 fn with_masks(mut job: LayoutJob) -> LayoutJob {
@@ -23,22 +24,13 @@ fn with_masks(mut job: LayoutJob) -> LayoutJob {
 
 /// One section as several, as the masks in it have a format of their own.
 fn split(text: &str, section: &LayoutSection) -> Vec<LayoutSection> {
-    /// Closer together than in the font, or a dot that stands next to them would seem to be one
-    /// of them.
-    const CLOSE: f32 = -0.15;
-    /// The font leaves that much room on the left of a dot. At the start of a line it would be
-    /// seen, as digits have next to none.
-    const INSET: f32 = -0.15;
     let whole = section.byte_range.clone();
-    let size = section.format.font_id.size;
     let mut parts = Vec::new();
     let mut add = |byte_range: Range<usize>, format: &TextFormat| {
         if !byte_range.is_empty() {
             let is_first = byte_range.start == whole.start;
-            let begins_line = byte_range.start == 0 && text.starts_with(MASK);
             parts.push(LayoutSection {
                 leading_space: match is_first {
-                    true if begins_line => section.leading_space + INSET * size,
                     true => section.leading_space,
                     false => 0.0,
                 },
@@ -47,12 +39,7 @@ fn split(text: &str, section: &LayoutSection) -> Vec<LayoutSection> {
             });
         }
     };
-    let hidden = TextFormat {
-        font_id: theme::regular(size),
-        extra_letter_spacing: CLOSE * size,
-        color: theme::muted(),
-        ..section.format.clone()
-    };
+    let hidden = frost::mask(text, &section.format);
     let mut start = whole.start;
     for (at, _) in text[whole.clone()].match_indices(MASK) {
         let at = whole.start + at;
@@ -190,10 +177,6 @@ pub fn display(ui: &Ui, place: Rect, text: &str, size: f32) -> Line {
     const UNIT: f32 = 0.55;
     /// What egui still draws without the edges of the letters getting soft.
     const LEAST: f32 = 18.0;
-    /// Dots as large as the digits would be louder than these.
-    const HIDDEN: f32 = 0.6;
-    let is_hidden = text == MASK;
-    let size = if is_hidden { HIDDEN * size } else { size };
     let end = text.trim_end_matches(|c: char| c.is_alphabetic()).len();
     let (number, unit) = text.split_at(end);
     let both = |size: f32| {

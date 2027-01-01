@@ -74,7 +74,7 @@ pub struct Filing {
 /// Figures of one business year or of the last four quarters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Figures {
-    /// `2025`, `2026 Q3` or `최근 4분기`.
+    /// `2025`, `2026.09` or `최근 4분기`.
     pub period: String,
     pub revenue: Option<Decimal>,
     pub operating_income: Option<Decimal>,

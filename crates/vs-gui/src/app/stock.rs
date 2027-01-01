@@ -590,7 +590,11 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
         let [first, second] = figures::halves(right);
         let value = fact("평가금액", own::sum(currency, h.value));
         figures::fact(right, first, &value, theme::text());
-        let profit = format!("{profit} · {rate}");
+        // The rate is enough as long as the sum is hidden.
+        let profit = match own::is_hidden() {
+            true => rate,
+            false => format!("{profit} · {rate}"),
+        };
         figures::change(right, second, "수익", &profit, trend);
     });
     ui.add_space(SECTION - 18.0);
@@ -669,7 +673,7 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
         return;
     }
     type Part = fn(&Figures) -> Option<Decimal>;
-    let figures: [(&str, Part); 6] = [
+    let mut figures: Vec<(&str, Part)> = vec![
         ("매출", |f| f.revenue),
         ("영업이익", |f| f.operating_income),
         ("EBITDA", |f| f.ebitda),
@@ -677,15 +681,21 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
         ("영업활동 현금흐름", |f| f.operating_cash_flow),
         ("잉여현금흐름", |f| f.free_cash_flow),
     ];
+    // Banks don't tell all of them, and a chart without a value only takes room.
+    let is_known = |(_, part): &(&str, Part)| list.iter().any(|f| part(f).is_some());
+    let missing: Vec<&str> = figures
+        .iter()
+        .filter(|f| !is_known(f))
+        .map(|f| f.0)
+        .collect();
+    figures.retain(is_known);
     let room = ui.available_width();
-    // No row is left half empty.
-    let columns = match ((room + SPACE) / (LEAST + SPACE)).floor() as usize {
-        0 | 1 => 1,
-        2 => 2,
-        _ => 3,
-    };
+    let most = (((room + SPACE) / (LEAST + SPACE)).floor() as usize).clamp(1, 3);
+    // No row is left half empty if that can be.
+    let even = (2..=most).rev().find(|n| figures.len().is_multiple_of(*n));
+    let columns = even.unwrap_or(most);
     let rows = figures.len().div_ceil(columns);
-    let size = vec2(room, rows as f32 * (HEIGHT + BELOW) - BELOW);
+    let size = vec2(room, (rows as f32 * (HEIGHT + BELOW) - BELOW).max(0.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let width = (room - (columns - 1) as f32 * SPACE) / columns as f32;
     for (i, (name, part)) in figures.iter().enumerate() {
@@ -704,6 +714,11 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
             values: &values,
         };
         bars::figure(ui, id, place, &figure);
+    }
+    if !missing.is_empty() {
+        ui.add_space(14.0);
+        let text = format!("공시 자료에 없는 항목: {}", missing.join(", "));
+        text::paragraph(ui, &text, 13.0, theme::muted());
     }
 }
 

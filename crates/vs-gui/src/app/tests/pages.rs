@@ -404,3 +404,24 @@ fn a_stock_is_found_with_either_shortcut() {
         assert!(hand.app().search.is_none(), "{key:?} closes it");
     }
 }
+
+/// The periods are written like those of real companies: `2026.09`.
+#[test]
+fn results_have_periods_that_fit_and_no_chart_without_a_value() {
+    let mut hand = Hand::new(World::Sample);
+    let symbol = Symbol::new("AAPL");
+    let mut f = vs_core::sample::fundamentals(&symbol).unwrap();
+    for quarter in &mut f.quarters {
+        (quarter.operating_income, quarter.ebitda) = (None, None);
+    }
+    hand.engine.push(vs_core::Event::Fundamentals(Box::new(f)));
+    hand.play("open AAPL; rest; scroll -900; rest");
+    let texts = hand.texts();
+    let count = |text: &str| texts.iter().filter(|t| *t == text).count();
+    // Each of the four charts that are left.
+    assert_eq!((count("25.3"), count("26.3")), (4, 4), "{texts:?}");
+    assert!(count("6월") >= 8 && count("2026.03") == 0, "{texts:?}");
+    assert!(hand.has("공시 자료에 없는 항목: 영업이익, EBITDA"));
+    hand.play("click 연간; rest");
+    assert!(!hand.has("공시 자료에 없는 항목: 영업이익, EBITDA"));
+}

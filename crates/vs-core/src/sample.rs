@@ -438,7 +438,7 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
         .map(|i| {
             let scale = 0.2 + i as f64 * 0.008 + random.swing() * 0.02;
             figures(
-                format!("{} Q{}", 2024 + (i + 3) / 4, (i + 3) % 4 + 1),
+                format!("{}.{:02}", 2024 + (i + 3) / 4, ((i + 3) % 4 + 1) * 3),
                 scale,
             )
         })

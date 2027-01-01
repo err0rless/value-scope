@@ -35,6 +35,7 @@ use crate::format::own;
 use crate::theme;
 use crate::ui::chrome::{self, Mode};
 use crate::ui::clicks;
+use crate::ui::frost::Frost;
 use crate::ui::glass::{self, Glass};
 use crate::ui::icons::Icon;
 use crate::ui::motion::{self, Picture, Spring};
@@ -139,6 +140,7 @@ fn is_cut_off(store: &Store) -> bool {
 fn prepare(ctx: &Context) {
     theme::apply(ctx);
     ctx.add_plugin(Spoken);
+    ctx.add_plugin(Frost);
 }
 
 pub struct App {

@@ -357,7 +357,9 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, turn: Turn, rect: Rect) {
             };
             let rate = rate(portfolio, change, portfolio.value);
             let rate = rate.map(|rate| format::percent_fine(rate.abs()));
-            let parts: Vec<String> = [size].into_iter().chain(rate).collect();
+            // The rate is enough as long as the sum is hidden.
+            let size = (!own::is_hidden() || rate.is_none()).then_some(size);
+            let parts: Vec<String> = size.into_iter().chain(rate).collect();
             let text = parts.join(" · ");
             let width = named_width(ui, name, &text, Some(trend));
             (text, width)

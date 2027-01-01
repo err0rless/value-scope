@@ -124,10 +124,13 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         if (count - 1 - i).is_multiple_of(every) {
             let at = pos2(x, rect.bottom() - 7.0);
             let color = theme::muted().lerp_to_gamma(theme::text(), on);
-            // Two years next to each other would touch.
-            let next = figure.values.get(i + every);
-            let is_year_next = next.is_some_and(|(period, _)| period.ends_with(" Q1"));
-            let period = short(&figure.values[i].0, i < every && !is_year_next);
+            let year = |i: usize| Some(figure.values.get(i)?.0.split_once('.')?.0);
+            let is_new = match i.checked_sub(every) {
+                Some(before) => year(before) != year(i),
+                // Two years next to each other would touch.
+                None => year(i + every).is_none_or(|next| Some(next) == year(i)),
+            };
+            let period = short(&figure.values[i].0, is_new);
             text::paint_number(
                 ui,
                 at,
@@ -143,13 +146,16 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
     ui.painter().hline(plot.x_range(), y, line);
 }
 
-/// `2026 Q3` takes too much room below a column. The year stands where it starts.
-fn short(period: &str, is_first: bool) -> String {
-    match period.split_once(" Q") {
-        Some((year, quarter)) if is_first || quarter == "1" => {
-            format!("{}.{quarter}Q", year.get(2..).unwrap_or(year))
+/// `2026.09` takes too much room below a column. The year only stands where a new one starts.
+fn short(period: &str, is_new: bool) -> String {
+    match period.split_once('.') {
+        Some((year, month)) => {
+            let month = month.trim_start_matches('0');
+            match is_new {
+                true => format!("{}.{month}", year.get(2..).unwrap_or(year)),
+                false => format!("{month}월"),
+            }
         }
-        Some((_, quarter)) => format!("{quarter}Q"),
         None => period.into(),
     }
 }

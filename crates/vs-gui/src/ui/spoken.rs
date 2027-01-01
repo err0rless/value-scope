@@ -1,4 +1,4 @@
-//! What screen readers say of what is hidden. They would pass over the dots, or count them.
+//! What screen readers say of what is hidden. They would pass over the dots that keep its place, or count them.
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{FullOutput, Plugin};

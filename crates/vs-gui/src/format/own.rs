@@ -9,7 +9,8 @@ use vs_core::{Currency, Decimal, OrderSize};
 
 use super::{amount, money, plus, quantity, sign, unsigned};
 
-/// What is seen instead. It is the same for everything, so nobody can count the digits.
+/// What is written instead, and painted by `ui::frost`. It is the same for everything, so nobody
+/// can count the digits.
 pub const MASK: &str = "••••";
 
 thread_local! {
