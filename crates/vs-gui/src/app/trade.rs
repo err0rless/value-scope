@@ -404,12 +404,12 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         cx.send(Command::CancelOrder(order.id.clone()));
         return;
     }
-    let text = match (&order.rule, &order.note) {
-        (Some(rule), Some(note)) => format!("{about}\n규칙: {rule}\n{note}"),
-        (Some(rule), None) => format!("{about}\n규칙: {rule}"),
-        (None, _) => about,
-    };
-    let response = whole_on_hover(response, is_cut || order.rule.is_some(), &text);
+    let rule = order.rule.as_ref().map(|rule| format!("규칙: {rule}"));
+    let note = order.note.clone().filter(|note| !about.contains(note));
+    let more: Vec<String> = rule.into_iter().chain(note).collect();
+    let is_more = is_cut || !more.is_empty();
+    let text = [vec![about], more].concat().join("\n");
+    let response = whole_on_hover(response, is_more, &text);
     if response.clicked() {
         cx.act(Act::Open(order.symbol.clone()));
     }
@@ -423,12 +423,17 @@ fn about_order(cx: &Cx, order: &Order) -> String {
     if let (OrderState::Rejected, Some(note)) = (order.state, &order.note) {
         return note.clone();
     }
-    format!(
+    let what = format!(
         "{} · {} · {}",
         format::order_price(order.currency, order.price),
         format::order_size(order.size),
         format::ago(cx.now, order.at)
-    )
+    );
+    match &order.note {
+        // Such as that somebody has made it elsewhere.
+        Some(note) if order.state.is_open() => format!("{note} · {what}"),
+        _ => what,
+    }
 }
 
 fn filled(order: &Order) -> String {

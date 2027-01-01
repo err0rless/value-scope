@@ -330,6 +330,26 @@ fn whatever_can_order_says_whose_money_it_is() {
     });
 }
 
+/// An order can say more than its state does, whether a rule has made it or not.
+#[test]
+fn what_is_known_about_an_order_is_shown() {
+    const ELSEWHERE: &str = "다른 곳에서 낸 주문";
+    const ENDED: &str = "당일 주문이어서 장이 끝나며 취소되었습니다.";
+    let mut hand = Hand::new(World::Live);
+    let mut orders = hand.app().store.orders.clone();
+    orders[0].note = Some(ELSEWHERE.into());
+    orders[1].state = vs_core::OrderState::Canceled;
+    orders[1].note = Some(ENDED.into());
+    hand.engine.push(vs_core::Event::Orders(orders));
+    hand.play("page 매매");
+    let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
+    assert!(says(&hand, ELSEWHERE));
+    // What is over has its reason where there is room for it.
+    assert!(!says(&hand, ENDED));
+    hand.play("scroll -99; hover 테슬라 매도 주문; rest; run 60");
+    assert!(says(&hand, ENDED));
+}
+
 // --- Real money ---------------------------------------------------------------
 
 #[test]
