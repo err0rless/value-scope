@@ -469,7 +469,13 @@ impl World {
                     true => is_us,
                     false => is_kr,
                 });
-                ok(all.map(|s| self.stock(s)).collect())
+                // English names and everything else are only in the details.
+                let brief = |s: &String| {
+                    let stock = self.stock(s);
+                    json!({"symbol": s, "name": stock["name"], "isCommonShare": true,
+                        "securityType": stock["securityType"], "isinCode": ""})
+                };
+                ok(all.map(brief).collect())
             }
             ("GET", ["stocks", symbol, "warnings"]) => {
                 ok(self.warnings.get(*symbol).cloned().unwrap_or(json!([])))
@@ -603,7 +609,7 @@ impl World {
                 let over = |v: &&Value| {
                     matches!(v.text("status"), Some("COMPLETED" | "EXPIRED")) != is_open
                 };
-                let all: Vec<Value> = self.conditionals.iter().filter(over).cloned().collect();
+                let all: Vec<Value> = self.conditionals.iter().filter(over).map(shown).collect();
                 ok(paged(
                     "conditionalOrders",
                     &all,
@@ -647,19 +653,18 @@ impl World {
                 let is_open = query("status") == "OPEN";
                 let wanted =
                     |s: &&Value| matches!(s.text("status"), Some("ACTIVE" | "PAUSED")) == is_open;
-                let all = self.strategies.iter().filter(wanted).cloned();
+                let all = self.strategies.iter().filter(wanted);
                 // What they do is only on their own page.
-                let all: Vec<Value> = all
-                    .map(|mut s| {
-                        s.as_object_mut().unwrap().remove("tradingRules");
-                        s
-                    })
-                    .collect();
+                let brief = |mut s: Value| {
+                    s.as_object_mut().unwrap().remove("tradingRules");
+                    s
+                };
+                let all: Vec<Value> = all.map(|s| brief(shown(s))).collect();
                 ok(paged("strategies", &all, &query("cursor"), self.page))
             }
             ("GET", ["strategies", id]) => {
                 match self.strategies.iter().find(|s| s["strategyId"] == *id) {
-                    Some(strategy) => ok(strategy.clone()),
+                    Some(strategy) => ok(shown(strategy)),
                     None => no(404, "strategy-not-found"),
                 }
             }
@@ -695,6 +700,13 @@ impl World {
             _ => no(404, "edge-blocked"),
         }
     }
+}
+
+/// Without what only this server knows, and without parts that there aren't.
+fn shown(v: &Value) -> Value {
+    let all = v.as_object().unwrap().iter();
+    let all = all.filter(|(key, value)| *key != "key" && !(*key == "second" && value.is_null()));
+    Value::Object(all.map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
 pub fn time(text: &str) -> Time {
