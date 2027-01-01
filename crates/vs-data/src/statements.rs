@@ -1,9 +1,11 @@
 //! Financial statements in one shape, whoever published them, and the ratios from them.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use vs_core::{Basis, Currency, Figures, Fundamentals, Origin, Symbol};
+
+use crate::economy::Worth;
 
 /// What a company published. Prices come later, as they change all the time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +32,158 @@ pub struct Statements {
     /// A newer report is out, but could not be read.
     #[serde(default)]
     pub is_behind: bool,
+    /// What is traded is a receipt for shares. All numbers of shares here are of receipts,
+    /// while the broker may count something else.
+    #[serde(default)]
+    pub is_depositary: bool,
+}
+
+/// What companies outside America report in, in Korean.
+fn currency_name(code: &str) -> &str {
+    match code {
+        "EUR" => "유로",
+        "JPY" => "엔",
+        "CNY" => "위안",
+        "GBP" => "파운드",
+        "TWD" => "대만 달러",
+        "DKK" => "덴마크 크로네",
+        "SEK" => "스웨덴 크로나",
+        "CHF" => "스위스 프랑",
+        "CAD" => "캐나다 달러",
+        "BRL" => "브라질 헤알",
+        "INR" => "인도 루피",
+        "HKD" => "홍콩 달러",
+        "AUD" => "호주 달러",
+        "MXN" => "멕시코 페소",
+        code => code,
+    }
+}
+
+impl Statements {
+    /// Turns what was reported in another currency into dollars, as the price is in those.
+    /// One rate for everything, so that growth stays the one that the company tells. Only
+    /// what an earlier price is measured against takes the rate of its time.
+    pub fn into_dollars(mut self, code: &str, worth: &Worth) -> Self {
+        let by = |rate: Decimal| {
+            move |value: &mut Option<Decimal>| {
+                *value = value
+                    .and_then(|v| v.checked_mul(rate))
+                    .map(|v| v.round_dp(2));
+            }
+        };
+        let now = by(worth.now);
+        let all = self.years.iter_mut().chain(&mut self.quarters);
+        for f in all.chain([&mut self.latest]) {
+            let Figures {
+                period: _,
+                revenue,
+                operating_income,
+                net_income,
+                depreciation,
+                ebitda,
+                operating_cash_flow,
+                capital_expenditure,
+                free_cash_flow,
+                gross_profit,
+                research,
+                interest,
+                taxes,
+                dividends,
+                buybacks,
+                equity,
+                shares: _,
+            } = f;
+            for value in [
+                revenue,
+                operating_income,
+                net_income,
+                depreciation,
+                ebitda,
+                operating_cash_flow,
+                capital_expenditure,
+                free_cash_flow,
+                gross_profit,
+                research,
+                interest,
+                taxes,
+                dividends,
+                buybacks,
+                equity,
+            ] {
+                now(value);
+            }
+        }
+        for value in [
+            &mut self.equity,
+            &mut self.assets,
+            &mut self.liabilities,
+            &mut self.current_assets,
+            &mut self.current_liabilities,
+            &mut self.debt,
+            &mut self.cash,
+            &mut self.dividend_per_share,
+        ] {
+            now(value);
+        }
+        self.history.retain_mut(|basis| {
+            let month = basis.end.with_day(1).unwrap_or(basis.end);
+            let Some(rate) = worth.past.get(&month) else {
+                return false;
+            };
+            let then = by(*rate);
+            then(&mut basis.revenue);
+            then(&mut basis.net_income);
+            then(&mut basis.equity);
+            true
+        });
+        let name = currency_name(code);
+        // A yen or a rupee is worth too little to be told alone.
+        let units = if worth.now < Decimal::new(5, 2) {
+            100
+        } else {
+            1
+        };
+        let rate = (worth.now * Decimal::from(units)).round_dp(3).normalize();
+        // `유로로`, `헤알로` and `엔으로`.
+        let last = name.chars().next_back().map_or(0, u32::from);
+        let particle = match last.checked_sub(0xac00).map(|at| at % 28) {
+            None | Some(0 | 8) => "로",
+            Some(_) => "으로",
+        };
+        self.notes.push(format!(
+            "{name}{particle} 공시한 금액을 지금 환율({units}{name} = ${rate})로 바꿔 계산했습니다."
+        ));
+        self
+    }
+
+    /// Counts receipts instead of the shares behind them. `None` if nobody tells how many
+    /// shares one of them stands for.
+    pub fn per_receipt(mut self, shares: Option<Decimal>) -> Self {
+        if shares == Some(Decimal::ONE) {
+            return self;
+        }
+        self.is_depositary = true;
+        let all = self.years.iter_mut().chain(&mut self.quarters);
+        let all = all.chain([&mut self.latest]).map(|f| &mut f.shares);
+        let all = all.chain(self.history.iter_mut().map(|basis| &mut basis.shares));
+        for count in all.chain([&mut self.shares]) {
+            *count = divide(*count, shares);
+        }
+        match shares {
+            Some(shares) => self.notes.push(format!(
+                "ADR 1주는 본주 {}주에 해당해 주식 수를 ADR 기준으로 바꿨습니다.",
+                shares.normalize()
+            )),
+            None => {
+                self.history.clear();
+                self.notes.push(
+                    "ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다."
+                        .into(),
+                );
+            }
+        }
+        self
+    }
 }
 
 pub const UNKNOWN_EBITDA: &str = "감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.";
@@ -82,7 +236,10 @@ pub fn assess(
     price: Decimal,
     broker_shares: Option<Decimal>,
 ) -> Fundamentals {
-    let shares = shares(broker_shares, s.shares);
+    let shares = match s.is_depositary {
+        true => s.shares,
+        false => shares(broker_shares, s.shares),
+    };
     let market_cap = shares.and_then(|n| n.checked_mul(price));
     let latest = &s.latest;
     let enterprise_value = add(market_cap, subtract(s.debt, s.cash));
@@ -176,11 +333,51 @@ mod tests {
             as_of: None,
             notes: Vec::new(),
             is_behind: false,
+            is_depositary: false,
         }
     }
 
     fn at(s: &Statements, shares: Option<Decimal>) -> Fundamentals {
         assess(s, &Symbol::new("X"), dec!(30), shares)
+    }
+
+    #[test]
+    fn figures_from_abroad_become_dollars_and_receipts() {
+        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+        let mut statements = company();
+        let before = statements.clone();
+        let basis = |end| Basis {
+            end: day(end),
+            revenue: None,
+            net_income: Some(dec!(100)),
+            equity: None,
+            shares: Some(dec!(50)),
+        };
+        statements.history = [basis("2018-12-31"), basis("2025-12-31")].into();
+        statements.shares = Some(dec!(1000));
+        let worth = Worth {
+            now: dec!(0.5),
+            past: [(day("2025-12-01"), dec!(0.4))].into(),
+        };
+        let s = statements.into_dollars("EUR", &worth);
+        let half = |v: Option<Decimal>| v.map(|v| (v / dec!(2)).round_dp(2));
+        assert_eq!(s.latest.net_income, half(before.latest.net_income));
+        assert_eq!(s.equity, half(before.equity));
+        // The rate of 2018 isn't known.
+        assert_eq!(s.history.len(), 1);
+        assert_eq!(s.history[0].net_income, Some(dec!(40)));
+        assert!(s.notes.last().unwrap().contains("1유로 = $0.5"));
+
+        let s = s.per_receipt(Some(dec!(5)));
+        assert_eq!(s.shares, Some(dec!(200)));
+        assert_eq!(s.history[0].shares, Some(dec!(10)));
+        // The broker may count the shares behind them.
+        let f = assess(&s, &Symbol::new("TSM"), dec!(10), Some(dec!(1000)));
+        assert_eq!(f.market_cap, Some(dec!(2000)));
+        let s = s.per_receipt(None);
+        let f = assess(&s, &Symbol::new("TSM"), dec!(10), Some(dec!(1000)));
+        assert_eq!((f.market_cap, f.per), (None, None));
+        assert!(f.roe.is_some());
     }
 
     #[test]

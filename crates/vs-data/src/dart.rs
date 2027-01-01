@@ -815,6 +815,7 @@ impl Reports {
             as_of,
             notes,
             is_behind: false,
+            is_depositary: false,
         }
     }
 }

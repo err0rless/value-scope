@@ -38,7 +38,9 @@ done
 - The collection of the SEC (`companyfacts`) can lack reports: it had none of Citigroup for all of 2026, although each was filed. So the list of filings is compared with it, and up to four newer reports are read from their own XBRL file (`…_htm.xml`, about 1 MB each on the way) on `www.sec.gov`. If that fails, a note says which report is missing, and it is tried again within the hour.
 - Banks file dozens of prospectuses for notes every day. Only the newest five are listed, or nothing else would be.
 - The SEC knows companies by number. `ciks.tsv` has about 2,700 of them, from Wikidata, an open list of the S&P 500 and the SEC itself. Before a number is used, the SEC is asked whether the ticker still belongs to it. The rest comes from a list on `www.sec.gov`, which needs the contact address.
-- Foreign companies that don't report under US-GAAP in dollars, such as TSMC and Novo Nordisk, have filings but no figures.
+- Companies from abroad report in their own currency, often under IFRS names (`ALIASES` in `sec.rs`). Their figures become dollars at the rate of today, one for all years, so that growth stays the one they tell. Earlier PER, PBR and PSR use the average rate of the month, from the European Central Bank. It has none for the Taiwan dollar, so there is no such history for TSMC.
+- A depositary share may stand for several shares. The ratio comes from the annual report, or from `RECEIPTS` where only its text tells. Without it there is no market value and nothing per share.
+- Most of them file figures for machines once a year only, so their ratios use the last business year. Shell and Arm also file quarters.
 
 ## Indicators
 

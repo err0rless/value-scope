@@ -292,6 +292,46 @@ fn currencies_between(http: &Http, from: NaiveDate, to: NaiveDate) -> Result<Fou
     some(read_currencies(&text(http, &url)?))
 }
 
+/// What a unit of a currency is worth in dollars.
+pub struct Worth {
+    pub now: Decimal,
+    /// The averages of months, by their first day. Empty for what the European Central Bank
+    /// doesn't follow.
+    pub past: BTreeMap<NaiveDate, Decimal>,
+}
+
+pub fn worth(http: &Http, currency: &str, today: NaiveDate) -> Result<Worth, Failure> {
+    let url = "https://api.coinbase.com/v2/exchange-rates?currency=USD";
+    let now = text(http, url).ok().and_then(|text| {
+        let answer: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let rate = Decimal::from_str(answer["data"]["rates"][currency].as_str()?).ok()?;
+        Decimal::ONE.checked_div(rate)
+    });
+    let from = (today - Months::new(66)).format("%Y-%m");
+    let url = format!(
+        "https://data-api.ecb.europa.eu/service/data/EXR/M.USD+{currency}.EUR.SP00.A\
+         ?startPeriod={from}&format=csvdata&detail=dataonly"
+    );
+    let past =
+        text(http, &url).map_or_else(|_| BTreeMap::new(), |text| read_worth(&text, currency));
+    let last = past.last_key_value().map(|(_, rate)| *rate);
+    let now = now.or(last).ok_or(Failure::Offline)?;
+    Ok(Worth { now, past })
+}
+
+fn read_worth(text: &str, currency: &str) -> BTreeMap<NaiveDate, Decimal> {
+    let days = read_days(text);
+    let worth = days.iter().filter_map(|(day, rates)| {
+        let dollars = *rates.get("USD")?;
+        let others = match currency {
+            "EUR" => Decimal::ONE,
+            _ => *rates.get(currency)?,
+        };
+        Some((*day, dollars.checked_div(others)?))
+    });
+    worth.collect()
+}
+
 /// The rates of this minute, without a key.
 fn live_currencies(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
     let url = "https://api.coinbase.com/v2/exchange-rates?currency=EUR";
@@ -318,17 +358,23 @@ fn read_live_currencies(text: &str, today: NaiveDate) -> Found {
 }
 
 fn read_currencies(text: &str) -> Found {
+    pairs(&read_days(text))
+}
+
+/// What one euro was worth on each day, or in each month.
+fn read_days(text: &str) -> BTreeMap<NaiveDate, HashMap<&str, Decimal>> {
     let mut days: BTreeMap<NaiveDate, HashMap<&str, Decimal>> = BTreeMap::new();
     for line in text.lines() {
         let cells: Vec<&str> = line.split(',').collect();
         if let [_, _, currency, .., day, rate] = cells[..]
-            && let (Ok(day), Ok(rate)) = (day.parse(), Decimal::from_str(rate))
+            && let Ok(rate) = Decimal::from_str(rate)
+            && let Ok(day) = day.parse().or_else(|_| format!("{day}-01").parse())
             && rate > Decimal::ZERO
         {
             days.entry(day).or_default().insert(currency, rate);
         }
     }
-    pairs(&days)
+    days
 }
 
 /// All rates are for one euro, so those between others are a division away.

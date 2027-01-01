@@ -39,7 +39,7 @@ struct Fact {
 /// A periodic report with a file for machines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
-    form: String,
+    pub form: String,
     /// The last day that it covers.
     pub end: NaiveDate,
     filed: NaiveDate,
@@ -49,14 +49,205 @@ pub struct Report {
 /// Companies file four a year. Older ones are in the collection for sure.
 const LATE: usize = 4;
 
+/// The collections of names for figures: American ones, and those of most other countries.
+const AMERICAN: &str = "us-gaap";
+const INTERNATIONAL: &str = "ifrs-full";
+
+/// International names for what goes by an American one here. The first that a company uses
+/// counts. All of them mean nearly the same.
+const ALIASES: &[(&str, &str)] = &[
+    ("Revenue", "Revenues"),
+    ("RevenueFromContractsWithCustomers", "Revenues"),
+    ("ProfitLossFromOperatingActivities", "OperatingIncomeLoss"),
+    ("ProfitLossAttributableToOwnersOfParent", "NetIncomeLoss"),
+    (
+        "DepreciationAndAmortisationExpense",
+        "DepreciationDepletionAndAmortization",
+    ),
+    (
+        "AdjustmentsForDepreciationAndAmortisationExpense",
+        "DepreciationDepletionAndAmortization",
+    ),
+    (
+        "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+        "DepreciationDepletionAndAmortization",
+    ),
+    (
+        "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+        "DepreciationDepletionAndAmortization",
+    ),
+    ("DepreciationExpense", "Depreciation"),
+    ("AdjustmentsForDepreciationExpense", "Depreciation"),
+    ("AmortisationExpense", "AmortizationOfIntangibleAssets"),
+    (
+        "AdjustmentsForAmortisationExpense",
+        "AmortizationOfIntangibleAssets",
+    ),
+    (
+        "CashFlowsFromUsedInOperatingActivities",
+        "NetCashProvidedByUsedInOperatingActivities",
+    ),
+    (
+        "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+    ),
+    (
+        "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets",
+        "PaymentsToAcquireProductiveAssets",
+    ),
+    ("CostOfSales", "CostOfRevenue"),
+    (
+        "InterestPaidClassifiedAsOperatingActivities",
+        "InterestPaidNet",
+    ),
+    (
+        "InterestPaidClassifiedAsFinancingActivities",
+        "InterestPaidNet",
+    ),
+    (
+        "IncomeTaxExpenseContinuingOperations",
+        "IncomeTaxExpenseBenefit",
+    ),
+    (
+        "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
+        "PaymentsOfDividendsCommonStock",
+    ),
+    (
+        "DividendsPaidClassifiedAsFinancingActivities",
+        "PaymentsOfDividends",
+    ),
+    (
+        "PurchaseOfTreasuryShares",
+        "PaymentsForRepurchaseOfCommonStock",
+    ),
+    (
+        "PaymentsToAcquireOrRedeemEntitysShares",
+        "PaymentsForRepurchaseOfEquity",
+    ),
+    (
+        "AdjustedWeightedAverageShares",
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+    ),
+    (
+        "WeightedAverageShares",
+        "WeightedAverageNumberOfSharesOutstandingBasic",
+    ),
+    ("EquityAttributableToOwnersOfParent", "StockholdersEquity"),
+    (
+        "Equity",
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    ),
+    ("NoncontrollingInterests", "MinorityInterest"),
+    ("CurrentAssets", "AssetsCurrent"),
+    ("CurrentLiabilities", "LiabilitiesCurrent"),
+    (
+        "CashAndCashEquivalents",
+        "CashAndCashEquivalentsAtCarryingValue",
+    ),
+    ("CurrentInvestments", "ShortTermInvestments"),
+    (
+        "ShorttermDepositsNotClassifiedAsCashEquivalents",
+        "ShortTermInvestments",
+    ),
+];
+
+/// How many shares a receipt stands for, where the annual report only says so in its text.
+/// And companies whose own shares are traded in New York, to spare their large reports.
+const RECEIPTS: &[(&str, i64)] = &[
+    ("ASML", 1),
+    ("AZN", 1),
+    ("BHP", 2),
+    ("BIDU", 8),
+    ("BP", 6),
+    ("DEO", 4),
+    ("GSK", 2),
+    ("JD", 2),
+    ("NOK", 1),
+    ("NU", 1),
+    ("PBR", 2),
+    ("RACE", 1),
+    ("SONY", 1),
+    ("SPOT", 1),
+    ("STM", 1),
+    ("TM", 10),
+    ("TSM", 5),
+    ("UBS", 1),
+];
+
+pub fn known_receipt(symbol: &Symbol) -> Option<Decimal> {
+    let mut known = RECEIPTS.iter();
+    let known = known.find(|(ticker, _)| *ticker == symbol.as_str());
+    known.map(|(_, shares)| Decimal::from(*shares))
+}
+
+/// How many shares a receipt stands for, by what an annual report calls its stocks. One if
+/// they aren't receipts.
+pub fn receipt(file: &str) -> Option<Decimal> {
+    let titles = file.split("<dei:Security12bTitle").skip(1);
+    let titles = titles.filter_map(|rest| {
+        let text = rest.split_once('>')?.1.split_once("</")?.0;
+        Some(
+            crate::news::plain(text)
+                .replace('\u{a0}', " ")
+                .to_lowercase(),
+        )
+    });
+    let titles: Vec<String> = titles.collect();
+    let mut receipts = titles.iter().filter(|t| t.contains("deposit")).peekable();
+    if receipts.peek().is_none() {
+        return (!titles.is_empty()).then_some(Decimal::ONE);
+    }
+    receipts.find_map(|title| {
+        let (_, what) = title.split_once("represent")?;
+        if what.contains("one half") || what.contains("one-half") {
+            return Some(Decimal::new(5, 1));
+        }
+        const WORDS: [&str; 10] = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        ];
+        let mut words = what.split(|c: char| !c.is_alphanumeric() && c != '.');
+        words.find_map(|word| {
+            let number = WORDS.iter().position(|w| *w == word);
+            let number = number.map(|i| Decimal::from(i + 1));
+            let number = number.or_else(|| word.parse().ok());
+            number.filter(|n| *n > Decimal::ZERO)
+        })
+    })
+}
+
 impl Facts {
+    /// The collection that holds the newest figures. Some companies have gone from one to
+    /// the other.
+    fn standard(&self) -> Option<&'static str> {
+        let last = |name: &str| {
+            let concepts = self.facts.get(name)?.values();
+            let facts = concepts.flat_map(|concept| concept.units.values().flatten());
+            facts.map(|fact| fact.end).max()
+        };
+        let all = [INTERNATIONAL, AMERICAN].into_iter();
+        let all = all.filter_map(|name| Some((last(name)?, name)));
+        all.max_by_key(|(last, _)| *last).map(|(_, name)| name)
+    }
+
+    /// How many shares a receipt stands for, if the company tells it as a number.
+    pub fn receipt(&self) -> Option<Decimal> {
+        let concept = self.facts.get("dei")?;
+        let concept = concept.get("EntityListingDepositoryReceiptRatio")?;
+        let last = concept.units.values().flatten().max_by_key(|f| f.end)?;
+        let ratio: Decimal = last.val.to_string().parse().ok()?;
+        (ratio > Decimal::ZERO).then_some(ratio)
+    }
+
     /// Reports that the collection of the SEC lacks, newest first. It has gone without those
     /// of Citigroup for a whole year, although each of them is there.
     pub fn missing(&self, reports: &[Report]) -> Vec<Report> {
-        let Some(gaap) = self.facts.get("us-gaap") else {
+        let Some(known) = self.standard().and_then(|name| self.facts.get(name)) else {
             return Vec::new();
         };
-        let income = INCOME.iter().filter_map(|name| gaap.get(*name));
+        let names = INCOME
+            .iter()
+            .chain(&["ProfitLossAttributableToOwnersOfParent"]);
+        let income = names.filter_map(|name| known.get(*name));
         let facts = income.flat_map(|concept| concept.units.values().flatten());
         let Some(last) = facts.map(|fact| fact.end).max() else {
             return Vec::new();
@@ -71,13 +262,19 @@ impl Facts {
     /// Adds what the file of a report says about the company as a whole. Returns whether
     /// there was anything.
     pub fn add(&mut self, report: &Report, file: &str) -> bool {
-        let is_wanted = |name: &str| name.starts_with("us-gaap:") || name.starts_with("dei:");
+        let is_wanted = |name: &str| {
+            let kind = name.split_once(':').map(|(kind, _)| kind);
+            matches!(kind, Some(AMERICAN | INTERNATIONAL | "dei"))
+        };
         let mut has_any = false;
         for fact in instance::facts(file, is_wanted) {
             let unit = match fact.unit.as_deref() {
-                Some("iso4217:USD") => "USD",
                 Some("shares" | "xbrli:shares") => "shares",
-                _ => continue,
+                Some(unit) => match unit.split_once(':') {
+                    Some(("iso4217", currency)) => currency,
+                    _ => continue,
+                },
+                None => continue,
             };
             let (Some(end), true) = (fact.context.end, fact.context.members.is_empty()) else {
                 continue;
@@ -159,6 +356,17 @@ impl Series {
             };
         }
         series
+    }
+
+    /// Takes what it lacks from another one.
+    fn fill(&mut self, other: Self) {
+        for (span, value) in other.flows {
+            self.flows.entry(span).or_insert(value);
+        }
+        for (day, value) in other.levels {
+            self.levels.entry(day).or_insert(value);
+        }
+        self.year_ends.extend(other.year_ends);
     }
 
     fn last_end(&self) -> Option<NaiveDate> {
@@ -312,6 +520,21 @@ fn split(older: Decimal, newer: Decimal) -> Option<Decimal> {
     all.find(|by| (ratio / by - Decimal::ONE).abs() < Decimal::new(6, 2))
 }
 
+/// The currency that most of the newer figures are in. Some add the last year in dollars.
+fn currency(concepts: &HashMap<String, Concept>) -> Option<String> {
+    let units = || concepts.values().flat_map(|concept| &concept.units);
+    let is_money = |unit: &str| unit.len() == 3 && unit.bytes().all(|b| b.is_ascii_uppercase());
+    let money = || units().filter(|(unit, _)| is_money(unit));
+    let last = money().flat_map(|(_, facts)| facts).map(|f| f.end).max()?;
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (unit, facts) in money() {
+        let new = facts.iter().filter(|f| (last - f.end).num_days() < 800);
+        *counts.entry(unit).or_default() += new.count();
+    }
+    let most = counts.into_iter().max_by_key(|(_, count)| *count);
+    most.map(|(unit, _)| unit.to_owned())
+}
+
 struct Book(HashMap<String, Series>);
 
 impl Book {
@@ -455,8 +678,38 @@ impl Book {
         counts
     }
 
+    /// What is borrowed, by its international names. Bonds have a line of their own.
+    fn foreign_debt(&self, when: NaiveDate) -> Option<Decimal> {
+        let level = |name: &str| self.level(name, when);
+        let sum = |names: &[&str]| {
+            let known = names.iter().filter_map(|name| level(name));
+            known.reduce(|a, b| a + b)
+        };
+        let short =
+            level("CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings").or_else(|| {
+                sum(&[
+                    "ShorttermBorrowings",
+                    "CurrentPortionOfLongtermBorrowings",
+                    "CurrentBondsIssuedAndCurrentPortionOfNoncurrentBondsIssued",
+                ])
+            });
+        let long = sum(&[
+            "LongtermBorrowings",
+            "NoncurrentPortionOfNoncurrentBondsIssued",
+        ]);
+        let parts = match (short, long) {
+            (None, None) => None,
+            (short, long) => Some(short.unwrap_or_default() + long.unwrap_or_default()),
+        };
+        // The largest, as some of these lines hold only a part.
+        level("Borrowings").max(parts)
+    }
+
     fn debt(&self, when: NaiveDate, notes: &mut Vec<String>) -> Option<Decimal> {
         let level = |name| self.level(name, when);
+        if let Some(debt) = self.foreign_debt(when) {
+            return Some(debt);
+        }
         let long = level("LongTermDebtNoncurrent")
             .or_else(|| level("LongTermDebtAndCapitalLeaseObligations"));
         let borrowed = level("ShortTermBorrowings").or_else(|| level("CommercialPaper"));
@@ -484,6 +737,7 @@ impl Book {
             "NotesPayable",
             "SeniorNotes",
             "ConvertibleNotes",
+            "BondsIssued",
         ];
         let hints = |name: &str| {
             let is_asset = ["Securities", "AvailableForSale", "Capacity", "Receivable"];
@@ -509,7 +763,12 @@ impl Book {
             let last = series.flows.iter().filter(|(span, _)| span.1 == end);
             last.min_by_key(|(span, _)| days(**span)).map(|(_, v)| *v)
         };
-        recent("EntityCommonStockSharesOutstanding").or_else(average)
+        let told = recent("EntityCommonStockSharesOutstanding");
+        // Alibaba has once told a tenth of them.
+        let is_slip = |told: &Decimal| {
+            average().is_some_and(|average| *told * Decimal::TEN < average * Decimal::new(11, 1))
+        };
+        told.filter(|told| !is_slip(told)).or_else(average)
     }
 }
 
@@ -522,30 +781,42 @@ enum Period {
     Quarter,
 }
 
-pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
+/// In the currency that the company reports in, which comes with them.
+pub fn statements(facts: Facts, symbol: &Symbol) -> Result<(Statements, String), String> {
+    let standard = facts.standard();
     let mut facts = facts.facts;
-    let Some(gaap) = facts.remove("us-gaap").filter(|g| !g.is_empty()) else {
+    let Some(known) = standard.and_then(|name| facts.remove(name)) else {
         return Err(
-            "미국 회계기준(US-GAAP)을 쓰지 않는 해외 기업이라 지표를 계산하지 못합니다. 공시는 볼 수 있습니다.".into(),
+            "SEC에 숫자로 정리된 재무제표가 없어 지표를 계산하지 못합니다. 공시는 볼 수 있습니다."
+                .into(),
         );
     };
+    let unit = currency(&known).ok_or("공시에서 금액을 찾지 못했습니다.")?;
     let dei = facts.remove("dei").unwrap_or_default();
-    let book = Book(
-        gaap.into_iter()
-            .chain(dei)
-            .filter_map(|(name, mut concept)| {
-                let units = &mut concept.units;
-                let facts = units.remove("USD").or_else(|| units.remove("shares"))?;
-                Some((name, Series::new(&facts)))
-            })
-            .collect(),
-    );
+    let all = known.into_iter().chain(dei);
+    let all = all.filter_map(|(name, mut concept)| {
+        let units = &mut concept.units;
+        let facts = units.remove(&unit).or_else(|| units.remove("shares"))?;
+        Some((name, Series::new(&facts)))
+    });
+    let mut book = Book(all.collect());
+    if standard == Some(INTERNATIONAL) {
+        // A company may use one name this year and another one the next.
+        for (name, american) in ALIASES {
+            if let Some(series) = book.0.remove(*name) {
+                book.0
+                    .entry((*american).to_owned())
+                    .or_default()
+                    .fill(series);
+            }
+        }
+    }
 
     let end = INCOME
         .iter()
         .filter_map(|name| book.series(name)?.last_end())
         .max()
-        .ok_or("달러로 공시된 손익계산서를 찾지 못했습니다.")?;
+        .ok_or("공시에서 손익계산서를 찾지 못했습니다.")?;
     let mut notes = Vec::new();
 
     let last = |names: &[&str]| book.four_quarters(names, end);
@@ -599,8 +870,21 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
         ends.split_off(ends.len().saturating_sub(count))
     };
     let years = ends(Period::Year, 6);
-    let past = ends(Period::Quarter, PAST);
-    let quarters = past[past.len().saturating_sub(8)..].to_vec();
+    let mut past = ends(Period::Quarter, PAST);
+    let mut quarters = past[past.len().saturating_sub(8)..].to_vec();
+    // Companies from abroad mostly file a year only. Old quarters say nothing about now.
+    if past
+        .last()
+        .is_none_or(|last| *last + Duration::days(300) < end)
+    {
+        latest.period = end.format("%Y.%m").to_string();
+        notes.push(
+            "분기 실적은 SEC에 숫자 자료로 올라오지 않아 마지막 사업연도를 기준으로 계산했습니다."
+                .into(),
+        );
+        past.clone_from(&years);
+        quarters.clear();
+    }
     let mut all: Vec<NaiveDate> = years.iter().chain(&past).copied().collect();
     all.sort();
     all.dedup_by(|a, b| near(*a, *b, 8));
@@ -653,7 +937,7 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
     if is_two_priced {
         notes.push("종류별로 가치가 다른 주식이 있어 주당 지표가 정확하지 않습니다.".into());
     }
-    Ok(Statements {
+    let statements = Statements {
         currency: Currency::Usd,
         latest,
         years: years.into_iter().map(of_period(Period::Year)).collect(),
@@ -679,7 +963,9 @@ pub fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
         as_of: Some(end),
         notes,
         is_behind: false,
-    })
+        is_depositary: false,
+    };
+    Ok((statements, unit))
 }
 
 #[derive(Deserialize)]
@@ -758,7 +1044,10 @@ pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filin
             continue;
         };
         let Ok(date) = date.parse() else { continue };
-        let (kind, title, is_critical) = describe(form, &text(&all.items, i));
+        let (kind, title, is_critical) = match form.trim_end_matches("/A") {
+            "6-K" => abroad(&text(&all.primary_document, i)),
+            _ => describe(form, &text(&all.items, i)),
+        };
         // Managers sell a few shares all the time. They would push out everything else.
         if kind == FilingKind::Ownership {
             insiders += 1;
@@ -794,6 +1083,29 @@ pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filin
     filings
 }
 
+/// What a company from abroad tells in between. There are no numbers of items, but some say
+/// it with the name of the file.
+fn abroad(file: &str) -> (FilingKind, String, bool) {
+    use FilingKind::*;
+    const NAMES: &[(&[&str], FilingKind, &str)] = &[
+        (&["quarterly", "interim"], Earnings, "분기 실적"),
+        (&["annual"], Periodic, "연간 실적과 보고서"),
+        (&["revenue"], Earnings, "월 매출"),
+        (&["earning", "result"], Earnings, "실적 발표"),
+        (&["dividend"], Notice, "배당"),
+        (&["buyback", "repurchase"], Capital, "자사주 매입"),
+        (&["agm", "egm"], Other, "주주총회"),
+        (&["board"], Material, "이사회 결의"),
+    ];
+    let file = file.to_lowercase();
+    let mut names = NAMES.iter();
+    let found = names.find(|(words, ..)| words.iter().any(|word| file.contains(word)));
+    match found {
+        Some((_, kind, title)) => (*kind, (*title).into(), false),
+        None => (Material, "해외기업 수시 보고".into(), false),
+    }
+}
+
 /// What a form is about, in plain words.
 fn describe(form: &str, items: &str) -> (FilingKind, String, bool) {
     use FilingKind::*;
@@ -803,7 +1115,6 @@ fn describe(form: &str, items: &str) -> (FilingKind, String, bool) {
         "10-Q" => (Periodic, "분기 보고서", false),
         "NT 10-K" | "NT 10-Q" | "NT 20-F" => (Periodic, "정기보고서 제출 지연 통지", true),
         "8-K" => return event(form, items),
-        "6-K" => (Material, "해외기업 수시 보고", false),
         "3" | "4" | "5" => (Ownership, "임원·주요주주 지분 변동", false),
         "144" => (Ownership, "임원·주요주주 매도 예정", false),
         "SC 13D" | "SCHEDULE 13D" => (Ownership, "5% 이상 보유 (경영 참여)", false),
@@ -813,6 +1124,14 @@ fn describe(form: &str, items: &str) -> (FilingKind, String, bool) {
             (Capital, "증권 발행 조건", false)
         }
         "S-8" => (Capital, "임직원 주식보상용 등록", false),
+        "S-8 POS" => (Capital, "임직원 주식보상용 등록 변경", false),
+        "POS AM" | "POSASR" => (Capital, "증권 발행 등록 변경", false),
+        "F-6" | "F-6EF" | "F-6 POS" => (Capital, "ADR 발행 등록", false),
+        "SD" => (Other, "분쟁광물·자원 지급 보고서", false),
+        "11-K" => (Periodic, "임직원 저축제도 연간 보고서", false),
+        "CORRESP" | "UPLOAD" => (Other, "SEC와 주고받은 서신", false),
+        "EFFECT" => (Notice, "증권 등록 효력 발생", false),
+        "CERT" => (Notice, "상장 승인 확인", false),
         "S-4" | "425" => (Material, "합병·교환 관련 서류", true),
         "25" | "25-NSE" | "15-12B" | "15-12G" => (Notice, "상장 폐지 또는 등록 말소", true),
         "DEF 14A" | "DEFA14A" | "PRE 14A" => (Other, "주주총회 안내", false),
@@ -900,6 +1219,89 @@ mod tests {
 
     fn usd(facts: Vec<serde_json::Value>) -> serde_json::Value {
         json!({ "units": { "USD": facts } })
+    }
+
+    /// Without the currency, which is the dollar in most tests.
+    fn statements(facts: Facts, symbol: &Symbol) -> Result<Statements, String> {
+        super::statements(facts, symbol).map(|(statements, _)| statements)
+    }
+
+    #[test]
+    fn companies_from_abroad_report_in_their_currency_and_by_other_names() {
+        let year = |start: i32, val: i64| {
+            json!({ "start": format!("{start}-01-01"), "end": format!("{start}-12-31"),
+                "val": val, "form": "20-F", "filed": format!("{}-02-20", start + 1) })
+        };
+        let money = |values: [i64; 2]| {
+            json!({ "units": {
+                "TWD": [year(2024, values[0]), year(2025, values[1])],
+                "USD": [year(2025, values[1] / 30)],
+            } })
+        };
+        let level = |val: i64| {
+            json!({ "units": { "TWD": [
+                { "end": "2025-12-31", "val": val, "form": "20-F" }
+            ] } })
+        };
+        let facts: Facts = serde_json::from_value(json!({ "facts": {
+            // From before it changed to the other collection.
+            "us-gaap": { "NetIncomeLoss": { "units": { "USD": [year(2012, 7)] } } },
+            "ifrs-full": {
+                "Revenue": { "units": { "TWD": [year(2024, 2000)] } },
+                "RevenueFromContractsWithCustomers": money([1900, 3000]),
+                "ProfitLossAttributableToOwnersOfParent": money([600, 900]),
+                "ProfitLoss": money([610, 920]),
+                "ProfitLossFromOperatingActivities": money([800, 1200]),
+                "DepreciationExpense": money([300, 360]),
+                "EquityAttributableToOwnersOfParent": level(5000),
+                "LongtermBorrowings": level(40),
+                "NoncurrentPortionOfNoncurrentBondsIssued": level(500),
+                "CurrentPortionOfLongtermBorrowings": level(60),
+            },
+        } }))
+        .unwrap();
+        let (s, currency) = super::statements(facts, &Symbol::new("TSM")).unwrap();
+        assert_eq!(currency, "TWD");
+        assert_eq!(s.latest.period, "2025.12");
+        assert_eq!(s.latest.net_income, Some(dec!(900)));
+        assert_eq!(s.latest.revenue, Some(dec!(3000)));
+        assert_eq!(s.years[0].revenue, Some(dec!(2000)));
+        assert_eq!(s.latest.ebitda, Some(dec!(1560)));
+        assert_eq!(s.equity, Some(dec!(5000)));
+        assert_eq!(s.debt, Some(dec!(600)));
+        assert_eq!(s.years.len(), 2);
+        assert!(s.quarters.is_empty());
+    }
+
+    #[test]
+    fn a_report_tells_how_many_shares_a_receipt_stands_for() {
+        let of = |titles: &[&str]| {
+            let titles = titles.iter().map(|title| {
+                format!("<dei:Security12bTitle contextRef=\"c\">{title}</dei:Security12bTitle>")
+            });
+            receipt(&titles.collect::<String>())
+        };
+        let eight = "American Depositary Shares, each representing eight Ordinary Shares";
+        assert_eq!(of(&["Ordinary Shares", eight]), Some(dec!(8)));
+        let five = "American Depositary Shares, each representing 5 Ordinary Shares";
+        assert_eq!(of(&[five]), Some(dec!(5)));
+        let half = "American&#160;Depositary&#160;Shares,&#160;each&#160;representing one half of one ordinary share";
+        assert_eq!(of(&[half]), Some(dec!(0.5)));
+        let right =
+            "American Depositary Shares, each representing the right to receive one ordinary share";
+        assert_eq!(of(&[right]), Some(dec!(1)));
+        assert_eq!(of(&["Common Shares"]), Some(dec!(1)));
+        assert_eq!(of(&["American Depositary Shares", "Common Stock"]), None);
+        assert_eq!(of(&[]), None);
+    }
+
+    #[test]
+    fn the_file_of_a_report_from_abroad_says_what_it_is_about() {
+        let title = |file| abroad(file).1;
+        assert_eq!(title("form6-kquarterlyfilings.htm"), "분기 실적");
+        assert_eq!(title("form6-kagmdisclosureofagmr.htm"), "주주총회");
+        assert_eq!(title("tsm-revenue20261210.htm"), "월 매출");
+        assert_eq!(title("tm2631280d1_6k.htm"), "해외기업 수시 보고");
     }
 
     #[test]

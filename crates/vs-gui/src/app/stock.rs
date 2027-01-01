@@ -664,6 +664,11 @@ fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     let unknown = || format::UNKNOWN.to_owned();
     let price = |value: Option<Decimal>| value.map_or(unknown(), |v| format::money(currency, v));
     let named = |name: String, value: String| Fact { name, value };
+    // The broker only tells it for the stocks that are traded the most.
+    let about = || {
+        let about = quote.and_then(|q| q.price.checked_mul(volume?));
+        about.map_or(unknown(), |v| format!("약 {}", format::amount(currency, v)))
+    };
     let today = [
         named(
             "오늘 거래량".into(),
@@ -671,7 +676,7 @@ fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
         ),
         named(
             "거래대금".into(),
-            turnover.map_or(unknown(), |v| format::amount(currency, v)),
+            turnover.map_or_else(about, |v| format::amount(currency, v)),
         ),
     ];
     let year = [

@@ -19,7 +19,7 @@ use crate::document;
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
 use crate::statements::{Statements, assess};
-use crate::{Emit, Input, Settings, sec};
+use crate::{Emit, Input, Settings, economy, sec};
 
 const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
@@ -404,7 +404,23 @@ impl Desk<'_> {
                 unread.get_or_insert(report.end);
             }
         }
-        let mut statements = sec::statements(facts, symbol)?;
+        let told = facts.receipt();
+        let (mut statements, currency) = sec::statements(facts, symbol)?;
+        // Only those from abroad file this form, and only their stocks may be receipts.
+        let annual = reports.iter().find(|r| r.form != "10-Q");
+        if let Some(report) = annual.filter(|r| r.form == "20-F") {
+            let told = told.or_else(|| sec::known_receipt(symbol));
+            let told = told.or_else(|| {
+                let file = self.sec_document(&report.url).ok()?;
+                sec::receipt(&String::from_utf8_lossy(&file))
+            });
+            statements = statements.per_receipt(told);
+        }
+        if currency != "USD" {
+            let worth = economy::worth(&self.http, &currency, now().date_naive());
+            let why = format!("{currency} 환율을 받지 못해 지표를 계산하지 못했습니다.");
+            statements = statements.into_dollars(&currency, &worth.map_err(|_| why)?);
+        }
         if let Some(end) = unread {
             let day = end.format("%Y년 %-m월");
             let help = if self.kept.sec_contact.is_empty() {
@@ -723,6 +739,61 @@ mod tests {
                     start(heart)
                 );
             }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The ratios of some companies at made-up prices, such as of those from abroad:
+    /// `VS_SEC_CONTACT=… VS_STOCKS="ASML=1354 TSM=300" cargo test -p vs-data real_ratios -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet"]
+    fn real_ratios() {
+        let var = |name| std::env::var(name).unwrap();
+        let dir = std::env::temp_dir().join(format!("value-scope-far-{}", std::process::id()));
+        let emit: Emit = Arc::new(|_| {});
+        let settings = Settings {
+            dir: dir.clone(),
+            dart_key: None,
+            keep_key: Box::new(|_| Ok(())),
+        };
+        let mut desk = Desk::new(settings, &emit);
+        desk.kept.sec_contact = var("VS_SEC_CONTACT");
+        for stock in var("VS_STOCKS").split(' ') {
+            let (symbol, price) = stock.split_once('=').unwrap();
+            let symbol = Symbol::new(symbol);
+            let s = match desk.load_statements(&symbol) {
+                Ok(s) => s,
+                Err(why) => {
+                    println!("{symbol}: {why}");
+                    continue;
+                }
+            };
+            let f = assess(&s, &symbol, price.parse().unwrap(), None);
+            println!(
+                "{symbol} {} to {:?}: cap {:?} eps {:?} per {:?} pbr {:?} psr {:?} ev/ebitda {:?} \
+                 roe {:?} margin {:?} yield {:?} growth {:?}\n  {:?}\n  debt {:?} cash {:?} \
+                 shares {:?}, {} years, {} quarters, {} before\n  {:?}",
+                f.latest.period,
+                f.as_of,
+                f.market_cap,
+                f.eps,
+                f.per,
+                f.pbr,
+                f.psr,
+                f.ev_ebitda,
+                f.roe,
+                f.operating_margin,
+                f.dividend_yield,
+                f.revenue_growth,
+                f.latest,
+                f.debt,
+                f.cash,
+                s.shares,
+                f.years.len(),
+                f.quarters.len(),
+                f.history.len(),
+                f.notes
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }

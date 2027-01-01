@@ -277,9 +277,13 @@ pub struct Interest {
 pub fn company(symbol: &Symbol, name: &str) -> String {
     let name = name.trim();
     if symbol.country() == vs_core::Country::Us {
-        let bare = name
-            .rsplit_once(' ')
-            .filter(|(_, class)| matches!(*class, "A" | "B" | "C"));
+        // `ASML 홀딩(ADR)` is `ASML` to everyone else.
+        let name = name.split_once('(').map_or(name, |(name, _)| name).trim();
+        let bare = name.rsplit_once(' ').filter(|(bare, last)| match *last {
+            "A" | "B" | "C" => true,
+            "홀딩" | "홀딩스" => bare.chars().count() > 2,
+            _ => false,
+        });
         return bare.map_or(name, |(bare, _)| bare).to_owned();
     }
     // Ordinary shares end with 0.
@@ -747,6 +751,9 @@ mod tests {
         assert_eq!(kr("005387", "현대차2우B"), "현대차");
         assert_eq!(kr("115960", "연우"), "연우");
         assert_eq!(company(&Symbol::new("GOOGL"), "알파벳 A"), "알파벳");
+        assert_eq!(company(&Symbol::new("ASML"), "ASML 홀딩(ADR)"), "ASML");
+        assert_eq!(company(&Symbol::new("TSM"), "TSMC(ADR)"), "TSMC");
+        assert_eq!(company(&Symbol::new("NU"), "누 홀딩스"), "누 홀딩스");
     }
 
     #[test]
