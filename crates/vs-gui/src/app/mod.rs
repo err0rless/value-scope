@@ -140,7 +140,7 @@ fn is_cut_off(store: &Store) -> bool {
 fn prepare(ctx: &Context) {
     theme::apply(ctx);
     ctx.add_plugin(Spoken);
-    ctx.add_plugin(Frost);
+    ctx.add_plugin(Frost::default());
 }
 
 pub struct App {

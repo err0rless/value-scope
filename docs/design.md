@@ -30,7 +30,7 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | A point of the assistant without a source | `AI 배경지식` in small letters where the numbers of the sources would be. It may be right, but is not from what the app has sent, and may be old |
 | Made-up data | `예시` next to the title |
 | Something unknown | `–`, with the reason on hover. Screen readers say `알 수 없음` |
-| An own amount while it is hidden | A soft bar of thin ink, as if it stood behind frosted glass. Screen readers say `숨김` |
+| An own amount while it is hidden | Digits that are out of focus. They are made up and always the same. Screen readers say `숨김` |
 
 No color is the only sign of anything: a change has an arrow or a sign, and buying, selling and real money are words. In live mode there is no frame around the window and no color of its own. `colors_only_say_what_they_mean` and `nothing_is_white_or_black` watch over this.
 
@@ -131,7 +131,7 @@ The eye next to the total (`자산 숨기기`) and `Ctrl+H` hide how much the us
 - **Hidden is whatever tells how much there is,** of real and of paper money: sums, cash, profits in money, numbers of shares, what was paid for them, the sizes and fills of orders and rules, and the values of the curve. Names, market prices, percentages, the prices of orders and rules, and the shape of the curve stay.
 - **Nobody decides about something they can't read.** What is being typed into an order stays with its estimate, and so does everything in a sheet that asks for a decision. Messages stay as well, as they tell what has just happened.
 - All amounts look the same, whatever color and weight the text around them has. Where a rate follows the sum of a profit, only the rate is left. Nothing moves, except for the one that follows another in the same line: a gap would tell how long that is. An account of any size gives the same picture, which `nothing_tells_how_much_there_is` checks at every stop of the tour.
-- `format::own` writes all own amounts, so a new place hides them without doing anything for it. `in_full` lifts that for a sheet, `told` covers the amounts in what the engine or the user has written, and `drawn` is for places in a chart. In a text a hidden amount is `••••`, which nobody sees: the dots keep the place, and `ui::frost` puts the bar there at the end of a frame.
+- `format::own` writes all own amounts, so a new place hides them without doing anything for it. `in_full` lifts that for a sheet, `told` covers the amounts in what the engine or the user has written, and `drawn` is for places in a chart. In a text a hidden amount is `••••`, which nobody sees: the dots keep the place, and `ui::frost` puts the blurred digits there at the end of a frame.
 - An answer of the assistant is hidden as a whole if it has been told how much there is, by the setting for that or by the question itself, because it can repeat that in any words. Summaries of companies and filings are never told. Hiding changes what is seen and not what is sent.
 
 ## The assistant
