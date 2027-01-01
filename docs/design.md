@@ -102,7 +102,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 - While it works, lines of text wait under a moving lens, with the time and a button to cancel. The rest of the app stays usable. An answer that is ready elsewhere is a message that leads there, and a dot at the button.
 - Every answer names the tool, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
 - Answers are plain text. Only the addresses of the sources open, in the browser.
-- A sentence only fills in the rule form. The user checks it and creates the rule as always.
+- A sentence only fills in the rule form. The user checks it and creates the rule as always. What a live rule is confirmed with no longer changes: going on from the form ends the question, and an answer that comes later is ignored.
 
 ## Keyboard
 

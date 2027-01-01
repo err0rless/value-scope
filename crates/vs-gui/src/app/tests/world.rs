@@ -33,6 +33,8 @@ struct State {
     sent: RefCell<Vec<Command>>,
     tickets: RefCell<u64>,
     change: Cell<Option<fn(&mut Ticket)>>,
+    /// The assistant is still thinking.
+    is_thinking: Cell<bool>,
     /// Those of [`World::Live`].
     rules: RefCell<Vec<Rule>>,
 }
@@ -46,6 +48,7 @@ impl Engine {
             sent: RefCell::default(),
             tickets: RefCell::new(1000),
             change: Cell::default(),
+            is_thinking: Cell::default(),
             rules: RefCell::new(rules()),
         }));
         match world {
@@ -71,6 +74,11 @@ impl Engine {
 
     pub fn forget(&self) {
         self.0.sent.borrow_mut().clear();
+    }
+
+    /// From now on questions to the assistant stay without an answer.
+    pub fn think(&self) {
+        self.0.is_thinking.set(true);
     }
 
     /// From now on tickets come like that, for example with a block.
@@ -119,6 +127,14 @@ impl Service for Engine {
         match (self.0.world, &command) {
             (World::Broken, Command::SetAi(settings)) => self.push(Event::AiSettings(*settings)),
             (World::Empty | World::Broken, _) => {}
+            (_, Command::AskAi(id, task)) if self.0.is_thinking.get() => {
+                self.push(Event::Ai(AiJob {
+                    id: *id,
+                    task: task.clone(),
+                    asked: sample::now(),
+                    state: AiState::Working,
+                }));
+            }
             (World::Extreme, Command::Open(_)) => {
                 // What is strange comes after what the sample says.
                 self.0.sample.send(command);

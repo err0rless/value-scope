@@ -115,8 +115,9 @@ pub(crate) struct Editor {
     until: Until,
     /// Empty as long as the user hasn't typed one. The rule then gets a fitting one.
     name: String,
-    /// A rule for real money is confirmed on a page of its own.
-    is_confirming: bool,
+    /// A rule for real money is confirmed on a page of its own. What is shown there is what
+    /// is sent, whatever happens to the form.
+    confirming: Option<RuleDraft>,
     wish: Wish,
 }
 
@@ -167,7 +168,7 @@ impl Editor {
             limit: near(0),
             until: Until::Months(3),
             name: String::new(),
-            is_confirming: false,
+            confirming: None,
             wish: Wish::default(),
         }
     }
@@ -394,7 +395,11 @@ pub(super) fn edit(
     from: Option<Rect>,
 ) -> bool {
     let sheet = Sheet {
-        width: if editor.is_confirming { 480.0 } else { 860.0 },
+        width: if editor.confirming.is_some() {
+            480.0
+        } else {
+            860.0
+        },
         from,
         is_new,
         keeps_input: true,
@@ -402,12 +407,12 @@ pub(super) fn edit(
     };
     editor.take_answer(cx.store);
     let shown = sheet::show(ctx, "rule", sheet, |ui| {
-        sheet::scroll(ui, editor.is_confirming, sheet::room(ctx), |ui| {
+        let is_confirming = editor.confirming.is_some();
+        sheet::scroll(ui, is_confirming, sheet::room(ctx), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-            if editor.is_confirming {
-                confirm(ui, cx, editor)
-            } else {
-                form(ui, cx, editor)
+            match editor.confirming.clone() {
+                Some(draft) => confirm(ui, cx, editor, draft),
+                None => form(ui, cx, editor),
             }
         })
     });
@@ -472,7 +477,9 @@ fn fields(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
         return false;
     };
     if is_live {
-        editor.is_confirming = true;
+        // An answer that comes from now on has nothing to fill in any more.
+        editor.cancel(cx);
+        editor.confirming = Some(draft);
         return false;
     }
     cx.send(Command::CreateRule(draft));
@@ -543,13 +550,9 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
 }
 
 /// What a rule for real money means, and the slide that creates it.
-fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
+fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, draft: RuleDraft) -> bool {
     let store = cx.store;
     let stays = !head(ui, "실거래 규칙 확인");
-    let Ok(draft) = editor.draft(store, cx.now.date_naive()) else {
-        editor.is_confirming = false;
-        return stays;
-    };
     well(ui, &sentence(&draft, store.name(&draft.symbol)), 17.0);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
@@ -585,13 +588,17 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
         "밀어서 {} 규칙 시작",
         order_name(TradeMode::Live, draft.side)
     );
-    if slide_to_confirm(ui, &text, ui.available_width(), true) {
+    // A pull belongs to the rule that it was begun for.
+    let slide = ui.push_id(format!("{draft:?}"), |ui| {
+        slide_to_confirm(ui, &text, ui.available_width(), true)
+    });
+    if slide.inner {
         cx.send(Command::CreateRule(draft));
         return false;
     }
     let back = Button::new("뒤로").width(ui.available_width());
     if back.show(ui).clicked() {
-        editor.is_confirming = false;
+        editor.confirming = None;
     }
     stays
 }

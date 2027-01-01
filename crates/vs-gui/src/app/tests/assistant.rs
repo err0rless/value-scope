@@ -1,7 +1,7 @@
 //! What an assistant says is marked as such, and it does nothing.
 
 use vs_core::rust_decimal::dec;
-use vs_core::{AiSettings, AiTool, OrderPrice, Trigger};
+use vs_core::{AiAnswer, AiSettings, AiTool, OrderPrice, RuleDraft, Trigger};
 
 use super::*;
 
@@ -158,6 +158,68 @@ fn a_sentence_only_fills_in_the_form() {
     assert_eq!(draft.trigger, Trigger::PriceAtMost(dec!(200)));
     assert_eq!(draft.price, OrderPrice::Limit(dec!(200)));
     assert_eq!(draft.quantity, dec!(1));
+}
+
+/// An answer that comes when the user has left the form can be about anything.
+#[test]
+fn a_rule_that_is_being_confirmed_stays_as_it_is() {
+    const SLIDE: &str = "밀어서 실제 매수 규칙 시작";
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; focus 규칙을 말로 적기");
+    hand.play("text 많이 떨어지면 사 줘; click AI로 양식 채우기; rest");
+    let sent = hand.sent();
+    let Some(Command::AskAi(id, task)) = sent.last().cloned() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    hand.play("click 다음: 실거래 규칙 확인; rest");
+    // Nobody needs the answer any more.
+    assert!(hand.sent().contains(&Command::CancelAi(id)));
+    let other = RuleDraft {
+        name: "다른 규칙".into(),
+        symbol: Symbol::new("NVDA"),
+        trigger: Trigger::PriceAtMost(dec!(171)),
+        side: Side::Buy,
+        quantity: dec!(100),
+        price: OrderPrice::Market,
+        until: vs_core::sample::now().date_naive() + vs_core::chrono::Duration::days(300),
+    };
+    let sentence = |hand: &Hand| {
+        let mut texts = hand.texts().into_iter();
+        texts.find(|text| text.contains("매수합니다"))
+    };
+    let shown = sentence(&hand).expect("what the rule does");
+    assert!(!shown.contains("100주"));
+    // It comes while the knob is on its way.
+    let track = hand.place(SLIDE);
+    let knob = track.left_center() + Vec2::new(30.0, 0.0);
+    let way = Vec2::new(track.width() - 62.0, 0.0);
+    hand.point(knob);
+    hand.button(knob, true);
+    hand.point(knob + way * 0.5);
+    hand.engine.push(vs_core::Event::Ai(AiJob {
+        id,
+        task,
+        asked: crate::now(),
+        state: AiState::Done(Box::new(AiAnswer {
+            rule: Some(other.clone()),
+            ..world::long_answer()
+        })),
+    }));
+    hand.steps(3);
+    assert_eq!(sentence(&hand), Some(shown));
+    hand.point(knob + way);
+    hand.button(knob + way, false);
+    hand.rest();
+    let sent = hand.sent();
+    let made = sent.iter().filter_map(|command| match command {
+        Command::CreateRule(draft) => Some(draft),
+        _ => None,
+    });
+    let made: Vec<&RuleDraft> = made.collect();
+    assert_eq!(made.len(), 1);
+    assert_ne!(made[0], &other);
+    assert_eq!(made[0].quantity, dec!(1));
 }
 
 #[test]
