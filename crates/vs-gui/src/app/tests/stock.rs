@@ -271,6 +271,26 @@ fn what_is_on_its_way_keeps_its_place() {
     }
 }
 
+/// Below its first day a name would stand below two years.
+#[test]
+fn years_are_named_below_their_middle() {
+    let mut hand = Hand::new(World::Live);
+    hand.play("open NVDA; click PBR; rest");
+    let [page, _] = hand.layers();
+    let years = page.iter().filter_map(|(text, at)| {
+        let year: i32 = text.strip_prefix('’')?.parse().ok()?;
+        Some((year, at.x))
+    });
+    let years: Vec<_> = years.collect();
+    assert!(years.len() >= 3, "{years:?}");
+    let ways: Vec<f32> = years.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
+    let (_, whole) = ways.split_first().unwrap();
+    assert!(
+        whole.iter().all(|way| (way - whole[0]).abs() < 3.0),
+        "{years:?}"
+    );
+}
+
 #[test]
 fn a_fund_says_why_it_has_no_figures() {
     const WHY: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";

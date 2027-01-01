@@ -111,7 +111,7 @@ impl Hand {
     }
 
     /// The words on the page, and those on the sheet in front of it.
-    fn layers(&self) -> [Vec<(String, Pos2)>; 2] {
+    pub fn layers(&self) -> [Vec<(String, Pos2)>; 2] {
         let mut layers = [Vec::new(), Vec::new()];
         let window = self.harness.ctx.content_rect();
         let mut is_sheet = false;

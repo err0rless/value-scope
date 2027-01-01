@@ -216,6 +216,11 @@ pub(super) fn months(
         .filter(|&i| month(values[i].0) != month(values[i - 1].0))
         .collect();
     let every = every(plot.width() / starts.len().max(1) as f32);
+    if every == 12 {
+        let mut years: Vec<usize> = starts;
+        years.retain(|&i| values[i].0.month() == 1);
+        return self::years(ui, plot, values, first, &years, x, end);
+    }
     for i in starts {
         let date = values[i].0;
         if !date.month0().is_multiple_of(every) {
@@ -239,6 +244,43 @@ pub(super) fn months(
             galley,
             theme::muted(),
         );
+    }
+}
+
+/// Names each year below the middle of its days, with a mark where one ends. A name below its
+/// first day would seem to belong to both. `starts` are the first days of all but the first.
+fn years(
+    ui: &Ui,
+    plot: Rect,
+    values: &Values,
+    first: usize,
+    starts: &[usize],
+    x: &dyn Fn(usize) -> f32,
+    end: f32,
+) {
+    let Some(last) = values.len().checked_sub(1) else {
+        return;
+    };
+    let painter = ui.painter();
+    let line = Stroke::new(1.0, theme::faint());
+    // At the very end there is no year that it would begin.
+    for &i in starts.iter().filter(|&&i| x(last) - x(i) > 6.0) {
+        let at = painter.round_to_pixel_center(x(i));
+        painter.vline(at, foot(plot) - 5.0..=foot(plot) + 5.0, line);
+    }
+    let begins = [first.min(last)].into_iter().chain(starts.iter().copied());
+    let ends = starts.iter().copied().chain([last]);
+    for (from, to) in begins.zip(ends) {
+        let text = format!("’{:02}", values[from].0.year().rem_euclid(100));
+        let galley = text::line(ui, &text, theme::regular(SMALL));
+        let (left, right) = (x(from).max(plot.left()), x(to));
+        let middle = (left + right) / 2.0;
+        // A year that has only begun has no room for a name.
+        if right - left < galley.size().x + 16.0 || middle + galley.size().x / 2.0 > end {
+            continue;
+        }
+        let at = pos2(middle, foot(plot));
+        text::put(painter, at, Align2::CENTER_CENTER, galley, theme::muted());
     }
 }
 
