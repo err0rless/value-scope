@@ -2,8 +2,8 @@
 //! need an answer before something is switched or taken away.
 
 use eframe::egui::{
-    Align2, Context, Id, Key, Layout, Pos2, Rect, RectAlign, Sense, Stroke, Ui, WidgetInfo,
-    WidgetType, pos2, text_edit::TextEditState, vec2,
+    Align2, Context, Id, Key, Layout, Pos2, Rect, RectAlign, Response, Sense, Stroke, Ui,
+    WidgetInfo, WidgetType, pos2, text_edit::TextEditState, vec2,
 };
 use vs_core::{
     AiSettings, AiTool, Command, Currency, Limits, Link, Origin, Secret, Source, Store, Tone,
@@ -17,6 +17,7 @@ use crate::theme;
 use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
+use crate::ui::menus;
 use crate::ui::page::{self, Grid, Note, SECTION, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
@@ -426,26 +427,56 @@ fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
     }
 }
 
-/// Which of its models answers, as soon as the tool has said which ones there are.
+/// Which of its models answers and how long it thinks, as soon as the tool has said which ones
+/// there are.
 fn model(ui: &mut Ui, cx: &mut Cx) {
     let Some((tool, models)) = ai::models(cx.store) else {
         return;
     };
-    let label = ai::models_label(models);
-    let row = page::row(ui, "model", ROW, &label, |ui, rect, _| {
+    let now = models.current();
+    let name = now.map_or("", |model| &model.name);
+    let about = now.map_or("", |model| &model.about);
+    let row = setting(ui, "모델", [name, about], &ai::models_label(models));
+    menus::menu(&row, "AI 모델", RectAlign::BOTTOM_END, |ui| {
+        ai::model_choices(ui, cx, tool, models);
+    });
+    let Some(effort) = models.effort() else {
+        return;
+    };
+    let label = format!("추론 강도 고르기, 지금 {}", effort.name());
+    let row = setting(ui, "추론 강도", [effort.name(), ""], &label);
+    menus::menu(&row, "추론 강도", RectAlign::BOTTOM_END, |ui| {
+        menus::heading(ui, "높을수록 오래 생각하고 한도를 더 씁니다");
+        ai::effort_choices(ui, cx, tool, models);
+    });
+}
+
+/// A line with what is chosen, and something about it in front of that. It opens the others.
+fn setting(ui: &mut Ui, title: &str, [name, about]: [&str; 2], label: &str) -> Response {
+    page::row(ui, title, ROW, label, |ui, rect, _| {
         let font = theme::semibold(14.5);
         let at = rect.left_center();
-        let end = text::paint(ui, at, Align2::LEFT_CENTER, "모델", font, theme::text());
+        let end = text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::text());
         let sign = rect.right_center() - vec2(3.0, 0.0);
         paint_icon(ui.painter(), sign, 12.0, Icon::Choose, theme::muted());
         let right = sign.x - 11.0;
-        let name = models.current().map_or("", |model| &model.name);
         let room = right - end.right() - 12.0;
         let name = text::elided(ui, name, theme::regular(14.5), room);
+        let left = right - name.size().x - 10.0;
         let at = pos2(right, rect.center().y);
         text::put(ui.painter(), at, Align2::RIGHT_CENTER, name, theme::text());
-    });
-    ai::model_menu(cx, &row, RectAlign::BOTTOM_END, (tool, models));
+        let about = text::line(ui, about, theme::regular(13.5));
+        if left - about.size().x > end.right() + 12.0 {
+            let at = pos2(left, rect.center().y);
+            text::put(
+                ui.painter(),
+                at,
+                Align2::RIGHT_CENTER,
+                about,
+                theme::muted(),
+            );
+        }
+    })
 }
 
 /// Why the chosen tool can't answer, and what the user can do about it.

@@ -516,7 +516,8 @@ impl Core {
             | Command::AskAi(..)
             | Command::CancelAi(_)
             | Command::SetAi(_)
-            | Command::SetAiModel(..) => {}
+            | Command::SetAiModel(..)
+            | Command::SetAiEffort(..) => {}
         }
     }
 

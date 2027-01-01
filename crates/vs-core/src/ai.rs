@@ -32,13 +32,91 @@ pub struct AiSettings {
     pub shares_amounts: bool,
 }
 
+/// How long a model thinks before it answers. Both tools know more words for it, but those are
+/// for work that goes on by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AiEffort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl AiEffort {
+    pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "낮음",
+            Self::Medium => "보통",
+            Self::High => "높음",
+            Self::Xhigh => "매우 높음",
+            Self::Max => "최대",
+        }
+    }
+
+    /// What the tools call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Answers may take many minutes.
+    pub fn is_slow(self) -> bool {
+        self >= Self::Xhigh
+    }
+}
+
 /// One of the models that a tool can answer with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiModel {
-    /// What the tool calls it.
+    /// What the tool calls it. An exact version, so that the name stays true.
     pub id: String,
-    /// For the screen, such as `Opus`.
+    /// For the screen, such as `Opus 5.6`.
     pub name: String,
+    /// What it is good for, in a few words. Empty if nobody has said.
+    pub about: String,
+    /// Empty if it can't be chosen.
+    pub efforts: Vec<AiEffort>,
+    /// The one it thinks with unless the user has chosen another.
+    pub effort: Option<AiEffort>,
+}
+
+/// Claude Code doesn't list its models. The default one first, those of before last.
+pub fn claude_models() -> Vec<AiModel> {
+    use AiEffort::{High, Medium};
+    let all = [
+        (
+            "claude-sonnet-5-6",
+            "Sonnet 5.6",
+            "빠르고 고른 성능",
+            Medium,
+        ),
+        ("claude-opus-5-6", "Opus 5.6", "깊은 분석", Medium),
+        (
+            "claude-fable-5-2",
+            "Fable 5.2",
+            "성능 최고, 한도 소모 큼",
+            High,
+        ),
+        ("claude-haiku-5-5", "Haiku 5.5", "가볍고 가장 빠름", Medium),
+        ("claude-opus-5-5", "Opus 5.5", "이전 버전", Medium),
+        ("claude-sonnet-5-5", "Sonnet 5.5", "이전 버전", High),
+    ];
+    let model = |(id, name, about, effort): (&str, &str, &str, AiEffort)| AiModel {
+        id: id.into(),
+        name: name.into(),
+        about: about.into(),
+        efforts: AiEffort::ALL.into(),
+        effort: Some(effort),
+    };
+    all.map(model).into()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,6 +125,8 @@ pub struct AiModels {
     pub all: Vec<AiModel>,
     /// The [`AiModel::id`] that the user has chosen.
     pub chosen: Option<String>,
+    /// Counts for every model that has it.
+    pub chosen_effort: Option<AiEffort>,
 }
 
 impl AiModels {
@@ -55,6 +135,14 @@ impl AiModels {
         let chosen = self.chosen.as_ref();
         let chosen = chosen.and_then(|id| self.all.iter().find(|model| model.id == *id));
         chosen.or(self.all.first())
+    }
+
+    /// How long that one thinks.
+    pub fn effort(&self) -> Option<AiEffort> {
+        let model = self.current()?;
+        let chosen = self.chosen_effort;
+        let chosen = chosen.filter(|effort| model.efforts.contains(effort));
+        chosen.or(model.effort)
     }
 }
 
@@ -98,6 +186,8 @@ pub struct AiAnswer {
     /// The name of the model, if that is known.
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<AiEffort>,
     /// One or two sentences.
     pub summary: String,
     pub sections: Vec<AiSection>,

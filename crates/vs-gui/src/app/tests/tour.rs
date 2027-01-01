@@ -279,7 +279,7 @@ pub const TOUR: &[Stop] = &[
     (
         "another model for the next answer",
         World::Sample,
-        "open NVDA; answer 9 company NVDA; read company NVDA; run 400; click AI 모델 고르기; rest; click Opus; rest; click AI 모델 고르기; rest",
+        "open NVDA; answer 9 company NVDA; read company NVDA; run 400; click AI 모델 고르기; rest; click Opus 5.6; rest; click AI 모델 고르기; rest",
     ),
     (
         "the longest answer",

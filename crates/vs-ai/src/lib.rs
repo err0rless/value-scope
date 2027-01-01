@@ -15,8 +15,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use serde::{Deserialize, Serialize};
 use vs_core::chrono::{FixedOffset, Utc};
 use vs_core::{
-    AiAnswer, AiJob, AiJobId, AiModel, AiModels, AiSettings, AiState, AiTask, AiTool, Command,
-    Event, Filing, Link, Store, Symbol, Time,
+    AiAnswer, AiEffort, AiJob, AiJobId, AiModel, AiModels, AiSettings, AiState, AiTask, AiTool,
+    Command, Event, Filing, Link, Store, Symbol, Time,
 };
 
 use tool::Trouble;
@@ -38,6 +38,8 @@ struct Kept {
     settings: AiSettings,
     claude_model: Option<String>,
     codex_model: Option<String>,
+    claude_effort: Option<AiEffort>,
+    codex_effort: Option<AiEffort>,
 }
 
 impl Kept {
@@ -45,6 +47,13 @@ impl Kept {
         match tool {
             AiTool::Claude => &mut self.claude_model,
             AiTool::Codex => &mut self.codex_model,
+        }
+    }
+
+    fn effort(&mut self, tool: AiTool) -> &mut Option<AiEffort> {
+        match tool {
+            AiTool::Claude => &mut self.claude_effort,
+            AiTool::Codex => &mut self.codex_effort,
         }
     }
 }
@@ -86,7 +95,11 @@ impl Assistant {
     pub fn send(&self, command: &Command) -> bool {
         let is_mine = matches!(
             command,
-            Command::AskAi(..) | Command::CancelAi(_) | Command::SetAi(_) | Command::SetAiModel(..)
+            Command::AskAi(..)
+                | Command::CancelAi(_)
+                | Command::SetAi(_)
+                | Command::SetAiModel(..)
+                | Command::SetAiEffort(..)
         );
         if is_mine {
             let _ = self.sender.send(Input::Command(command.clone()));
@@ -145,7 +158,8 @@ impl Office {
         self.store.ai = kept.settings;
         for tool in AiTool::ALL {
             let models = self.store.ai_models.entry(tool).or_default();
-            models.chosen = kept.model(tool).take();
+            models.chosen = kept.model(tool).take().map(tool::exact);
+            models.chosen_effort = kept.effort(tool).take();
         }
         (self.emit)(Event::AiSettings(self.store.ai));
         self.check();
@@ -174,6 +188,12 @@ impl Office {
                     }
                     self.tell_models(tool);
                 }
+                Input::Command(Command::SetAiEffort(tool, effort)) => {
+                    let models = self.store.ai_models.entry(tool).or_default();
+                    models.chosen_effort = Some(effort);
+                    self.keep();
+                    self.tell_models(tool);
+                }
                 Input::Models(tool, all) => {
                     self.store.ai_models.entry(tool).or_default().all = all;
                     self.tell_models(tool);
@@ -198,6 +218,7 @@ impl Office {
         };
         for (tool, models) in &self.store.ai_models {
             *kept.model(*tool) = models.chosen.clone();
+            *kept.effort(*tool) = models.chosen_effort;
         }
         if let Ok(text) = serde_json::to_vec(&kept) {
             let _ = std::fs::write(&self.file, text);
@@ -298,10 +319,15 @@ impl Office {
             Some(AiModel {
                 name: id.clone(),
                 id,
+                about: String::new(),
+                efforts: Vec::new(),
+                effort: None,
             })
         };
         let model = models.and_then(AiModels::current).cloned();
         let model = model.or_else(chosen);
+        let effort = models.and_then(|models| models.effort().or(models.chosen_effort));
+        let all = models.map_or(Vec::new(), |models| models.all.clone());
         std::thread::spawn(move || {
             let work = || -> Result<AiAnswer, Trouble> {
                 let prompt = match ready {
@@ -318,17 +344,24 @@ impl Office {
                         prompt::write(&task, &store, &documents, today).map_err(Trouble::Failed)?
                     }
                 };
-                let answer = tool::ask(
+                let reply = tool::ask(
                     tool,
                     model.as_ref().map(|model| model.id.as_str()),
+                    effort,
                     &folder,
                     prompt.rules,
                     &prompt.question,
                     &prompt.schema,
                     &is_canceled,
                 )?;
-                let mut answer = finish(tool, &task, &answer, prompt)?;
-                answer.model = model.map(|model| model.name);
+                let mut answer = finish(tool, &task, &reply.answer, prompt)?;
+                let named = |id: String| {
+                    let known = all.iter().find(|model| id.starts_with(&model.id));
+                    known.map_or(id, |model| model.name.clone())
+                };
+                let asked = model.map(|model| model.name);
+                answer.model = reply.instead.map(named).or(asked);
+                answer.effort = effort;
                 Ok(answer)
             };
             let state = match work() {
@@ -385,6 +418,7 @@ fn finish(
         return Ok(AiAnswer {
             tool,
             model: None,
+            effort: None,
             summary: "문장을 규칙 양식에 옮겼습니다. 내용을 확인한 뒤 직접 만들어 주세요.".into(),
             sections: Vec::new(),
             sources: Vec::new(),
@@ -398,6 +432,7 @@ fn finish(
     Ok(AiAnswer {
         tool,
         model: None,
+        effort: None,
         summary,
         sections,
         sources: prompt.sources,
@@ -476,10 +511,13 @@ mod tests {
         assert_eq!(kept.settings.tool, Some(AiTool::Codex));
         assert!(kept.settings.shares_amounts && kept.model(AiTool::Codex).is_none());
         *kept.model(AiTool::Claude) = Some("opus".into());
+        *kept.effort(AiTool::Codex) = Some(AiEffort::High);
         let text = serde_json::to_string(&kept).unwrap();
         let mut again: Kept = serde_json::from_str(&text).unwrap();
         assert_eq!(again.settings, kept.settings);
         assert_eq!(again.model(AiTool::Claude).as_deref(), Some("opus"));
+        assert_eq!(*again.effort(AiTool::Codex), Some(AiEffort::High));
+        assert_eq!(*again.effort(AiTool::Claude), None);
     }
 
     #[test]

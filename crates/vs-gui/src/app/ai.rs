@@ -9,7 +9,8 @@ use eframe::egui::{
     Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{
-    AiAnswer, AiJob, AiModels, AiPoint, AiSection, AiState, AiTask, AiTool, Command, Store, Time,
+    AiAnswer, AiEffort, AiJob, AiModels, AiPoint, AiSection, AiState, AiTask, AiTool, Command,
+    Store, Time,
 };
 
 use super::{Act, Cx, Page};
@@ -263,14 +264,30 @@ pub(super) fn author(answer: &AiAnswer) -> String {
     }
 }
 
-/// Who answers from the next time on, if that is somebody else.
+fn thinking(effort: AiEffort) -> String {
+    format!("추론 {}", effort.name())
+}
+
+/// The same, and how long it has thought.
+fn signature(answer: &AiAnswer) -> String {
+    let effort = answer.effort.map(thinking);
+    let parts = [Some(author(answer)), effort];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    parts.join(", ")
+}
+
+/// Who answers from the next time on, if that is somebody else or thinks for another time.
 fn successor(store: &Store, answer: &AiAnswer) -> Option<String> {
     let (tool, models) = models(store)?;
     let next = &models.current()?.name;
     if tool != answer.tool {
         return Some(format!("{} {next}", tool.name()));
     }
-    (answer.model.as_ref()? != next).then(|| next.clone())
+    if answer.model.as_ref()? != next {
+        return Some(next.clone());
+    }
+    let next = models.effort()?;
+    (answer.effort? != next).then(|| thinking(next))
 }
 
 /// What a button is called that opens them.
@@ -279,24 +296,55 @@ pub(super) fn models_label(models: &AiModels) -> String {
     format!("AI 모델 고르기, 지금 {now}")
 }
 
-/// A menu with all of them. What is chosen answers from the next time on, and nothing is asked
-/// again because of it.
-pub(super) fn model_menu(
-    cx: &mut Cx,
-    button: &Response,
-    place: RectAlign,
-    (tool, models): (AiTool, &AiModels),
-) {
-    menus::menu(button, "AI 모델", place, |ui| {
-        menus::heading(ui, &format!("다음 답변에 쓸 {} 모델", tool.name()));
-        for (i, model) in models.all.iter().enumerate() {
-            let is_chosen = models.current() == Some(model);
-            let note = if i == 0 { "기본" } else { "" };
-            if menus::choice(ui, &model.name, note, is_chosen).clicked() && !is_chosen {
-                cx.send(Command::SetAiModel(tool, model.id.clone()));
-            }
+/// A menu with all of them, and how long they think. What is chosen answers from the next time
+/// on, and nothing is asked again because of it.
+fn model_menu(cx: &mut Cx, button: &Response, (tool, models): (AiTool, &AiModels)) {
+    menus::menu(button, "AI 모델", RectAlign::BOTTOM_START, |ui| {
+        model_choices(ui, cx, tool, models);
+        if models.effort().is_some() {
+            menus::heading(ui, "추론 강도");
+            effort_choices(ui, cx, tool, models);
         }
     });
+}
+
+/// What is known about a choice, in a line.
+fn hint(about: &str, is_usual: bool) -> String {
+    let usual = if is_usual { "기본" } else { "" };
+    let parts = [about, usual].into_iter().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(" · ")
+}
+
+pub(super) fn model_choices(ui: &mut Ui, cx: &mut Cx, tool: AiTool, models: &AiModels) {
+    menus::heading(ui, &format!("다음 답변에 쓸 {} 모델", tool.name()));
+    for (i, model) in models.all.iter().enumerate() {
+        let is_chosen = models.current() == Some(model);
+        let hint = hint(&model.about, i == 0);
+        if menus::choice(ui, &model.name, &hint, is_chosen).clicked() && !is_chosen {
+            cx.send(Command::SetAiModel(tool, model.id.clone()));
+        }
+    }
+}
+
+/// How long the model in use can think.
+pub(super) fn effort_choices(ui: &mut Ui, cx: &mut Cx, tool: AiTool, models: &AiModels) {
+    let Some(model) = models.current() else {
+        return;
+    };
+    for &effort in &model.efforts {
+        let about = match effort {
+            AiEffort::Low => "가장 빠름",
+            AiEffort::Medium => "",
+            AiEffort::High => "더 깊게 생각",
+            AiEffort::Xhigh => "몇 분 걸릴 수 있음",
+            AiEffort::Max => "가장 느림, 한도 소모 큼",
+        };
+        let is_chosen = models.effort() == Some(effort);
+        let hint = hint(about, model.effort == Some(effort));
+        if menus::choice(ui, effort.name(), &hint, is_chosen).clicked() && !is_chosen {
+            cx.send(Command::SetAiEffort(tool, effort));
+        }
+    }
 }
 
 // --- While it works -------------------------------------------------------------
@@ -319,7 +367,12 @@ fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
     let at = pos2(end.right() + 8.0, rect.center().y);
     text::paint_number(ui, at, left, &time, theme::regular(13.5), theme::muted());
     ui.add_space(3.0);
-    let about = "보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다.";
+    let effort = models(cx.store).and_then(|(_, models)| models.effort());
+    let about = if effort.is_some_and(AiEffort::is_slow) {
+        "추론 강도가 높아 몇 분 걸릴 수 있습니다. 다른 화면을 봐도 계속합니다."
+    } else {
+        "보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다."
+    };
     text::paragraph(ui, about, 13.0, theme::muted());
     ui.add_space(12.0);
     if Button::new("취소").named("작성 취소").show(ui).clicked() {
@@ -652,7 +705,7 @@ fn byline(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer) {
     /// For the sign that there are others.
     const SIGN: f32 = 17.0;
     let models = models(cx.store);
-    let name = author(answer);
+    let name = signature(answer);
     let next = successor(cx.store, answer).map(|next| format!("다음부터 {next}"));
     let written = format!("작성 · {}", format::ago(cx.now, answer.at));
     let sign = if models.is_some() { SIGN } else { 0.0 };
@@ -690,7 +743,7 @@ fn byline(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer) {
     let at = pos2(place.right() + 9.0, place.center().y);
     paint_icon(ui.painter(), at, 11.0, Icon::Choose, color);
     focus_ring(ui, &button, lit.shrink(2.0), 6.0);
-    model_menu(cx, &button, RectAlign::BOTTOM_START, models);
+    model_menu(cx, &button, models);
 }
 
 /// Something in a line, and how far it is from the start of the first one.

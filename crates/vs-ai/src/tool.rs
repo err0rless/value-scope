@@ -10,10 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use vs_core::{AiModel, AiTool, Link};
+use vs_core::{AiEffort, AiModel, AiTool, Link, claude_models};
 
 /// Large models read whole reports for minutes.
 const LONGEST: Duration = Duration::from_secs(480);
+/// If they think for long before they write.
+const LONGEST_SLOW: Duration = Duration::from_secs(1200);
 const PAUSE: Duration = Duration::from_millis(60);
 
 /// What Codex could do besides answering. Names come and go, so only known ones are used.
@@ -188,20 +190,18 @@ pub fn check(tool: AiTool, folder: &Path) -> Link {
     }
 }
 
+/// The exact model for a name that the app has offered before, such as `opus`. Those stood for
+/// the newest of a kind, so nobody knew which version answered.
+pub fn exact(id: String) -> String {
+    let is_it = |model: &AiModel| model.id.split('-').nth(1) == Some(&id);
+    let known = claude_models().into_iter().find(is_it);
+    known.map_or(id, |model| model.id)
+}
+
 /// Which models there are, the default one first.
 pub fn models(tool: AiTool, folder: &Path) -> Vec<AiModel> {
-    let model = |id: &str, name: &str| AiModel {
-        id: id.into(),
-        name: name.into(),
-    };
     match tool {
-        // It has no list, but names that always stand for the newest of a kind.
-        AiTool::Claude => vec![
-            model("sonnet", "Sonnet"),
-            model("opus", "Opus"),
-            model("fable", "Fable"),
-            model("haiku", "Haiku"),
-        ],
+        AiTool::Claude => claude_models(),
         AiTool::Codex => {
             let Some(program) = find(tool) else {
                 return Vec::new();
@@ -224,15 +224,40 @@ fn catalog(text: &str) -> Vec<AiModel> {
         .filter_map(|model| {
             let id = model["slug"].as_str().filter(|id| is_id(id))?;
             let name = model["display_name"].as_str().unwrap_or(id);
+            let effort = |id: &Value| {
+                let is_it = |effort: &AiEffort| id.as_str() == Some(effort.id());
+                AiEffort::ALL.into_iter().find(is_it)
+            };
+            let efforts = model["supported_reasoning_levels"].as_array();
+            let efforts = efforts.into_iter().flatten();
             let known = AiModel {
                 id: id.into(),
                 name: name.chars().take(40).collect(),
+                about: about(model["description"].as_str().unwrap_or_default()).into(),
+                efforts: efforts
+                    .filter_map(|level| effort(&level["effort"]))
+                    .collect(),
+                effort: effort(&model["default_reasoning_level"]),
             };
             Some((model["priority"].as_i64().unwrap_or(i64::MAX), known))
         })
         .collect();
     all.sort_by_key(|(priority, _)| *priority);
     all.into_iter().map(|(_, model)| model).take(30).collect()
+}
+
+/// What Codex says about a model, in short and in Korean. Nothing about sentences that are new.
+fn about(description: &str) -> &'static str {
+    let known = [
+        ("most capable", "성능 최고"),
+        ("Previous generation", "이전 세대"),
+        ("Legacy", "예전 모델"),
+        ("affordable", "가볍고 빠름"),
+        ("go-to", "빠르고 고른 성능"),
+        ("Efficient", "효율 중심"),
+    ];
+    let known = known.iter().find(|(words, _)| description.contains(words));
+    known.map_or("", |(_, about)| about)
 }
 
 /// It becomes an argument, so it can't be another option.
@@ -243,26 +268,42 @@ pub fn is_id(id: &str) -> bool {
         && id.bytes().all(is_plain)
 }
 
-/// Asks once. The answer has the shape of `schema`. Without a `model` the tool chooses.
+#[derive(Debug)]
+pub struct Reply {
+    pub answer: Value,
+    /// The model that has answered, if it isn't the one that was asked.
+    pub instead: Option<String>,
+}
+
+/// Asks once. The answer has the shape of `schema`. Without a `model` or an `effort` the tool
+/// chooses.
 #[allow(clippy::too_many_arguments)]
 pub fn ask(
     tool: AiTool,
     model: Option<&str>,
+    effort: Option<AiEffort>,
     folder: &Path,
     rules: &str,
     question: &str,
     schema: &Value,
     is_canceled: &AtomicBool,
-) -> Result<Value, Trouble> {
+) -> Result<Reply, Trouble> {
+    let longest = match effort {
+        Some(effort) if effort.is_slow() => LONGEST_SLOW,
+        _ => LONGEST,
+    };
     let missing = || failed(format!("{}가 설치되어 있지 않습니다.", tool.name()));
     let program = find(tool).ok_or_else(missing)?;
     let mut command = command(&program, folder);
+    let effort = effort.map(|effort| ["--effort", effort.id()]);
     match tool {
         AiTool::Claude => {
+            let model = model.unwrap_or("sonnet");
             command
                 .args(["-p", "--safe-mode", "--tools", "", "--strict-mcp-config"])
                 .args(["--setting-sources", "", "--no-session-persistence"])
-                .args(["--model", model.unwrap_or("sonnet")])
+                .args(["--model", model])
+                .args(effort.into_iter().flatten())
                 .args(["--output-format", "json"])
                 .args([
                     "--system-prompt",
@@ -270,8 +311,8 @@ pub fn ask(
                     "--json-schema",
                     &schema.to_string(),
                 ]);
-            let output = run(command, Some(question.into()), LONGEST, is_canceled)?;
-            claude(&output)
+            let output = run(command, Some(question.into()), longest, is_canceled)?;
+            claude(&output, model)
         }
         AiTool::Codex => {
             let file = folder.join(format!("answer-{}.json", schema_name(schema)));
@@ -301,12 +342,17 @@ pub fn ask(
             if let Some(model) = model {
                 command.args(["--model", model]);
             }
+            command.args(effort.into_iter().flatten());
             for name in known(&features) {
                 command.args(["--disable", name]);
             }
             command.arg("-");
             let question = format!("{rules}\n\n{question}");
-            codex(&run(command, Some(question), LONGEST, is_canceled)?)
+            let answer = codex(&run(command, Some(question), longest, is_canceled)?)?;
+            Ok(Reply {
+                answer,
+                instead: None,
+            })
         }
     }
 }
@@ -357,6 +403,12 @@ fn explain(tool: AiTool, text: &str) -> Trouble {
             "{name} 사용 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도해 주세요."
         ));
     }
+    if has(&["unknown option", "unexpected argument"]) {
+        return failed(format!(
+            "{}가 오래된 버전입니다. 업데이트한 뒤 다시 시도해 주세요.",
+            tool.name()
+        ));
+    }
     if has(&["network", "connect", "offline", "timed out", "dns"]) {
         return failed("AI 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.");
     }
@@ -365,7 +417,7 @@ fn explain(tool: AiTool, text: &str) -> Trouble {
     failed(format!("{}가 오류로 끝났습니다. {short}", tool.name()))
 }
 
-fn claude(output: &Output) -> Result<Value, Trouble> {
+fn claude(output: &Output, asked: &str) -> Result<Reply, Trouble> {
     let Ok(answer) = serde_json::from_str::<Value>(output.text.trim()) else {
         return Err(explain(
             AiTool::Claude,
@@ -381,8 +433,23 @@ fn claude(output: &Output) -> Result<Value, Trouble> {
     }
     match &answer["structured_output"] {
         Value::Null => Err(failed("AI의 답을 읽지 못했습니다. 다시 시도해 주세요.")),
-        found => Ok(found.clone()),
+        found => Ok(Reply {
+            answer: found.clone(),
+            instead: other_than(asked, &answer["modelUsage"]),
+        }),
     }
+}
+
+/// Who has written the most, if the one that was asked has written nothing. Small models that
+/// help out are always in the list, too.
+fn other_than(asked: &str, usage: &Value) -> Option<String> {
+    let usage = usage.as_object()?;
+    if usage.keys().any(|id| id.contains(asked)) {
+        return None;
+    }
+    let written = |usage: &Value| usage["outputTokens"].as_u64();
+    let most = usage.iter().max_by_key(|(_, usage)| written(usage))?;
+    Some(most.0.clone())
 }
 
 fn codex(output: &Output) -> Result<Value, Trouble> {
@@ -428,7 +495,8 @@ mod tests {
     #[test]
     fn answers_of_both_tools_are_found() {
         let text = json!({ "is_error": false, "structured_output": { "a": 1 } }).to_string();
-        assert_eq!(claude(&output(true, &text, "")), Ok(json!({ "a": 1 })));
+        let reply = claude(&output(true, &text, ""), "claude-opus-5-6").unwrap();
+        assert_eq!((reply.answer, reply.instead), (json!({ "a": 1 }), None));
         let lines = [
             r#"{"type":"thread.started"}"#,
             "WARNING: something",
@@ -443,7 +511,8 @@ mod tests {
     #[test]
     fn failures_say_what_to_do() {
         let text = json!({ "is_error": true, "result": "Not logged in · Please run /login" });
-        let Err(Trouble::Failed(why)) = claude(&output(false, &text.to_string(), "")) else {
+        let Err(Trouble::Failed(why)) = claude(&output(false, &text.to_string(), ""), "opus")
+        else {
             panic!();
         };
         assert!(why.contains("claude auth login"));
@@ -471,6 +540,44 @@ mod tests {
         };
         assert_eq!(names(&list.to_string()), ["A", "B"]);
         assert!(names("error: unknown command").is_empty());
+    }
+
+    #[test]
+    fn a_model_says_how_long_it_can_think() {
+        let levels = ["low", "high", "ultra", "persistent"].map(|id| json!({ "effort": id }));
+        let list = json!({ "models": [{
+            "slug": "a", "display_name": "A", "visibility": "list", "priority": 1,
+            "description": "Our most capable and intuitive model.",
+            "default_reasoning_level": "high", "supported_reasoning_levels": levels,
+        }] });
+        let model = &catalog(&list.to_string())[0];
+        assert_eq!(model.about, "성능 최고");
+        // The others are for work that goes on by itself.
+        assert_eq!(model.efforts, [AiEffort::Low, AiEffort::High]);
+        assert_eq!(model.effort, Some(AiEffort::High));
+    }
+
+    #[test]
+    fn names_of_before_become_exact_versions() {
+        let of = |id: &str| exact(id.into());
+        for model in claude_models() {
+            assert!(is_id(&model.id));
+            assert_eq!(of(&model.id), model.id);
+        }
+        assert_eq!(of("opus"), "claude-opus-5-6");
+        assert_eq!(of("gpt-6-luna"), "gpt-6-luna");
+    }
+
+    #[test]
+    fn who_answered_is_told_if_it_was_another_one() {
+        let helper = json!({ "outputTokens": 12 });
+        let usage = json!({ "claude-haiku-5-5": helper, "claude-opus-5-6": { "outputTokens": 4 } });
+        assert_eq!(other_than("claude-opus-5-6", &usage), None);
+        let usage =
+            json!({ "claude-haiku-5-5": helper, "claude-opus-5-5": { "outputTokens": 40 } });
+        let other = other_than("claude-opus-5-6", &usage);
+        assert_eq!(other.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(other_than("claude-opus-5-6", &Value::Null), None);
     }
 
     #[test]

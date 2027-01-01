@@ -773,32 +773,30 @@ pub fn notable() -> Vec<Notable> {
 
 /// What an assistant could say, for tests and pictures.
 pub fn ai_models(tool: AiTool) -> AiModels {
-    let all: &[(&str, &str)] = match tool {
-        AiTool::Claude => &[
-            ("sonnet", "Sonnet"),
-            ("opus", "Opus"),
-            ("fable", "Fable"),
-            ("haiku", "Haiku"),
-        ],
-        AiTool::Codex => &[
-            ("gpt-6.3-astra", "GPT-6.3-Astra"),
-            ("gpt-6.2-astra", "GPT-6.2-Astra"),
-            ("gpt-6.2-sol", "GPT-6.2-Sol"),
-            ("gpt-6.1-terra", "GPT-6.1 Terra"),
-            ("gpt-6.1-sol", "GPT-6.1-Sol"),
-            ("gpt-6-astra", "GPT-6-Astra"),
-            ("gpt-6-sol", "GPT-6-Sol"),
-            ("gpt-6-luna", "GPT-6-Luna"),
-            ("gpt-5.6-luna", "GPT-5.6-Luna"),
-        ],
-    };
-    let model = |(id, name): &(&str, &str)| AiModel {
-        id: (*id).into(),
-        name: (*name).into(),
+    let codex = [
+        ("gpt-6.3-astra", "GPT-6.3-Astra", "성능 최고"),
+        ("gpt-6.2-astra", "GPT-6.2-Astra", "이전 세대"),
+        ("gpt-6.2-sol", "GPT-6.2-Sol", "빠르고 고른 성능"),
+        ("gpt-6.1-terra", "GPT-6.1 Terra", "효율 중심"),
+        ("gpt-6.1-sol", "GPT-6.1-Sol", "이전 세대"),
+        ("gpt-6-astra", "GPT-6-Astra", "이전 세대"),
+        ("gpt-6-sol", "GPT-6-Sol", "예전 모델"),
+        ("gpt-6-luna", "GPT-6-Luna", "가볍고 빠름"),
+        ("gpt-5.6-luna", "GPT-5.6-Luna", "예전 모델"),
+    ];
+    let model = |(id, name, about): (&str, &str, &str)| AiModel {
+        id: id.into(),
+        name: name.into(),
+        about: about.into(),
+        efforts: AiEffort::ALL.into(),
+        effort: Some(AiEffort::Medium),
     };
     AiModels {
-        all: all.iter().map(model).collect(),
-        chosen: None,
+        all: match tool {
+            AiTool::Claude => claude_models(),
+            AiTool::Codex => codex.map(model).into(),
+        },
+        ..AiModels::default()
     }
 }
 
@@ -826,7 +824,8 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
     };
     AiAnswer {
         tool: AiTool::Claude,
-        model: Some("Sonnet".into()),
+        model: Some("Sonnet 5.6".into()),
+        effort: Some(AiEffort::Medium),
         summary: "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.".into(),
         sections: vec![
             section(
@@ -1022,6 +1021,7 @@ struct Inner {
     orders: Vec<Order>,
     rules: Vec<Rule>,
     tickets: Vec<Ticket>,
+    ai_models: HashMap<AiTool, AiModels>,
     next: u64,
     sent: Vec<Command>,
 }
@@ -1311,11 +1311,16 @@ impl Service for SampleService {
             }
             Command::SetAi(settings) => inner.events.push(Event::AiSettings(settings)),
             Command::SetAiModel(tool, id) => {
-                let models = AiModels {
-                    chosen: Some(id),
-                    ..ai_models(tool)
-                };
-                inner.events.push(Event::AiModels(tool, models));
+                let models = inner.ai_models.entry(tool);
+                let models = models.or_insert_with(|| ai_models(tool));
+                models.chosen = Some(id);
+                inner.events.push(Event::AiModels(tool, models.clone()));
+            }
+            Command::SetAiEffort(tool, effort) => {
+                let models = inner.ai_models.entry(tool);
+                let models = models.or_insert_with(|| ai_models(tool));
+                models.chosen_effort = Some(effort);
+                inner.events.push(Event::AiModels(tool, models.clone()));
             }
             Command::CancelAi(_)
             | Command::SaveTossKeys { .. }

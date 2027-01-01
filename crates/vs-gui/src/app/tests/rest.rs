@@ -92,7 +92,7 @@ fn nothing_keeps_the_user_waiting() {
     check("the night", &|hand| hand.click("다크"));
     check("the day", &|hand| hand.click("라이트"));
     check("the models", &|hand| hand.play("enter AI 모델 고르기"));
-    check("another model", &|hand| hand.click("Opus"));
+    check("another model", &|hand| hand.click("Opus 5.6"));
 }
 
 #[test]
@@ -151,11 +151,11 @@ fn without_animations_everything_is_there_at_once() {
     // The bar of the page is there for a while after it has moved.
     let script = "focus AI 모델 고르기; rest; key Enter";
     check("the models", &|hand| hand.play(script));
-    check("another model", &|hand| hand.click("Opus"));
+    check("another model", &|hand| hand.click("Opus 5.6"));
     let script = "open NVDA; answer 9 company NVDA; read company NVDA";
     check("an answer", &|hand| hand.play(script));
     check("its models", &|hand| hand.click("AI 모델 고르기"));
-    check("the one of before", &|hand| hand.click("Sonnet"));
+    check("the one of before", &|hand| hand.click("Sonnet 5.6"));
 }
 
 #[test]

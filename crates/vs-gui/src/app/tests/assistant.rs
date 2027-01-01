@@ -2,7 +2,7 @@
 
 use eframe::egui::accesskit::Toggled;
 use vs_core::rust_decimal::dec;
-use vs_core::{AiAnswer, AiModels, AiSettings, AiTool, OrderPrice, RuleDraft, Trigger};
+use vs_core::{AiAnswer, AiEffort, AiModels, AiSettings, AiTool, OrderPrice, RuleDraft, Trigger};
 
 use super::*;
 
@@ -50,7 +50,7 @@ fn nothing_mentions_it_while_it_is_off() {
 
 #[test]
 fn who_wrote_it_is_always_said() {
-    const CLAUDE: &str = "Claude Sonnet";
+    const CLAUDE: &str = "Claude Sonnet 5.6";
     const CODEX: &str = "Codex GPT-6.3-Astra";
     for (script, name) in [
         (
@@ -72,8 +72,12 @@ fn who_wrote_it_is_always_said() {
         for part in [name, "AI 작성 · ", "틀릴 수 있으며 투자 조언이 아닙니다"] {
             assert!(hand.sees(part), "{part} after {script}");
         }
-        let heard = format!("AI({name}) 작성 · ");
-        assert!(hand.has(&heard), "{script}");
+        // How long it has thought may follow.
+        let heard = [
+            format!("AI({name}) 작성 · "),
+            format!("AI({name}, 추론 보통) 작성 · "),
+        ];
+        assert!(heard.iter().any(|heard| hand.has(heard)), "{script}");
     }
 }
 
@@ -112,26 +116,26 @@ fn the_model_is_chosen_in_the_settings_and_where_there_is_an_answer() {
         let mut hand = Hand::new(World::Sample);
         hand.play(place);
         hand.engine.forget();
-        hand.play("focus AI 모델 고르기, 지금 Sonnet; rest; click AI 모델 고르기; rest");
+        hand.play("focus AI 모델 고르기, 지금 Sonnet 5.6; rest; click AI 모델 고르기; rest");
         assert!(hand.has("다음 답변에 쓸 Claude 모델"), "{place}");
-        assert_eq!(models(&hand), names(&claude, "Sonnet"), "{place}");
-        hand.play("click Opus; rest");
+        assert_eq!(models(&hand), names(&claude, "Sonnet 5.6"), "{place}");
+        hand.play("click Opus 5.6; rest");
         // What is there isn't asked for again.
-        let command = Command::SetAiModel(AiTool::Claude, "opus".into());
+        let command = Command::SetAiModel(AiTool::Claude, "claude-opus-5-6".into());
         assert_eq!(hand.sent(), [command], "{place}");
-        assert!(hand.has("AI 모델 고르기, 지금 Opus"), "{place}");
+        assert!(hand.has("AI 모델 고르기, 지금 Opus 5.6"), "{place}");
         // The keyboard does the same, and what is chosen already changes nothing.
         hand.engine.forget();
         hand.play("enter AI 모델 고르기; rest");
-        assert_eq!(models(&hand), names(&claude, "Opus"), "{place}");
+        assert_eq!(models(&hand), names(&claude, "Opus 5.6"), "{place}");
         for model in &claude.all {
             hand.play("key Tab");
             assert_eq!(hand.focused(), model.name, "{place}");
         }
-        hand.play("enter Opus; rest");
+        hand.play("enter Opus 5.6; rest");
         assert_eq!(models(&hand), [], "{place}");
         assert_eq!(hand.sent(), [], "{place}");
-        assert_eq!(hand.focused(), "AI 모델 고르기, 지금 Opus", "{place}");
+        assert_eq!(hand.focused(), "AI 모델 고르기, 지금 Opus 5.6", "{place}");
     }
 }
 
@@ -139,18 +143,54 @@ fn the_model_is_chosen_in_the_settings_and_where_there_is_an_answer() {
 fn an_answer_keeps_the_name_of_its_model() {
     let mut hand = Hand::new(World::Sample);
     hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");
-    assert!(hand.sees("Claude Sonnet") && !hand.sees("다음부터"));
-    hand.play("click AI 모델 고르기; rest; click Fable; rest");
+    assert!(hand.sees("Claude Sonnet 5.6") && !hand.sees("다음부터"));
+    hand.play("click AI 모델 고르기; rest; click Fable 5.2; rest");
     // Otherwise it would look as if nothing had happened.
-    assert!(hand.sees("Claude Sonnet") && hand.sees("다음부터 Fable"));
-    assert!(hand.has("AI(Claude Sonnet) 작성"));
-    hand.play("click AI 모델 고르기; rest; click Sonnet; rest");
-    assert!(hand.sees("Claude Sonnet") && !hand.sees("다음부터"));
+    assert!(hand.sees("Claude Sonnet 5.6") && hand.sees("다음부터 Fable 5.2"));
+    assert!(hand.has("AI(Claude Sonnet 5.6, 추론 보통) 작성"));
+    hand.play("click AI 모델 고르기; rest; click Sonnet 5.6; rest");
+    assert!(hand.sees("Claude Sonnet 5.6") && !hand.sees("다음부터"));
     // Another tool has other models.
     hand.play("page 설정; enter Codex; rest; page 종목");
-    assert!(hand.sees("Claude Sonnet") && hand.sees("다음부터 Codex GPT-6.3-Astra"));
+    assert!(hand.sees("Claude Sonnet 5.6") && hand.sees("다음부터 Codex GPT-6.3-Astra"));
     hand.play("click AI 모델 고르기; rest");
     assert!(hand.has("다음 답변에 쓸 Codex 모델"));
+}
+
+#[test]
+fn how_long_it_thinks_is_chosen_beside_the_model() {
+    for (place, open) in [
+        (
+            "page 설정; focus 추론 강도 고르기, 지금 보통; rest",
+            "click 추론 강도 고르기, 지금 보통",
+        ),
+        (
+            "open NVDA; answer 9 company NVDA; read company NVDA; run 400",
+            "click AI 모델 고르기",
+        ),
+    ] {
+        let mut hand = Hand::new(World::Sample);
+        hand.play(place);
+        hand.engine.forget();
+        hand.play(open);
+        hand.play("rest; click 매우 높음; rest");
+        let command = Command::SetAiEffort(AiTool::Claude, AiEffort::Xhigh);
+        assert_eq!(hand.sent(), [command], "{place}");
+    }
+}
+
+#[test]
+fn an_answer_tells_how_long_it_has_thought() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; answer 9 company NVDA; read company NVDA; run 400");
+    assert!(hand.sees("Claude Sonnet 5.6, 추론 보통"));
+    hand.play("click AI 모델 고르기; rest; click 높음; rest");
+    assert!(hand.sees("Claude Sonnet 5.6, 추론 보통") && hand.sees("다음부터 추론 높음"));
+    // It stays with the next model, which would think as long as it usually does otherwise.
+    hand.play("click AI 모델 고르기; rest; click Haiku 5.5; rest; page 설정");
+    assert!(hand.has("추론 강도 고르기, 지금 높음"));
+    hand.play("focus AI 모델 고르기, 지금 Haiku 5.5; rest");
+    assert!(hand.sees("가볍고 가장 빠름"));
 }
 
 #[test]
@@ -165,7 +205,7 @@ fn every_tool_has_its_own_model() {
     assert_eq!(hand.sent().last(), Some(&command));
     assert!(hand.has("AI 모델 고르기, 지금 GPT-6-Luna"));
     hand.play("enter Claude; rest");
-    assert!(hand.has("AI 모델 고르기, 지금 Sonnet"));
+    assert!(hand.has("AI 모델 고르기, 지금 Sonnet 5.6"));
     hand.play("enter Codex; rest");
     assert!(hand.has("AI 모델 고르기, 지금 GPT-6-Luna"));
 }
@@ -181,17 +221,18 @@ fn without_models_there_is_nothing_to_choose() {
             all: all[..count].to_vec(),
             // One that is gone. The first one answers.
             chosen: Some("claude-old".into()),
+            chosen_effort: None,
         };
         hand.engine
             .push(vs_core::Event::AiModels(AiTool::Claude, models));
         for page in ["page 종목", "page 설정"] {
             hand.play(page);
             assert_eq!(hand.has("AI 모델 고르기"), is_shown, "{count}, {page}");
-            assert!(!is_shown || hand.has("AI 모델 고르기, 지금 Sonnet"));
+            assert!(!is_shown || hand.has("AI 모델 고르기, 지금 Sonnet 5.6"));
             assert!(!hand.sees("다음부터"));
         }
         hand.play("page 종목");
-        assert!(hand.sees("Claude Sonnet"), "{count}");
+        assert!(hand.sees("Claude Sonnet 5.6"), "{count}");
     }
 }
 
@@ -205,6 +246,7 @@ fn an_answer_without_a_known_model_names_its_tool() {
         asked: crate::now(),
         state: AiState::Done(Box::new(AiAnswer {
             model: None,
+            effort: None,
             ..world::long_answer()
         })),
     }));
@@ -312,7 +354,7 @@ fn a_sentence_only_fills_in_the_form() {
     };
     assert_eq!(symbol, &Symbol::new("NVDA"));
     assert_eq!(text, "200달러까지 떨어지면 1주 사줘");
-    assert!(hand.has("AI(Claude Sonnet)가 아래 양식을 채웠습니다."));
+    assert!(hand.has("AI(Claude Sonnet 5.6)가 아래 양식을 채웠습니다."));
     assert!(!sent.iter().any(|c| matches!(c, Command::CreateRule(_))));
     // It is created by the user, with the same button as always.
     hand.play("click 모의 규칙 만들기; rest");

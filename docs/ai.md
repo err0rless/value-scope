@@ -8,7 +8,13 @@ It explains figures, filings and news, and turns a sentence into a rule form. It
 
 Anthropic forbids other developers to offer a Claude.ai sign-in or to route requests through the plans of their users, and lets a user sign in to the unmodified Claude Code. For one person who runs their own build this is their own use of Claude Code. **Before the app is handed out to others, read the [terms](https://code.claude.com/docs/en/legal-and-compliance) again and ask Anthropic, or offer API keys instead.** OpenAI documents that `codex exec` reuses the sign-in of the tool, and the pages we read say nothing about other apps starting it.
 
-The user chooses the model for each tool. Claude has no list of them, so the app offers the names that always stand for the newest of a kind (`sonnet`, `opus`, `fable`, `haiku`). Codex lists its own with `codex debug models`. Without a choice it is Sonnet, or what Codex prefers.
+The user chooses the model and the effort (how long it thinks) for each tool. Models are exact versions, such as `claude-opus-5-6`, so the screen can say which one answers.
+
+- Claude has no list of its models, so `claude_models` in `vs-core/src/ai.rs` names them. Add a new one there when it comes out. Settings with one of the earlier names (`opus`) move to the version of that time.
+- Codex lists its own with `codex debug models`, with the efforts each of them has and its usual one.
+- Efforts go from `low` to `max`. `ultra` and `persistent` of Codex are for work that goes on by itself and aren't offered.
+- Without a choice it is Sonnet, or what Codex prefers, with the usual effort of the model.
+- Each answer keeps its model and effort. If Claude Code has let another model answer, that one is named.
 
 ## What it may do
 

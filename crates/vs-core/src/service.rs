@@ -63,6 +63,8 @@ pub enum Command {
     /// The [`crate::AiModel::id`] that answers from now on, for one tool. Answered with
     /// [`Event::AiModels`].
     SetAiModel(AiTool, String),
+    /// How long the models of a tool think from now on. Answered the same way.
+    SetAiEffort(AiTool, AiEffort),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

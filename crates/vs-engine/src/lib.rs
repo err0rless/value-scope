@@ -172,7 +172,7 @@ mod tests {
     }
 
     /// What the assistant says about a company, with its newest reports:
-    /// `VS_SEC_CONTACT=… VS_STOCKS=C VS_MODEL=opus cargo test -p vs-engine companies_are -- --ignored --nocapture`
+    /// `VS_SEC_CONTACT=… VS_STOCKS=C VS_MODEL=claude-opus-5-6 cargo test -p vs-engine companies_are -- --ignored --nocapture`
     #[test]
     #[ignore = "uses the internet and the real tools"]
     fn companies_are_explained() {
