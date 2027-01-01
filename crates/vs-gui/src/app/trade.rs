@@ -216,7 +216,8 @@ fn aside(
     let y = rect.center().y;
     chrome::paint_sign(ui.painter(), pos2(rect.left() + 10.0, y), 20.0, is_live);
     let at = pos2(rect.left() + 30.0, y);
-    let room = rect.width() - 130.0;
+    // Without something to press the text has the whole line.
+    let room = rect.width() - if action.is_some() { 130.0 } else { 30.0 };
     let font = theme::semibold(15.0);
     let (end, is_cut) = text::paint_elided(ui, at, room, text, font, theme::text());
     whole_on_hover(response, is_cut, text);
