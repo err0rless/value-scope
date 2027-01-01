@@ -515,27 +515,12 @@ pub fn filings(symbol: &Symbol) -> Vec<Filing> {
         ]
     } else {
         &[
-            (
-                1,
-                FilingKind::Ownership,
-                "Statement of changes in beneficial ownership",
-                false,
-            ),
-            (
-                6,
-                FilingKind::Material,
-                "Current report: entry into a material agreement",
-                true,
-            ),
-            (
-                28,
-                FilingKind::Earnings,
-                "Current report: results of operations",
-                false,
-            ),
-            (31, FilingKind::Periodic, "Quarterly report", false),
-            (122, FilingKind::Periodic, "Quarterly report", false),
-            (214, FilingKind::Periodic, "Annual report", false),
+            (1, FilingKind::Ownership, "임원·주요주주 지분 변동", false),
+            (6, FilingKind::Material, "중요 계약 체결", true),
+            (28, FilingKind::Earnings, "실적 발표", false),
+            (31, FilingKind::Periodic, "분기 보고서", false),
+            (122, FilingKind::Periodic, "분기 보고서", false),
+            (214, FilingKind::Periodic, "연간 보고서", false),
         ]
     };
     rows.iter()
