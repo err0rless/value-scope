@@ -140,6 +140,11 @@ pub const TOUR: &[Stop] = &[
     ),
     ("news", World::Sample, "page 뉴스"),
     (
+        "the headline under the pointer",
+        World::Sample,
+        "page 뉴스; hover [예시] 한국은행, 기준금리 동결… 물가 흐름 지켜보기로; rest",
+    ),
+    (
         "the end of the news",
         World::Extreme,
         "page 뉴스; scroll -99",

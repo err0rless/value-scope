@@ -22,7 +22,7 @@ use crate::format;
 use crate::theme;
 
 /// Rows light up a little outside of their text.
-const ROW_INSET: f32 = 12.0;
+pub const ROW_INSET: f32 = 12.0;
 /// Between two sections below each other.
 pub const SECTION: f32 = 44.0;
 /// The line with the name of a section.

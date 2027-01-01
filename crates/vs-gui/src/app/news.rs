@@ -18,7 +18,7 @@ use crate::ui::glass;
 use crate::ui::inside;
 use crate::ui::page::{self, Grid, SECTION};
 use crate::ui::text;
-use crate::ui::widgets::{Choice, focus_ring, more, more_width, put_tag, words};
+use crate::ui::widgets::{Choice, Touch, focus_ring, more, more_width, put_tag, words};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -204,9 +204,13 @@ fn story(ui: &mut Ui, cx: &mut Cx, grid: &Grid, news: &News) {
     let height = below + summary.as_ref().map_or(0.0, |s| s.size().y + 6.0);
     let rect = Rect::from_min_size(top, vec2(width, height));
     let id = ui.id().with(("story", &news.id));
-    let response = ui.interact(rect, id, Sense::click());
+    let lit = rect.expand2(vec2(page::ROW_INSET, 8.0));
+    let response = ui.interact(lit, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, &news.title));
     ui.allocate_rect(rect, Sense::hover());
+    // It gets lighter like the rows below.
+    let light = Touch::of(ui, &response).light();
+    ui.painter().rect_filled(lit, theme::RADIUS, light);
     ui.painter().galley(top, title, theme::text());
     let y = top.y + line;
     let left = paint_importance(ui, top.x, y, news.importance);
@@ -223,7 +227,7 @@ fn story(ui: &mut Ui, cx: &mut Cx, grid: &Grid, news: &News) {
         ui.painter()
             .galley(top + vec2(0.0, below), summary, theme::text());
     }
-    focus_ring(ui, &response, rect.expand(6.0), 8.0);
+    focus_ring(ui, &response, lit.shrink(1.0), theme::RADIUS);
     open_on_click(cx, response, news);
     if !news.symbols.is_empty() {
         ui.add_space(8.0);
