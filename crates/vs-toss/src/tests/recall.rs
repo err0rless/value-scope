@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use rust_decimal::dec;
+use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
 use vs_core::{Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, Trigger};
 
@@ -98,7 +99,11 @@ fn order_unseen(screen: &Screen, orders: Value) {
 /// The same for a conditional order.
 fn trigger_unseen(screen: &Screen) {
     after_a_look(screen, CONDITIONALS);
-    let mut world = screen.server.world();
+    trigger(&mut screen.server.world());
+}
+
+/// The price reaches the one of the conditional order.
+fn trigger(world: &mut World) {
     world.place("by-rule", at_limit());
     world.conditionals[0]["status"] = json!("ORDERED");
     world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
@@ -371,6 +376,191 @@ fn what_a_rule_has_just_ordered_stays_known_when_it_is_paused_or_deleted() {
     }
 }
 
+enum Way {
+    Pause,
+    Delete,
+    Stop,
+}
+
+/// The price passes while the app deletes a conditional order that it has just seen waiting.
+/// The documents say that the deletion is taken nevertheless, and that the order stays.
+fn race(way: &Way, slowly: Act) -> Screen {
+    let screen = Screen::live();
+    let id = create(&screen, dip("경합"));
+    after_a_look(&screen, CONDITIONALS);
+    let mut world = screen.server.world();
+    world.is_lenient = true;
+    world.trouble("DELETE", CONDITIONALS, slowly, 1);
+    drop(world);
+    screen.send(match way {
+        Way::Pause => Command::SetRuleActive(id, false),
+        Way::Delete => Command::DeleteRule(id),
+        Way::Stop => Command::StopAll,
+    });
+    screen.server.wait("the deletion", |w| deletions(w) > 0);
+    trigger(&mut screen.server.world());
+    screen
+}
+
+fn deletions(world: &World) -> usize {
+    world.seen.iter().filter(|s| s.method == "DELETE").count()
+}
+
+#[test]
+fn what_a_rule_orders_while_it_is_being_deleted_is_found() {
+    for way in [Way::Pause, Way::Delete, Way::Stop] {
+        // Either the deletion is on its way, or the broker has no time for it yet.
+        for slowly in [Act::Wait(Duration::from_millis(100)), Act::Busy("0.1")] {
+            let screen = race(&way, slowly);
+            wait_known(&screen, "경합");
+            screen.wait_rule("경합", RuleState::Done);
+            screen.hear("규칙 실행: '경합': 매수 2주 주문을 보냈습니다");
+            assert_eq!(count(&screen, "규칙이 멈춤"), 0);
+            if let Way::Stop = way {
+                wait_canceled(&screen, "by-rule");
+            } else {
+                screen.rest();
+                assert_eq!(screen.server.world().orders[0].status, "PENDING");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rule_that_orders_right_after_its_registration_isnt_told_as_missed() {
+    let screen = Screen::live();
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut world = screen.server.world();
+    world.trouble("POST", CONDITIONALS, Act::Late(gate.clone()), 1);
+    let slowly = Act::Wait(Duration::from_millis(100));
+    world.trouble("DELETE", CONDITIONALS, slowly, 1);
+    world.is_lenient = true;
+    drop(world);
+    screen.send(Command::CreateRule(dip("바로")));
+    screen
+        .server
+        .wait("the rule", |w| w.conditionals.len() == 1);
+    // The app finds that the price has passed the one of the rule on the way, and takes the rule
+    // back. But the broker has seen the same price.
+    screen
+        .server
+        .world()
+        .prices
+        .insert("AAPL".into(), dec!(189));
+    gate.store(true, Ordering::Relaxed);
+    screen.server.wait("the deletion", |w| deletions(w) > 0);
+    trigger(&mut screen.server.world());
+    wait_known(&screen, "바로");
+    screen.wait_rule("바로", RuleState::Done);
+    // Whoever reads that would buy twice.
+    assert_eq!(count(&screen, "직접 주문해 주세요"), 0);
+}
+
+#[test]
+fn the_search_for_a_last_order_goes_on_after_a_restart() {
+    for way in [Way::Pause, Way::Stop] {
+        let mut screen = race(&way, Act::Wait(Duration::from_millis(100)));
+        // Nobody can look at the orders before the app ends.
+        screen
+            .server
+            .world()
+            .trouble("GET", ORDERS, Act::HangUp, usize::MAX);
+        screen.server.wait("the deletion", is_gone);
+        screen.wait("the end of the deletion", |s| {
+            !s.rule("경합").unwrap().is_registered
+        });
+        screen.stop();
+        screen.server.world().calm();
+        screen.connect();
+        wait_known(&screen, "경합");
+        screen.wait_rule("경합", RuleState::Done);
+        if let Way::Stop = way {
+            wait_canceled(&screen, "by-rule");
+        }
+    }
+}
+
+#[test]
+fn a_last_order_that_the_lists_show_too_late_still_belongs_to_its_rule() {
+    let hidden = |way: &Way| {
+        let screen = race(way, Act::Wait(Duration::from_millis(100)));
+        screen.server.world().hidden.insert("by-rule".into());
+        screen
+    };
+    let late = "'경합': 해제하기 직전에 낸 주문을 뒤늦게 확인했습니다";
+    let screen = hidden(&Way::Stop);
+    screen.hear("해제하기 직전에 주문했는지 몇 초 동안 확인하고, 주문했다면 취소합니다");
+    screen.wait_rule("경합", RuleState::Paused);
+    screen.rest();
+    screen.server.world().hidden.clear();
+    screen.hear(late);
+    wait_known(&screen, "경합");
+    wait_canceled(&screen, "by-rule");
+    screen.wait_rule("경합", RuleState::Done);
+
+    // It is waiting again, and would order the same twice.
+    let screen = hidden(&Way::Pause);
+    screen.wait("the pause", |s| {
+        let rule = s.rule("경합").unwrap();
+        rule.history[0].text.contains("등록을 해제해 멈췄습니다")
+    });
+    let id = screen.seen().rule("경합").unwrap().id.clone();
+    screen.send(Command::SetRuleActive(id, true));
+    screen.wait_rule("경합", RuleState::Watching);
+    screen
+        .server
+        .wait("the rule", |w| w.conditionals.len() == 1);
+    screen.server.world().hidden.clear();
+    screen.hear(late);
+    wait_known(&screen, "경합");
+    screen.server.wait("the deletion", is_gone);
+    screen.hear("규칙이 멈춤: '경합': 해제하기 직전에 낸 주문을 뒤늦게 확인했습니다. 두 번");
+    assert_eq!(screen.server.world().orders[0].status, "PENDING");
+}
+
+#[test]
+fn a_paused_rule_can_be_started_again_within_seconds() {
+    let screen = Screen::live();
+    let id = create(&screen, dip("다시"));
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    screen.wait("the pause", |s| {
+        let rule = s.rule("다시").unwrap();
+        rule.state == RuleState::Paused && rule.history[0].text.contains("멈췄습니다")
+    });
+    // The same that the search for a lost request would take, and a fifth of it.
+    let (search, start) = (screen.pace.second * 120, Instant::now());
+    screen.send(Command::SetRuleActive(id, true));
+    screen.wait_rule("다시", RuleState::Watching);
+    assert!(start.elapsed() < search / 5);
+    assert_eq!(count(&screen, "규칙을 바꾸지 않음"), 0);
+}
+
+/// With five deletions a second, as documented. Without another look the last one of many would
+/// be seconds old.
+#[test]
+fn a_rule_is_looked_at_right_before_its_deletion_even_if_there_are_many() {
+    let screen = Screen::live();
+    for i in 0..12 {
+        let mut draft = dip(&format!("규칙 {i}"));
+        draft.trigger = Trigger::PriceAtMost(dec!(190) - Decimal::from(i));
+        draft.price = OrderPrice::Limit(dec!(170));
+        create(&screen, draft);
+    }
+    screen.server.world().deletions = 5;
+    screen.send(Command::StopAll);
+    screen.server.wait("the deletions", is_gone);
+    let world = screen.server.world();
+    for (i, last) in world.seen.iter().enumerate() {
+        if last.method != "DELETE" {
+            continue;
+        }
+        let mut before = world.seen[..i].iter().rev();
+        let look = before.find(|s| s.method == "GET" && s.path == last.path);
+        let age = last.at - look.unwrap().at;
+        assert!(age < Duration::from_millis(150), "{}: {age:?}", last.path);
+    }
+}
+
 #[test]
 fn a_rule_that_has_just_ordered_isnt_registered_again() {
     let screen = Screen::live();
@@ -450,13 +640,13 @@ fn a_rule_that_went_without_a_last_look_is_followed_in_the_orders() {
         world.trouble("GET", &one, Act::HangUp, usize::MAX);
         drop(world);
         screen.send(Command::SetRuleActive(id, false));
-        screen.hear("규칙 확인 중: '못 봄'");
         if has_ordered {
             wait_known(&screen, "못 봄");
             screen.wait_rule("못 봄", RuleState::Done);
         } else {
-            screen.hear("규칙 확인: '못 봄': 직전에 낸 주문이 없는 것을 확인했습니다");
-            screen.wait_rule("못 봄", RuleState::Paused);
+            let rule = screen.wait_rule("못 봄", RuleState::Paused);
+            let text = &rule.history[0].text;
+            assert!(text.contains("등록을 해제해 멈췄습니다"), "{text}");
         }
     }
 }

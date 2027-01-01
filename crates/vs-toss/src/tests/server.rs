@@ -48,6 +48,7 @@ pub struct Seen {
     pub query: HashMap<String, String>,
     pub account: Option<String>,
     pub body: Value,
+    pub at: Instant,
 }
 
 /// What goes wrong instead of the usual answer.
@@ -129,6 +130,8 @@ pub struct World {
     pub cancels_in: Duration,
     /// Deletes a conditional order although it has ordered. Nobody knows whether the broker does.
     pub is_lenient: bool,
+    /// How many deletions it allows in a second.
+    pub deletions: u32,
     clock: (Time, Instant),
     next: u64,
 }
@@ -182,6 +185,7 @@ impl World {
             hidden: HashSet::new(),
             cancels_in: Duration::from_millis(20),
             is_lenient: false,
+            deletions: 1000,
             clock: (time(EVENING), Instant::now()),
             next: 1,
         }
@@ -1006,6 +1010,7 @@ fn receive(reader: &mut BufReader<TcpStream>) -> Option<(Seen, Option<String>, S
         query,
         account: headers.get("x-tossinvest-account").cloned(),
         body: serde_json::from_str(&body).unwrap_or_default(),
+        at: Instant::now(),
     };
     Some((seen, token, body))
 }
@@ -1079,11 +1084,15 @@ fn respond(
         }
     };
     let date = world.now().to_utc().format("%a, %d %b %Y %H:%M:%S GMT");
+    let limit = match seen.method.as_str() {
+        "DELETE" => world.deletions,
+        _ => 1000,
+    };
     drop(world);
     let body = if status == 204 { String::new() } else { body };
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nDate: {date}\r\n\
-         X-RateLimit-Limit: 1000\r\n{extra}Content-Length: {}\r\n\r\n",
+         X-RateLimit-Limit: {limit}\r\n{extra}Content-Length: {}\r\n\r\n",
         body.len()
     );
     stream.write_all(format!("{head}{body}").as_bytes()).is_ok()

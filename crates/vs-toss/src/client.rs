@@ -430,6 +430,17 @@ impl Client {
 
     /// For what can be done twice without harm: reading, canceling and deleting.
     pub fn repeat(&self, call: &Call, times: u32) -> Result<Value, Failure> {
+        self.repeat_while(call, times, &mut || true)
+    }
+
+    /// The same. `is_wanted` is asked each time when nothing is left to wait for, right before the
+    /// request leaves. If it isn't wanted any more, this ends with [`Failure::Stopped`].
+    pub fn repeat_while(
+        &self,
+        call: &Call,
+        times: u32,
+        is_wanted: &mut dyn FnMut() -> bool,
+    ) -> Result<Value, Failure> {
         let agent = match call.method {
             Method::Get => &self.readers,
             _ => &self.senders,
@@ -440,6 +451,9 @@ impl Client {
         loop {
             let token = self.token()?;
             self.rest(self.limiter.turn(call.group))?;
+            if !is_wanted() {
+                return Err(Failure::Stopped);
+            }
             let failure = match self.exchange(agent, call, &token.0) {
                 Ok(value) => return Ok(value),
                 Err(failure) => failure,

@@ -241,10 +241,15 @@ impl Screen {
         seen.newest(TradeMode::Live).unwrap().clone()
     }
 
+    /// Until a rule is in this state, and until it is known what it has done before.
     #[track_caller]
     pub fn wait_rule(&self, name: &str, state: RuleState) -> Rule {
+        let is_sure = |r: &Rule| {
+            let last = r.history.first();
+            last.is_none_or(|e| !e.text.contains("직전에 주문했는지 확인하고 있습니다"))
+        };
         self.wait(&format!("{name} {state:?}"), |s| {
-            s.rule(name).is_some_and(|r| r.state == state)
+            s.rule(name).is_some_and(|r| r.state == state && is_sure(r))
         });
         self.seen().rule(name).unwrap().clone()
     }

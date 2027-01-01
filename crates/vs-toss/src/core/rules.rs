@@ -17,7 +17,7 @@ use vs_core::{
 
 use super::look::{Look, Purpose};
 use super::market::read_candles;
-use super::recall::{Left, STOPPED, Trace, Undone, Work, undo};
+use super::recall::{Left, STOPPED, TRACING, Trace, Undone, Work, undo};
 use super::trade::{ARRIVAL, new_key};
 use super::{Core, RULES, Task};
 use crate::auto::{
@@ -803,6 +803,12 @@ impl Core {
         let now = self.now();
         if let Some(kept) = self.kept_rule(id) {
             kept.rule.state = state;
+            // If that took only seconds, it doesn't need a line of its own.
+            let history = &mut kept.rule.history;
+            let is_brief = !kept.rule.draft.trigger.is_daily();
+            if is_brief && history.first().is_some_and(|e| e.text == TRACING) {
+                history.remove(0);
+            }
             note(&mut kept.rule, now, why);
         }
         self.forget_rule(id);
@@ -1118,7 +1124,7 @@ impl Core {
     }
 
     /// Takes a rule back that wouldn't do what the user expects any more, and says so.
-    fn give_up(&mut self, id: &str, why: String) {
+    pub(super) fn give_up(&mut self, id: &str, why: String) {
         // Otherwise the next look at the lists finds the same.
         let Some(client) = self.connected_client() else {
             return;
@@ -1133,7 +1139,7 @@ impl Core {
             let was_told = std::mem::replace(&mut kept.is_stuck, matches!(left, Left::Failed(_)));
             match left {
                 Left::Gone => core.let_go(&key, &why),
-                Left::Unclear => note(&mut kept.rule, now, why.clone()),
+                Left::Unclear | Left::Fresh => note(&mut kept.rule, now, why.clone()),
                 // It has ordered in the meantime, and the user hears of that. Or it will be found
                 // again once its run is over.
                 Left::Ended | Left::Ordering => return,
@@ -1222,7 +1228,7 @@ impl Core {
                 let listed: Vec<Listed> = listed.collect();
                 core.follow_rules(account, asked, &listed, &gone, is_whole, false);
                 if listed.iter().any(|l| l.is_ordering && core.is_mine(l)) {
-                    core.settle_for(Task::Conditionals, SOON);
+                    core.hasten(Task::Conditionals, core.setup.pace.second * SOON);
                 }
                 core.registry.conditionals = core.foreign(listed);
                 core.tell_odd();
@@ -1258,7 +1264,7 @@ impl Core {
                 core.follow_guards(account);
                 core.follow_shares(account, asked);
                 if is_working {
-                    core.settle_for(Task::Strategies, SOON);
+                    core.hasten(Task::Strategies, core.setup.pace.second * SOON);
                 }
                 core.registry.strategies = core.foreign(listed);
                 core.tell_odd();
@@ -1326,7 +1332,7 @@ impl Core {
                 continue;
             }
             if self.is_gone(&kept, asked, listed, gone) {
-                self.tell_gone(&kept);
+                self.end_gone(&kept);
             } else if let Some(found) = listed.iter().find(|l| l.remote == *remote) {
                 self.take_state(&kept, found);
                 if let Some(kept) = self.kept_rule(id) {
@@ -1352,7 +1358,27 @@ impl Core {
         }
     }
 
-    /// It isn't at the broker any more, and doesn't protect or buy anything.
+    /// It isn't at the broker any more. A conditional order may have ordered something since
+    /// somebody has looked at it, which has to be known first.
+    fn end_gone(&mut self, kept: &Kept) {
+        let id = kept.rule.id.as_str();
+        if kept.rule.draft.trigger.is_daily() {
+            return self.tell_gone(kept);
+        }
+        self.start_trace(id, None, false);
+        let key = id.to_owned();
+        self.parted.insert(
+            key.clone(),
+            Box::new(move |core, left| {
+                if let (Left::Gone, Some(kept)) = (left, core.kept_rule(&key).cloned()) {
+                    core.tell_gone(&kept);
+                }
+            }),
+        );
+        self.hurry(&[Task::Orders]);
+    }
+
+    /// It doesn't protect or buy anything any more.
     fn tell_gone(&mut self, kept: &Kept) {
         let name = title(&kept.rule.draft);
         if kept.is_unwanted {
@@ -1683,7 +1709,7 @@ impl Core {
         if kept.remote.is_none() {
             return;
         }
-        self.take_rule_back(client, id, move |core, left| {
+        self.remove_rule(client, id, move |core, left| {
             let Some(kept) = core.kept_rule(&key) else {
                 return;
             };

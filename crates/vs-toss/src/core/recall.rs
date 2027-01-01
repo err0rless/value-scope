@@ -23,12 +23,21 @@ use crate::wire::Placed;
 pub const NOT_CANCELED: &str = "주문을 취소하지 못함";
 const NOT_DELETED: &str = "규칙을 해제하지 못함";
 const OFFLINE: &str = "토스증권에 연결되지 않음";
+/// What is said of a rule until it is known what it has done before it went.
+pub const TRACING: &str = "등록이 해제되었습니다. 직전에 주문했는지 확인하고 있습니다.";
 /// Why a rule is paused after a stop.
 pub const STOPPED: &str = "전체 중지로 등록을 해제했습니다.";
 /// How often something is tried while the broker is busy with it.
 const TRIES: u32 = 4;
 /// Seconds until a stop tries again what it couldn't take back.
 const AGAIN: u32 = 30;
+/// Seconds until an order that a conditional order has made just before it was deleted surely is
+/// in the lists. Nothing new comes of it once it is gone.
+const BRIEF: u32 = 5;
+/// Seconds between two looks for it.
+const SOON: u32 = 2;
+/// Seconds by which the clock of this app may differ from the one of the broker.
+const SKEW: i64 = 5;
 /// What the broker says of an order that is canceled.
 const CANCELED: &str = "already-canceled";
 
@@ -72,6 +81,9 @@ impl Undone {
 pub struct Parting {
     pub undone: Undone,
     sight: Sight,
+    /// When a conditional order hadn't ordered anything yet, the last time that somebody has
+    /// looked.
+    seen: Option<Time>,
 }
 
 enum Sight {
@@ -79,7 +91,7 @@ enum Sight {
     None,
     /// A conditional order before its deletion, as nobody can read it afterwards.
     Last(Box<Listed>),
-    /// It wasn't there any more. One that has ordered would be, so it hasn't.
+    /// It wasn't there any more.
     Missing,
     /// What a strategy has done until its deletion.
     Runs(Vec<Run>),
@@ -90,6 +102,7 @@ impl From<Undone> for Parting {
         Self {
             undone,
             sight: Sight::None,
+            seen: None,
         }
     }
 }
@@ -103,7 +116,9 @@ pub enum Left {
     /// It is ordering at this moment, or finding out whether it has to, so it is still there.
     /// What comes of it is in the next lists.
     Ordering,
-    /// It is gone, but it may have ordered something just before. That is looked for.
+    /// It is gone. Within seconds it is known whether it has ordered something just before.
+    Fresh,
+    /// The same, but that takes longer.
     Unclear,
     /// It is still there.
     Failed(Failure),
@@ -122,6 +137,9 @@ pub struct Trace {
     is_sure: bool,
 }
 
+/// What waits until it is known what a rule has done before it went.
+pub type Parted = Box<dyn FnOnce(&mut Core, Left) + Send>;
+
 /// What a stop has tried with something that it couldn't take back at once.
 pub struct Attempt {
     last: Instant,
@@ -139,6 +157,8 @@ pub struct Tally {
     rules: usize,
     failed: Vec<String>,
     notes: Vec<String>,
+    /// How many of the rules may have ordered something just before.
+    fresh: usize,
 }
 
 type Shared = Arc<Mutex<Tally>>;
@@ -147,16 +167,19 @@ fn whole(tally: &Shared) -> MutexGuard<'_, Tally> {
     tally.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Cancels or deletes something. Doing that twice does no harm. `look` comes before every try and
-/// says whether there is no need for it.
+/// Cancels or deletes something. Doing that twice does no harm. `look` comes right before every
+/// request and says whether there is no need for it.
 pub fn undo(client: &Client, call: &Call, mut look: impl FnMut() -> bool) -> Undone {
     let mut tries = 0;
     loop {
-        if look() {
-            return Undone::Done;
-        }
-        let failure = match client.repeat(call, 2) {
+        let mut is_needless = false;
+        let result = client.repeat_while(call, 2, &mut || {
+            is_needless = look();
+            !is_needless
+        });
+        let failure = match result {
             Ok(_) => return Undone::Done,
+            Err(_) if is_needless => return Undone::Done,
             Err(failure) => failure,
         };
         tries += 1;
@@ -176,7 +199,11 @@ fn part(client: &Client, remote: &Remote, account: i64) -> Parting {
         // strategies has to do.
         let runs = client.repeat(&remote.runs(account), 1);
         let sight = runs.map_or(Sight::None, |v| Sight::Runs(read_runs(&v)));
-        return Parting { undone, sight };
+        return Parting {
+            undone,
+            sight,
+            seen: None,
+        };
     }
     let page = remote.page(account);
     // Only once, as the deletion must not wait long for it.
@@ -188,17 +215,25 @@ fn part(client: &Client, remote: &Remote, account: i64) -> Parting {
         Err(failure) if remote.is_missing(&failure) => Sight::Missing,
         Err(_) => Sight::None,
     };
-    let (mut sight, mut tries) = (Sight::None, 0);
+    let (mut sight, mut seen, mut tries) = (Sight::None, None, 0);
     let undone = undo(client, &deletion, || {
         loop {
+            let now = client.now();
             sight = look();
             let Sight::Last(last) = &sight else {
                 return false;
             };
+            if last.is_over() {
+                return true;
+            }
+            if !last.is_ordering {
+                seen = Some(now);
+                return false;
+            }
             tries += 1;
             // Its order has an id in a moment, which nobody could find out without the rule.
-            if !last.is_ordering || tries >= TRIES || client.rest(client.pace.second).is_err() {
-                return last.is_ordering || last.is_over();
+            if tries >= TRIES || client.rest(client.pace.second).is_err() {
+                return true;
             }
         }
     });
@@ -207,12 +242,21 @@ fn part(client: &Client, remote: &Remote, account: i64) -> Parting {
     if let Undone::Over(_) = undone {
         sight = look();
     }
-    Parting { undone, sight }
+    Parting {
+        undone,
+        sight,
+        seen,
+    }
 }
 
 /// Whether an order can be the one that a rule has made just before it went.
 fn is_of(order: &Placed, draft: &RuleDraft, trace: Trace) -> bool {
-    let minute = Duration::minutes(1);
+    // A strategy is worked out for a while. A conditional order makes its order at once, and until
+    // it was deleted.
+    let around = match draft.trigger.is_daily() {
+        true => Duration::minutes(1),
+        false => Duration::seconds(SKEW),
+    };
     let is_price = [draft.price, draft.profit_price()].contains(&order.price);
     let is_size = match order.size {
         // A strategy orders what is possible if not all of it is.
@@ -220,9 +264,9 @@ fn is_of(order: &Placed, draft: &RuleDraft, trace: Trace) -> bool {
         size => size == OrderSize::Shares(draft.quantity),
     };
     let is_new = match (trace.from, trace.day) {
-        (Some(from), _) => order.at >= from - minute,
+        (Some(from), _) => order.at >= from - around,
         (None, Some(_)) => true,
-        (None, None) => order.at >= trace.since - minute * 10,
+        (None, None) => order.at >= trace.since - Duration::minutes(10),
     };
     let day = trading_date(draft.symbol.country(), order.at);
     !order.is_refused_change
@@ -230,7 +274,7 @@ fn is_of(order: &Placed, draft: &RuleDraft, trace: Trace) -> bool {
         && is_price
         && is_size
         && is_new
-        && order.at <= trace.since + minute
+        && order.at <= trace.since + around
         && trace.day.is_none_or(|d| d == day)
 }
 
@@ -359,8 +403,25 @@ impl Core {
     // --- Rules ----------------------------------------------------------------
 
     /// Takes a rule back at the broker and finds out what it has done until then. `then` only
-    /// has to say what the user wants to know about that.
+    /// has to say what the user wants to know about that. It comes once that is clear, or if it
+    /// takes longer.
     pub(super) fn take_rule_back(
+        &mut self,
+        client: Arc<Client>,
+        id: &str,
+        then: impl FnOnce(&mut Self, Left) + Send + 'static,
+    ) {
+        let key = id.to_owned();
+        self.remove_rule(client, id, move |core, left| match left {
+            Left::Fresh => {
+                core.parted.insert(key, Box::new(then));
+            }
+            left => then(core, left),
+        });
+    }
+
+    /// The same, but `then` comes as soon as the broker has answered.
+    pub(super) fn remove_rule(
         &mut self,
         client: Arc<Client>,
         id: &str,
@@ -383,13 +444,19 @@ impl Core {
         });
     }
 
-    fn judge(&mut self, id: &str, Parting { undone, sight }: Parting) -> Left {
+    fn judge(&mut self, id: &str, parting: Parting) -> Left {
+        let Parting {
+            undone,
+            sight,
+            seen,
+        } = parting;
         let now = self.now();
         let grace = self.span(GRACE);
         let Some(kept) = self.kept_rule(id) else {
             return Left::Gone;
         };
         kept.is_leaving = false;
+        kept.idle = seen.or(kept.idle);
         let is_new = kept.since.is_some_and(|since| now - since < grace);
         let kept = kept.clone();
         if !kept.is_waiting() {
@@ -435,52 +502,66 @@ impl Core {
                 }
             }
             (_, _, Undone::Failed(failure)) => Left::Failed(failure),
+            // It waits although there is nothing to delete. As long as it is shown, it is there.
+            (_, Sight::Last(_), Undone::Over(failure)) => Left::Failed(failure),
             // One that was registered a moment ago may not be known everywhere yet.
-            (_, Sight::Missing, Undone::Over(failure)) if is_new => Left::Failed(failure),
-            // Nobody has seen what it has done.
-            (Some(remote), Sight::None, Undone::Over(failure))
-                if matches!(remote, Remote::Strategy(_)) && remote.is_missing(&failure) =>
+            (Some(remote), _, Undone::Over(failure))
+                if is_new && seen.is_none() && remote.is_missing(&failure) =>
             {
-                match is_new {
-                    true => Left::Failed(failure),
-                    false => Left::Gone,
-                }
+                Left::Failed(failure)
             }
-            // That contradicts itself, so nobody knows.
-            (_, Sight::Last(_), Undone::Over(_)) | (_, Sight::None, _) => {
-                self.start_trace(id, None, false)
+            // Nobody knows it any more, so nobody can tell what it has done.
+            (Some(remote @ Remote::Strategy(_)), _, Undone::Over(failure))
+                if remote.is_missing(&failure) =>
+            {
+                Left::Gone
             }
-            _ => Left::Gone,
+            _ => self.start_trace(id, None, false),
         }
     }
 
     /// It is gone, and now it has to be found out whether it has ordered something before.
     pub(super) fn start_trace(&mut self, id: &str, day: Option<NaiveDate>, is_sure: bool) -> Left {
         let now = self.now();
-        if let Some(kept) = self.kept_rule(id) {
-            let before = kept.trace;
-            if before.is_none() {
-                kept.rule.state = RuleState::Paused;
-                let text = "등록을 해제했습니다. 직전에 주문했는지 확인하고 있습니다.";
-                note(&mut kept.rule, now, text);
-            }
-            kept.trace = Some(Trace {
-                from: before.map_or(kept.idle, |t| t.from),
-                since: before.map_or(now, |t| t.since),
-                day,
-                is_sure,
-            });
-            if kept.trace != before {
-                self.keep_rules();
-            }
+        let Some(kept) = self.kept_rule(id) else {
+            return Left::Unclear;
+        };
+        let is_daily = kept.rule.draft.trigger.is_daily();
+        let before = kept.trace;
+        if before.is_none() {
+            kept.rule.state = RuleState::Paused;
+            note(&mut kept.rule, now, TRACING);
         }
-        Left::Unclear
+        kept.trace = Some(Trace {
+            from: before.map_or(kept.idle.or(kept.since), |t| t.from),
+            since: before.map_or(now, |t| t.since),
+            day,
+            is_sure,
+        });
+        if kept.trace != before {
+            self.keep_rules();
+        }
+        match is_daily {
+            true => Left::Unclear,
+            false => Left::Fresh,
+        }
     }
 
     /// It hasn't ordered anything.
     pub(super) fn end_trace(&mut self, kept: &Kept) {
+        let id = &kept.rule.id;
+        if !kept.rule.draft.trigger.is_daily() {
+            self.late.push(kept.clone());
+            if let Some(then) = self.parted.remove(id) {
+                return then(self, Left::Gone);
+            }
+            if kept.is_unwanted {
+                // The stop has told it already.
+                return self.let_go(id, STOPPED);
+            }
+        }
         let why = "직전에 낸 주문이 없는 것을 확인했습니다.";
-        self.end_rule(&kept.rule.id, RuleState::Paused, why);
+        self.end_rule(id, RuleState::Paused, why);
         let text = format!("{}: {why}", title(&kept.rule.draft));
         self.inform("규칙 확인", &text);
     }
@@ -504,14 +585,20 @@ impl Core {
                             드립니다.";
                 self.inform("규칙 확인 중", &format!("{name}: {text}"));
             }
-            Left::Gone | Left::Ended => {}
+            Left::Gone | Left::Ended | Left::Fresh => {}
         }
     }
 
     /// Looks in the lists of orders for what rules have ordered just before they went.
-    pub(super) fn find_traces(&mut self, asked: Time, is_whole: bool, all: &[Placed]) {
+    pub(super) fn find_traces(
+        &mut self,
+        account: i64,
+        asked: Time,
+        is_whole: bool,
+        all: &[Placed],
+    ) {
         let mine = self.kept.iter();
-        let mine = mine.filter(|k| Some(k.account) == self.account && k.trace.is_some());
+        let mine = mine.filter(|k| k.account == account && k.trace.is_some());
         for kept in mine.cloned().collect::<Vec<_>>() {
             let Some(trace) = kept.trace else { continue };
             let draft = &kept.rule.draft;
@@ -525,6 +612,10 @@ impl Core {
             {
                 continue;
             }
+            let limit = self.span(match draft.trigger.is_daily() {
+                true => ARRIVAL,
+                false => BRIEF,
+            });
             let free = all.iter().filter(|o| self.journal.of(&o.id).is_none());
             let found: Vec<&Placed> = free.filter(|o| is_of(o, draft, trace)).collect();
             let (id, name) = (kept.rule.id.as_str(), title(draft));
@@ -534,14 +625,24 @@ impl Core {
                     self.adopt_orders(&kept, order.price, std::slice::from_ref(&order.id));
                     self.tell_ordered(&kept, 1);
                 }
-                [] if !is_whole || asked - trace.since < self.span(ARRIVAL) => {}
+                [] if !is_whole || asked - trace.since < limit => {
+                    if !draft.trigger.is_daily() {
+                        let left = (trace.since + limit - self.now()).to_std();
+                        let soon = self.setup.pace.second * SOON;
+                        self.hasten(Task::Orders, soon.min(left.unwrap_or(soon)));
+                    }
+                    continue;
+                }
                 [] if trace.is_sure => {
                     let why = "조건을 충족했지만 주문을 찾지 못했습니다. 토스증권 앱에서 확인해 \
                                주세요.";
                     self.end_rule(id, RuleState::Failed, why);
                     self.problem("규칙 실행 실패", &format!("{name}: {why}"));
                 }
-                [] => self.end_trace(&kept),
+                [] => {
+                    self.end_trace(&kept);
+                    continue;
+                }
                 _ => {
                     let why = format!(
                         "직전에 낸 것으로 보이는 주문이 {}건이라 어느 것이 이 규칙의 주문인지 알 \
@@ -552,6 +653,53 @@ impl Core {
                     self.problem("규칙 확인", &format!("{name}: {why}"));
                 }
             }
+            if let Some(then) = self.parted.remove(id) {
+                then(self, Left::Ended);
+            }
+        }
+        self.find_late(account, asked, all);
+    }
+
+    /// The lists may be further behind than usual. So an order that a rule has made just before it
+    /// went is still taken for that if it only turns up after the user was told that there is none.
+    fn find_late(&mut self, account: i64, asked: Time, all: &[Placed]) {
+        let limit = self.span(ARRIVAL);
+        for kept in std::mem::take(&mut self.late) {
+            let Some(trace) = kept.trace else { continue };
+            if kept.account != account {
+                self.late.push(kept);
+                continue;
+            }
+            let (id, draft) = (kept.rule.id.as_str(), &kept.rule.draft);
+            let mut free = all.iter().filter(|o| self.journal.of(&o.id).is_none());
+            let Some(order) = free.find(|o| is_of(o, draft, trace)) else {
+                if asked - trace.since < limit {
+                    self.late.push(kept);
+                }
+                continue;
+            };
+            let now = self.kept_rule(id).cloned();
+            let is_changing = |k: &Kept| {
+                let is_starting = k.rule.state == RuleState::Watching && k.remote.is_none();
+                is_starting || k.is_leaving || k.trace.is_some()
+            };
+            if now.as_ref().is_some_and(is_changing) {
+                // It is on its way to the broker or back. The next look finds the order again.
+                self.late.push(kept);
+                continue;
+            }
+            self.adopt_orders(&kept, order.price, std::slice::from_ref(&order.id));
+            let why = "해제하기 직전에 낸 주문을 뒤늦게 확인했습니다.";
+            match now.map(|k| k.rule.state) {
+                // It was started again and would order twice.
+                Some(RuleState::Watching) => {
+                    self.give_up(id, format!("{why} 두 번 주문하지 않도록 해제했습니다."));
+                }
+                Some(RuleState::Paused) => self.end_rule(id, RuleState::Done, why),
+                _ => {}
+            }
+            let text = format!("{}: {why} 주문 내역을 확인해 주세요.", title(draft));
+            self.problem("규칙 실행", &text);
         }
     }
 
@@ -572,7 +720,7 @@ impl Core {
             whole(tally).left += 1;
         }
         let key = id.to_owned();
-        self.take_rule_back(client, id, move |core, left| {
+        self.remove_rule(client, id, move |core, left| {
             let attempt = core.attempts.get_mut(&key);
             let was_told = attempt.is_some_and(|a| {
                 std::mem::replace(&mut a.is_told, matches!(left, Left::Failed(_)))
@@ -583,6 +731,10 @@ impl Core {
             if let Some(tally) = tally {
                 return core.count(&tally, |tally| match &left {
                     Left::Gone => tally.rules += 1,
+                    Left::Fresh => {
+                        tally.rules += 1;
+                        tally.fresh += 1;
+                    }
                     Left::Ended => tally.notes.push(format!(
                         "{text}은(는) 이미 끝났습니다. 낸 주문이 열려 있으면 취소합니다."
                     )),
@@ -599,7 +751,7 @@ impl Core {
                 });
             }
             match &left {
-                Left::Gone => {
+                Left::Gone | Left::Fresh => {
                     let text = format!("{name}: 전체 중지 때 해제하지 못한 규칙을 해제했습니다.");
                     core.inform("규칙 해제", &text);
                 }
@@ -631,6 +783,9 @@ impl Core {
             self.problem("저장하지 못함", why);
         }
         for kept in self.kept.iter_mut().filter(|k| k.is_open()) {
+            kept.is_unwanted = true;
+        }
+        for kept in &mut self.late {
             kept.is_unwanted = true;
         }
         self.keep_rules();
@@ -742,6 +897,9 @@ impl Core {
         }
         if tally.rules > 0 {
             text += &format!(" 토스증권에 등록한 규칙 {}개를 해제했습니다.", tally.rules);
+        }
+        if tally.fresh > 0 {
+            text += " 해제하기 직전에 주문했는지 몇 초 동안 확인하고, 주문했다면 취소합니다.";
         }
         for note in &tally.notes {
             text += &format!(" {note}");

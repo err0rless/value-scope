@@ -35,7 +35,7 @@ use crate::paper::Ledger;
 use crate::socket::{News, Socket, Topics};
 
 use self::market::Market;
-use self::recall::{Attempt, Parting, Undone};
+use self::recall::{Attempt, Parted, Parting, Undone};
 use self::rules::{Kept, Registry};
 use self::trade::{Desk, Real};
 
@@ -308,6 +308,10 @@ pub struct Core {
     halts: Arc<AtomicU64>,
     /// What a stop has tried, by the key of an order or the id of a rule.
     attempts: HashMap<String, Attempt>,
+    /// What comes after a rule has gone, by its id, once it is known what it has ordered before.
+    parted: HashMap<String, Parted>,
+    /// Rules that have gone a moment ago without an order, as far as the lists could tell.
+    late: Vec<Kept>,
     /// The user has stopped everything since the start, or was told that an earlier stop goes on.
     knows_stop: bool,
     /// Orders, rules and cancellations on their way to the broker.
@@ -362,6 +366,8 @@ impl Core {
             registry: Registry::default(),
             halts: Arc::default(),
             attempts: HashMap::new(),
+            parted: HashMap::new(),
+            late: Vec::new(),
             knows_stop: false,
             sending: 0,
             doubts: HashMap::new(),
@@ -597,6 +603,13 @@ impl Core {
             plan.due = Instant::now();
             plan.is_again = plan.is_busy;
             plan.failures = 0;
+        }
+    }
+
+    /// Does this after so much time if it isn't due before.
+    fn hasten(&mut self, task: Task, wait: Duration) {
+        if let Some(plan) = self.tasks.get_mut(&task) {
+            plan.due = plan.due.min(Instant::now() + wait);
         }
     }
 

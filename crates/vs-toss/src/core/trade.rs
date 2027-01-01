@@ -804,11 +804,11 @@ impl Core {
         self.ask(
             Task::Orders,
             move |client| read_lists(client, account, (from, asked), &wanted),
-            move |core, lists| core.take_orders(asked, lists),
+            move |core, lists| core.take_orders(account, asked, lists),
         );
     }
 
-    fn take_orders(&mut self, asked: Time, lists: Lists) {
+    fn take_orders(&mut self, account: i64, asked: Time, lists: Lists) {
         let mut all = lists.closed;
         let single = lists.single.iter().filter_map(|(_, order)| order.clone());
         for order in lists.open.into_iter().chain(single) {
@@ -824,7 +824,7 @@ impl Core {
             single.map(|(id, _)| id).collect()
         };
         self.end_orders(asked, &all, &gone);
-        self.find_traces(asked, lists.is_whole, &all);
+        self.find_traces(account, asked, lists.is_whole, &all);
         // A rule may have made it, and only the rule can tell.
         let is_new = |o: &&Placed| {
             let mut known = self.real.orders.iter();
