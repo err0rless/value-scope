@@ -56,6 +56,8 @@ const LAST_WAIT: Duration = Duration::from_millis(1500);
 const CALM: Duration = Duration::from_millis(50);
 /// A longer pause between two looks at the clock means that the computer has slept.
 const SLEEP: Duration = Duration::from_secs(20);
+/// Seconds after which the screen hears of an account again in which nothing has changed.
+const RENEWAL: u32 = 30;
 
 pub struct Setup {
     pub dir: PathBuf,
@@ -821,7 +823,7 @@ impl Core {
         }
         if std::mem::take(&mut self.stale.real)
             && let Some(portfolio) = self.real_portfolio()
-            && !is_same(self.shown.real.as_ref(), &portfolio)
+            && !self.is_told(self.shown.real.as_ref(), &portfolio)
         {
             self.shown.real = Some(portfolio.clone());
             self.tell(Event::Portfolio(portfolio));
@@ -830,11 +832,22 @@ impl Core {
         if self.stale.paper && !self.expects_account() {
             self.stale.paper = false;
             let portfolio = self.paper_portfolio();
-            if !is_same(self.shown.paper.as_ref(), &portfolio) {
+            if !self.is_told(self.shown.paper.as_ref(), &portfolio) {
                 self.shown.paper = Some(portfolio.clone());
                 self.tell(Event::Portfolio(portfolio));
             }
         }
+    }
+
+    /// Whether the screen has the same already, or only a little older. It says how old the
+    /// amounts are, so it has to hear of them now and then even if they stay as they are.
+    fn is_told(&self, old: Option<&Portfolio>, new: &Portfolio) -> bool {
+        let most = self.setup.pace.second * RENEWAL;
+        let is_recent = |old: &Portfolio| match (old.at, new.at) {
+            (Some(old), Some(new)) => (new - old).to_std().is_ok_and(|age| age < most),
+            (old, new) => old == new,
+        };
+        old.is_some_and(is_recent) && is_same(old, new)
     }
 
     fn expects_account(&self) -> bool {

@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use rust_decimal::{Decimal, dec};
 use serde_json::json;
 use vs_core::{
     Command, Country, Event, FilingKind, INDICATORS, Interval, Origin, ReasonKind, Session, Store,
+    Time, TradeMode,
 };
 
 use super::screen::{Screen, symbol, won};
@@ -535,4 +537,55 @@ fn asking_for_new_data_asks_for_everything_that_is_shown() {
     // Nothing goes dark meanwhile.
     let log = &screen.seen().log;
     assert!(!log.iter().any(|e| matches!(e, Event::NoAccount)));
+}
+
+const HOLDINGS: &str = "/api/v1/holdings";
+
+/// When the real account was told, by what it says itself.
+fn told(screen: &Screen) -> Vec<Time> {
+    let seen = screen.seen();
+    let all = seen.log.iter().filter_map(|e| match e {
+        Event::Portfolio(p) if p.mode == TradeMode::Live => p.at,
+        _ => None,
+    });
+    all.collect()
+}
+
+#[test]
+fn an_account_in_which_nothing_changes_doesnt_look_old() {
+    let screen = Screen::connected();
+    screen.rest();
+    let count = || told(&screen).len();
+    let before = (count(), asked(&screen, HOLDINGS).len());
+    let start = Instant::now();
+    while count() < before.0 + 3 {
+        assert!(start.elapsed() < Duration::from_secs(10), "it isn't told");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // But not every time that the broker is asked.
+    let asked = asked(&screen, HOLDINGS).len() - before.1;
+    assert!(asked > 6, "asked {asked} times");
+}
+
+#[test]
+fn asking_for_new_data_tells_how_new_the_account_is() {
+    let mut screen = Screen::off();
+    // So slow that nothing is told again by itself.
+    screen.pace.second = Duration::from_secs(1);
+    screen.connect();
+    let before = *told(&screen).last().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    screen.send(Command::Refresh);
+    let is_newer = |s: &super::screen::Seen| {
+        let real = s.store.account_portfolio.as_ref();
+        real.and_then(|p| p.at).is_some_and(|at| at > before)
+    };
+    screen.wait("the same amounts, but new", is_newer);
+
+    let refusal = json!({"error": {"code": "internal", "message": "no"}});
+    let mut world = screen.server.world();
+    world.trouble("GET", HOLDINGS, Act::Say(400, refusal), 1);
+    drop(world);
+    screen.send(Command::Refresh);
+    screen.hear("계좌를 새로 고치지 못함");
 }

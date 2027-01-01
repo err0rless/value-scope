@@ -673,6 +673,8 @@ impl Core {
                 }
                 self.market.notices.clear();
                 self.market.baseless.clear();
+                self.real.is_awaited = self.account.is_some();
+                self.shown.paper = None;
                 self.hurry(&Task::SHOWN);
             }
             Phase::Connecting | Phase::Down => self.hurry(&[Task::Probe]),
@@ -803,6 +805,8 @@ impl Core {
                     core.see(&price.symbol, price.price, price.at);
                 }
                 core.check_sides(asked, &found);
+                // What is held may be worth the same as before, but that is known anew.
+                core.stale.paper |= !found.is_empty();
             },
         );
     }

@@ -74,6 +74,8 @@ impl Desk {
 pub struct Real {
     /// The holdings were asked for, with or without success.
     pub is_known: bool,
+    /// The user has asked for them and waits for an answer, be it the same as before.
+    pub is_awaited: bool,
     /// As they arrived, because the cash and the rate come on their own.
     holdings: Option<(Value, Time)>,
     held: Vec<Symbol>,
@@ -694,9 +696,13 @@ impl Core {
             move |client| client.read(&call),
             |core, result| {
                 core.real.is_known = true;
+                let is_awaited = std::mem::take(&mut core.real.is_awaited);
                 match result {
                     Ok(holdings) => {
                         core.settle(Task::Holdings);
+                        if is_awaited {
+                            core.shown.real = None;
+                        }
                         let symbols = holdings.list("items").iter();
                         let symbols = symbols.filter_map(|i| i.text("symbol"));
                         core.real.held = symbols.map(Symbol::new).collect();
@@ -705,7 +711,13 @@ impl Core {
                         // They have names and charts as well.
                         core.hurry_new(&[Task::Listings, Task::Charts]);
                     }
-                    Err(failure) => core.fail(Task::Holdings, &failure),
+                    Err(failure) => {
+                        // Everything else that is wrong shows at the connection.
+                        if is_awaited && !failure.is_general() {
+                            core.problem("계좌를 새로 고치지 못함", &failure.text());
+                        }
+                        core.fail(Task::Holdings, &failure);
+                    }
                 }
             },
         );
