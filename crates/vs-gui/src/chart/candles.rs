@@ -7,10 +7,10 @@ use eframe::egui::{
     Align2, Color32, CornerRadius, CursorIcon, Galley, Key, Mesh, Painter, Pos2, Rect, Response,
     Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::chrono::{Datelike, NaiveDate, Timelike};
+use vs_core::chrono::{Datelike, Duration, NaiveDate, Timelike};
 use vs_core::{Candle, Currency, Decimal, Interval, Symbol, Time};
 
-use super::{Scale, dashed, step};
+use super::{Scale, curve, dashed, places, step};
 use crate::format;
 use crate::theme;
 use crate::ui::motion::{self, Spring};
@@ -44,6 +44,15 @@ pub enum Range {
     Quarter,
     Half,
     Year,
+    /// As many [`years`] as there are.
+    Years,
+}
+
+/// How many whole years these days go back, five at most. A few days may be missing.
+pub fn years(days: &[Candle]) -> i64 {
+    let ends = days.first().zip(days.last());
+    let time = ends.map_or(0, |(first, last)| (last.at - first.at).num_days());
+    ((time + 10) / 365).min(5)
 }
 
 impl Range {
@@ -70,6 +79,11 @@ impl Range {
             Self::Quarter => 63,
             Self::Half => 126,
             Self::Year => 252,
+            Self::Years => {
+                let time = Duration::days(365 * years(candles).max(1));
+                let start = candles.last().map(|c| c.at - time);
+                candles.iter().filter(|c| Some(c.at) >= start).count()
+            }
         }
     }
 }
@@ -186,6 +200,8 @@ const VOLUME: f32 = 0.17;
 const SMALL: f32 = 13.0;
 /// Shares of a candle move in steps this small.
 const FINE: f32 = 16.0;
+/// Nobody can tell one from the next one below that width. A line says more.
+const THINNEST: f32 = 2.0;
 
 impl Chart {
     pub fn interval(&self) -> Interval {
@@ -234,11 +250,13 @@ impl Chart {
             let is_other = known.is_none_or(|k| {
                 k.symbol != key.symbol || k.interval != key.interval || k.count == 0
             });
-            // New candles move the view along if it shows the latest ones.
+            // New candles move the view along, and what was chosen gets all of its own.
             let more = known.map_or(0, |k| key.count as i64 - k.count as i64);
             if is_other {
                 self.reset(subject.candles);
                 self.scale = None;
+            } else if more != 0 && !self.is_moved {
+                self.reset(subject.candles);
             } else if more != 0 {
                 self.right = (self.right + more as f32).max(1.0);
             }
@@ -281,20 +299,24 @@ impl Chart {
         let wanted = fitting(&series.bars[seen.clone()]);
         let scale = self.scale.get_or_insert(Scale::at(wanted));
         scale.follow(ui, wanted);
+        let is_far = view.width() < THINNEST;
         let drawing = Drawing {
             ui,
             view,
             series,
             seen,
             ends: scale.ends,
+            far: motion::on(ui.ctx(), id.with("far"), is_far, Spring::QUICK),
             subject,
             interval: self.range.interval(),
         };
         drawing.grid(drawing.pointer_price(&response, is_held));
         let pointed = drawing.pointed(&response).filter(|_| !is_held);
         drawing.dates(pointed.map(|index| drawing.date_label(index).0));
+        drawing.volumes();
         drawing.candles();
         drawing.averages(self.averages);
+        drawing.closes();
         let price = subject.candles.last().map(|c| c.close);
         drawing.lines(price);
         let pointed = drawing.pointer(&response, is_held);
@@ -432,6 +454,8 @@ struct Drawing<'a> {
     series: &'a Series,
     seen: std::ops::Range<usize>,
     ends: [f64; 2],
+    /// 1 when it is so much of the past that a line stands for the candles.
+    far: f32,
     subject: &'a Subject<'a>,
     interval: Interval,
 }
@@ -537,9 +561,9 @@ impl Drawing<'_> {
             let at = pos2(plot.right() + AXIS, y);
             if y > plot.top() + 6.0 && !is_covered(y) {
                 // Whole steps need no places.
-                let text = match step >= 1.0 {
-                    true => format::number(Decimal::from_f64_retain(price).unwrap_or_default(), 0),
-                    false => self.label(price),
+                let text = match places(step) {
+                    0 => format::number(Decimal::from_f64_retain(price).unwrap_or_default(), 0),
+                    _ => self.label(price),
                 };
                 let (size, room) = (SMALL, AXIS - 8.0);
                 let galley = text::fitted_number(self.ui, &text, theme::regular, size, 10.0, room);
@@ -557,10 +581,11 @@ impl Drawing<'_> {
         let mut last = f32::NEG_INFINITY;
         let y = self.foot();
         let end = (plot.right() + AXIS - self.subject.taken).min(plot.right() + 8.0);
+        let months = self.months();
         for i in self.seen.clone() {
             let at = bars[i].at;
             let before = i.checked_sub(1).map(|i| bars[i].at);
-            let Some(text) = self.date_mark(before, at) else {
+            let Some(text) = self.date_mark(before, at, months) else {
                 continue;
             };
             let x = self.view.x(i);
@@ -579,18 +604,28 @@ impl Drawing<'_> {
         }
     }
 
-    fn date_mark(&self, before: Option<Time>, at: Time) -> Option<String> {
+    /// Every how many months one has a name.
+    fn months(&self) -> u32 {
+        let bars = &self.series.bars[self.seen.clone()];
+        let ends = bars.first().zip(bars.last());
+        let days = ends.map_or(0, |(first, last)| (last.at - first.at).num_days());
+        let width = bars.len() as f32 * self.view.width();
+        curve::every(width * 30.0 / days.max(1) as f32)
+    }
+
+    fn date_mark(&self, before: Option<Time>, at: Time, months: u32) -> Option<String> {
         match self.interval {
             Interval::Day => {
                 let before = before?;
                 if before.month() == at.month() && before.year() == at.year() {
                     return None;
                 }
-                Some(if before.year() == at.year() {
+                let text = if before.year() == at.year() {
                     format!("{}월", at.month())
                 } else {
                     format!("{}년", at.year())
-                })
+                };
+                at.month0().is_multiple_of(months).then_some(text)
             }
             Interval::Minute => {
                 let before = before?;
@@ -612,21 +647,74 @@ impl Drawing<'_> {
         }
     }
 
-    fn candles(&self) {
+    /// Below the candles, where there is room for it. Of many days a column is their average.
+    fn volumes(&self) {
         let (plot, width) = (self.view.plot, self.view.width());
-        let painter = self.painter();
-        let has_volume = self.subject.has_volume;
+        if !self.subject.has_volume {
+            return;
+        }
+        let scale = self.ui.pixels_per_point();
+        let round = |v: f32| v.round_to_pixels(scale);
+        let many = (THINNEST / width).ceil().max(1.0) as usize;
+        // The same days stay together while the chart moves.
+        let start = self.seen.start / many * many;
+        let all = &self.series.bars[start..self.seen.end];
+        let volumes = all.chunks(many).map(|bars| {
+            let sum: f64 = bars.iter().map(|bar| bar.volume).sum();
+            sum / bars.len() as f64
+        });
+        let volumes: Vec<f64> = volumes.collect();
+        let loudest = volumes.iter().copied().fold(0.0, f64::max);
+        if loudest <= 0.0 {
+            return;
+        }
+        let room = self.volume() - 8.0;
+        let body = (width * many as f32 * 0.62).clamp(1.0 / scale, 24.0);
+        let mut mesh = Mesh::default();
+        for (i, volume) in volumes.into_iter().enumerate() {
+            let middle = (start + i * many) as f32 + (many - 1) as f32 / 2.0;
+            let x = plot.right() - (self.view.right - middle - 0.5) * width;
+            let left = round(x - body / 2.0);
+            let right = round(x + body / 2.0).max(left + 1.0 / scale);
+            let height = ((volume / loudest) as f32 * room).max(1.0 / scale);
+            let top = round(plot.bottom() - height);
+            let place = Rect::from_x_y_ranges(left..=right, top..=plot.bottom());
+            // The candle above it says which way the price went.
+            mesh.add_colored_rect(place, theme::thin(0x2c));
+        }
+        self.painter().add(Shape::mesh(mesh));
+    }
+
+    /// What is left of the candles of so much time: a line through their last prices.
+    fn closes(&self) {
+        if self.far <= 0.0 {
+            return;
+        }
+        let bars = &self.series.bars;
+        // One more on each side, so the line goes on to the edges.
+        let start = self.seen.start.saturating_sub(1);
+        let end = (self.seen.end + 1).min(bars.len());
+        let at = |i: usize| pos2(self.view.x(i), self.y(bars[i].close));
+        let points: Vec<Pos2> = (start..end).map(at).collect();
+        let mut painter = self.painter();
+        painter.multiply_opacity(self.far);
+        painter.add(Shape::line(points, Stroke::new(1.6, theme::text())));
+    }
+
+    fn candles(&self) {
+        if self.far >= 1.0 {
+            return;
+        }
+        let width = self.view.width();
         let bars = &self.series.bars[self.seen.clone()];
-        let loudest = bars.iter().fold(0.0, |most: f64, b| most.max(b.volume));
         let pixel = 1.0 / self.ui.pixels_per_point();
         let body = (width * 0.62).clamp(pixel, 24.0);
         let wick = pixel.max((width * 0.1).min(1.5));
         let mut mesh = Mesh::default();
-        mesh.reserve_triangles(bars.len() * 6);
-        mesh.reserve_vertices(bars.len() * 12);
+        mesh.reserve_triangles(bars.len() * 4);
+        mesh.reserve_vertices(bars.len() * 8);
         let scale = self.ui.pixels_per_point();
         let round = |v: f32| v.round_to_pixels(scale);
-        let room = self.volume() - 8.0;
         for (i, bar) in self.seen.clone().zip(bars) {
             let x = self.view.x(i);
             let is_up = bar.close >= bar.open;
@@ -635,17 +723,9 @@ impl Drawing<'_> {
             } else {
                 theme::down_mark()
             };
+            let color = color.gamma_multiply(1.0 - self.far);
             let left = round(x - body / 2.0);
             let right = round(x + body / 2.0).max(left + pixel);
-            if has_volume && loudest > 0.0 {
-                let height = ((bar.volume / loudest) as f32 * room).max(pixel);
-                let place = Rect::from_x_y_ranges(
-                    left..=right,
-                    round(plot.bottom() - height)..=plot.bottom(),
-                );
-                // The candle above it says which way the price went.
-                mesh.add_colored_rect(place, theme::thin(0x2c));
-            }
             let middle = (left + right) / 2.0;
             let thin = Rect::from_x_y_ranges(
                 round(middle - wick / 2.0)..=round(middle - wick / 2.0) + wick,
@@ -660,7 +740,7 @@ impl Drawing<'_> {
             let place = Rect::from_x_y_ranges(left..=right, top..=round(bottom).max(top + pixel));
             mesh.add_colored_rect(place, color);
         }
-        painter.add(Shape::mesh(mesh));
+        self.painter().add(Shape::mesh(mesh));
     }
 
     fn averages(&self, shown: [bool; 4]) {
@@ -731,6 +811,12 @@ impl Drawing<'_> {
         if let Some((price, y)) = now {
             let text = format::price(self.subject.currency, price);
             self.axis_label(y, &text, None);
+            let x = self.view.x(self.series.bars.len() - 1);
+            if self.far > 0.0 && plot.x_range().contains(x) {
+                let mut painter = self.ui.painter().clone();
+                painter.multiply_opacity(self.far);
+                curve::dot(&painter, pos2(x, y));
+            }
         }
     }
 
@@ -908,6 +994,19 @@ mod tests {
         assert!((series.averages[0][4].unwrap() - expected).abs() < 1e-6);
         let expected = series.bars[80..200].iter().map(|b| b.close).sum::<f64>() / 120.0;
         assert!((series.averages[3][199].unwrap() - expected).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_longer_past_has_whole_years() {
+        let mut days = sample::candles(&Symbol::new("005930"), Interval::Day);
+        // There is one for every day, and a few of them may be missing.
+        let newest = |count: usize| years(&days[days.len() - count..]);
+        assert_eq!([0, 1, 300, 360, 725, 1300].map(newest), [0, 0, 0, 1, 2, 3]);
+        assert_eq!(Range::Years.count(&days), 3 * 365 + 1);
+        // All there is, if that is less than one.
+        assert_eq!(Range::Years.count(&days[1200..]), 100);
+        days[0].at -= Duration::days(4000);
+        assert_eq!(years(&days), 5);
     }
 
     #[test]

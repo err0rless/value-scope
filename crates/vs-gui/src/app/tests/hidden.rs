@@ -251,7 +251,12 @@ fn nothing_tells_how_much_there_is() {
 #[test]
 fn what_is_hidden_is_there_before_and_afterwards() {
     for world in [World::Sample, World::Live] {
-        for (script, least) in [("page 홈", 20), ("open AAPL", 4), ("page 매매", 8)] {
+        for (script, least) in [
+            ("page 홈", 20),
+            ("open AAPL", 3),
+            ("page 매매", 8),
+            ("trade AAPL", 8),
+        ] {
             let mut hand = Hand::new(world);
             hand.play(script);
             let amounts = hand.amounts();
@@ -348,7 +353,7 @@ fn what_has_to_be_confirmed_can_be_read() {
 fn what_is_being_ordered_can_be_read() {
     let mut hand = Hand::new(World::Sample);
     hand.arrange(hidden());
-    hand.play("open AAPL; click 매도; rest");
+    hand.play("trade AAPL; click 매도; rest");
     hand.click("보유 수량의 50%");
     hand.rest();
     assert!(
@@ -359,7 +364,14 @@ fn what_is_being_ordered_can_be_read() {
     let texts = hand.texts();
     assert!(texts.iter().any(|text| text.starts_with("$1,388.52")));
     // But not what there is of it.
-    assert!(hand.has("보유 숨김"));
+    let amounts = hand.amounts();
+    assert_eq!(telling(texts, &amounts), [""; 0]);
+    let words = hand.words();
+    let (_, held) = words.iter().find(|(text, _)| text == "보유").unwrap();
+    let mut beside = words.iter().filter(|(_, at)| at.y == held.y);
+    assert!(beside.any(|(text, _)| text == own::MASK));
+    hand.play("open AAPL");
+    assert!(hand.has("내 보유 숨김"));
 }
 
 #[test]
@@ -407,7 +419,7 @@ fn the_keys_work_everywhere_and_change_nothing_else() {
     for script in [
         "page 홈",
         "open AAPL",
-        "click 수량; text 3",
+        "trade AAPL; click 수량; text 3",
         "page 매매",
         "page 시장",
         "page 뉴스",

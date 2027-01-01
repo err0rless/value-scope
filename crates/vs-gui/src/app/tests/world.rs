@@ -361,6 +361,12 @@ fn live() -> Vec<Event> {
     events
 }
 
+/// What the source says about a stock that isn't a company.
+pub fn fund(symbol: &Symbol) -> Event {
+    let why = "ETF는 기업이 아니라서 재무제표가 없습니다.";
+    Event::NoFundamentals(symbol.clone(), why.into())
+}
+
 /// In an account that can be chosen, and in one of other keys.
 pub fn elsewhere() -> Event {
     let all = [(Some("···· 5678"), 1, 2), (None, 0, 1)];

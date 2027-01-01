@@ -67,7 +67,7 @@ pub(super) fn show(
         });
     });
     glass::capture(ui.painter());
-    order::panel(ui, cx, order, symbol, window, true);
+    order::panel(ui, cx, order, symbol, window);
 }
 
 fn shown_mode(store: &Store, state: &State) -> TradeMode {
@@ -312,7 +312,8 @@ fn stocks(
 ) {
     let (store, mode) = (cx.store, cx.store.mode);
     let held = store.portfolio_of(mode).map_or(&[][..], |p| &p.holdings);
-    let mut list: Vec<&Symbol> = if state.lists_watched {
+    let lists_watched = state.lists_watched;
+    let mut list: Vec<&Symbol> = if lists_watched {
         store.watched.iter().collect()
     } else {
         held.iter().map(|h| &h.symbol).collect()
@@ -330,25 +331,28 @@ fn stocks(
         let place = (ui.max_rect(), Align::Max);
         words(ui, "stocks", place, &mut state.lists_watched, &choices);
     });
-    if list.is_empty() {
-        let text = if state.lists_watched {
-            "관심 종목이 없습니다. 종목의 별을 누르면 여기에 나옵니다."
-        } else {
-            "보유한 종목이 없습니다."
-        };
-        page::empty(ui, text, None);
-        return;
-    }
-    page::rows(ui, list.len(), ROW, |ui, i| {
-        let symbol = list[i];
-        let is_chosen = chosen == Some(symbol);
-        let held = held.iter().find(|h| h.symbol == *symbol);
-        if let Some(side) = stock_row(ui, store, symbol, held, is_chosen) {
-            if let Some(side) = side {
-                order.turn_to(side);
-            }
-            cx.act(Act::Choose(symbol.clone()));
+    let lists = [lists_watched, state.lists_watched].map(usize::from);
+    motion::swap(ui, ui.id().with("stocks"), lists, |ui| {
+        if list.is_empty() {
+            let text = if lists_watched {
+                "관심 종목이 없습니다. 종목의 별을 누르면 여기에 나옵니다."
+            } else {
+                "보유한 종목이 없습니다."
+            };
+            page::empty(ui, text, None);
+            return;
         }
+        page::rows(ui, list.len(), ROW, |ui, i| {
+            let symbol = list[i];
+            let is_chosen = chosen == Some(symbol);
+            let held = held.iter().find(|h| h.symbol == *symbol);
+            if let Some(side) = stock_row(ui, store, symbol, held, is_chosen) {
+                if let Some(side) = side {
+                    order.turn_to(side);
+                }
+                cx.act(Act::Choose(symbol.clone()));
+            }
+        });
     });
 }
 

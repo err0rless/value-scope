@@ -8,7 +8,7 @@
 
 **Glass is what floats or is pressed:** the bar with the pages, the corners next to it, the order panel, sheets, menus, messages, the buttons of the assistant, and a knob under the finger. It bends what is behind it, has a rim of light and a soft shadow. What is only read stands on the ground.
 
-**Little is hollowed out.** Only what is written into or pressed differs by a shade from what it lies on: fields, buttons, and the choices between buying and selling and between light and dark.
+**Little is hollowed out.** Only what is written into, pressed or chosen differs by a shade from what it lies on: fields, buttons, the chosen one of several words, and the choices between buying and selling and between light and dark.
 
 ## Colors
 
@@ -19,7 +19,7 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | Paper trading | A hatched disc and `모의투자` |
 | Real money | A full disc, `실거래`, and the strongest surface there is, solid ink with light text or solid porcelain with dark text: the corner that shows the mode, and the first line of everything that orders |
 | The main action of a place | A button of the same solid surface, one at most. One that orders is red or blue |
-| What is chosen | Stronger and bolder among words, a short bar at the left of a row, a shade below a tab |
+| What is chosen | Among words stronger, bolder and on a soft ground, a short bar at the left of a row, a shade below a tab |
 | A critical filing | `중요` in front of its kind, and a larger dot on the chart |
 | A loss of a company | `적자`, and a hollow bar |
 | The results of a company | They are no price, so their changes only have an arrow |
@@ -69,7 +69,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | Page | Big number | Below and beside it |
 | --- | --- | --- |
 | 홈 | What everything is worth, in won or dollars | How that came about, my stocks, the cash, what it all consists of, my watch list. Nothing else |
-| 종목 | The price | Chart, key figures, filings, results, flows and news. The order panel is the third column |
+| 종목 | The price | Chart, what I have of it, filings, news, results and flows. The company in numbers is the third column |
 | 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
 | 시장 | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 뉴스 | The most important article | The others, by importance or by time |
@@ -77,7 +77,11 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 
 - The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
-- An overview shows what matters, and `모두 보기` the rest at the same place: all figures with their formulas and notes, all filings by kind.
+- An overview shows what matters, and `모두 보기` the rest at the same place, such as all filings by kind.
+- Nothing is ordered on the page of a stock. `매매` next to its name goes on to the page for orders, with the same stock.
+- The company in numbers is always there, without a click. At the top are PER, PBR and PSR with their place among those of earlier days, and the curve of the chosen one. How far that goes back is next to the heading. Where there is too little of it, only the figures are there. Then come what the company earns, how it grows, what it owes, what its owners get, and its size. Small columns in front of a share are the years before.
+- Every figure explains itself under the pointer and with the focus: what it is, its formula with the numbers of this company, how to read it, or why it is missing. Nothing is said about other companies, as no source tells that, and nothing that would advise anybody.
+- The chart offers a year as soon as there is one, and then as many whole years as there are, five at most. Where candles would be thinner than two points, a line through the last prices takes their place.
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
 - The curve on the first page is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known.
@@ -100,7 +104,7 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 | `SOLID` | The corner with the mode while orders use real money |
 | `PANEL` | The order panel, which has more text and covers more |
 | `SHEET`, `MENU` | Sheets, messages, menus and explanations |
-| Lens, ruler | The chosen tab on its way, knobs. The ruler on a chart only bends at its edges, as prices have to stay at their height |
+| Lens, ruler | The chosen tab or word on its way, knobs. The ruler on a chart only bends at its edges, as prices have to stay at their height |
 
 If the shaders don't work, everything is opaque and looks the same otherwise.
 
@@ -110,7 +114,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 
 - Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
-- Among words to choose from, the strong letters go over from one word to the other.
+- Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. A curve or bars have a movement of their own instead, and bend or grow.
 - The arrow of `새로 고침` turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
 ## Real money
@@ -143,7 +147,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 - `AI 정리` is next to the name of a stock, `요약` at every filing, `내 종목 브리핑` above the news. The answer takes the place of what is below, and closing it brings that back. A question from anywhere is a sheet with the stock on screen as its subject.
 - While it works, lines of text pulse where the answer will be, with the time and a button to cancel. The rest of the app stays usable. An answer that is ready elsewhere is a message that leads there, and a dot at the button.
 - Every answer names the tool and its model, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
-- That name opens the models of the tool in use, like `모델` in the settings. What is chosen counts from the next answer on, and nothing is asked again because of it. An answer keeps the name of its own model, followed by `다음부터 Opus` while the next one comes from another.
+- That name opens the models of the tool in use, like `모델` in the settings. What is chosen counts from the next answer on, and nothing is asked again because of it. An answer keeps the name of its own model, its version and its effort, followed by `다음부터 Opus 5.6` while the next one comes from another. Nothing says how good a model is.
 - Answers are plain text. Only the addresses of the sources open, in the browser.
 - A sentence only fills in the rule form. The user checks it and creates the rule as always. What a live rule is confirmed with no longer changes: going on from the form ends the question, and an answer that comes later is ignored.
 

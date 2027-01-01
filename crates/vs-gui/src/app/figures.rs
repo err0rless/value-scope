@@ -1,553 +1,599 @@
-//! The key figures of a company at a glance, with what each of them means.
+//! The company in numbers, beside the chart of its stock: how highly the market values it, now and
+//! on earlier days, and what it earns, owes and gives back. Every figure says what it means.
+
+mod course;
+mod kind;
+
+use std::hash::Hash;
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Layout, Rect, Response, Sense, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
-use vs_core::{Currency, Decimal, Fundamentals, Symbol};
+use vs_core::chrono::NaiveDate;
+use vs_core::{Basis, Decimal, Fundamentals, Interval, Origin, Store, Symbol};
 
-use crate::chart::bars;
+use super::is_cut_off;
+use super::stock::{BELOW_CHART, BELOW_TOP};
+use crate::chart::{bars, candles, past};
 use crate::format;
 use crate::theme;
-use crate::ui::icons::Icon;
+use crate::ui::inside;
 use crate::ui::menus;
+use crate::ui::motion;
 use crate::ui::page;
 use crate::ui::text;
-use crate::ui::widgets::{
-    Touch, Trend, focus_ring, icon_button, more, paint_fitted_change, skeleton,
-};
+use crate::ui::widgets::{Touch, focus_ring, skeleton};
+use course::{Course, Courses};
+use kind::{GROWTH, Growth, Kind, MULTIPLES, Step, Value};
 
-/// A name with its value below.
-pub(super) const CELL: f32 = 54.0;
+const ROW: f32 = 34.0;
+/// Between two groups.
+const BETWEEN: f32 = 28.0;
+/// Of a name, and of its value.
+const NAME: f32 = 14.5;
+const VALUE: f32 = 15.0;
+/// The ends of a scale, and the names of columns.
+const SMALL: f32 = 12.5;
+/// Of a row with what stands beside it, and between that and the value.
+const ROOM: f32 = 12.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Kind {
-    Per,
-    Pbr,
-    Psr,
-    EvEbitda,
-    Peg,
-    Dividend,
-    Ebitda,
-    OperatingMargin,
-    NetMargin,
-    Roe,
-    Roa,
-    Growth,
-    MarketCap,
-    EnterpriseValue,
-    DebtRatio,
-    CurrentRatio,
-    Eps,
-    Bps,
+pub(super) struct State {
+    /// What the curve is about, if that has a past.
+    chosen: Kind,
+    courses: Courses,
 }
 
-use Kind::*;
-
-/// What somebody wants to know, and the figures that answer it.
-const GROUPS: [(&str, [Kind; 6]); 3] = [
-    ("주가 수준", [Per, Pbr, Psr, EvEbitda, Peg, Dividend]),
-    (
-        "수익성",
-        [Ebitda, OperatingMargin, NetMargin, Roe, Roa, Growth],
-    ),
-    (
-        "규모와 재무",
-        [
-            MarketCap,
-            EnterpriseValue,
-            DebtRatio,
-            CurrentRatio,
-            Eps,
-            Bps,
-        ],
-    ),
-];
-
-/// Those that are seen without asking for more.
-const FIRST: [Kind; 8] = [
-    Per,
-    Pbr,
-    EvEbitda,
-    Ebitda,
-    MarketCap,
-    OperatingMargin,
-    Roe,
-    Dividend,
-];
-
-enum Value {
-    Known(Decimal),
-    /// There is none because the company loses money, or owes more than it has.
-    Loss(&'static str),
-    Unknown,
-}
-
-/// What a figure is, how it is computed and how to read it.
-struct About {
-    name: &'static str,
-    what: &'static str,
-    /// The names of the two figures that it comes from, with their values.
-    from: String,
-    how: &'static str,
-    /// Words of notes that explain why it is missing.
-    words: &'static [&'static str],
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Per => "PER",
-            Pbr => "PBR",
-            Psr => "PSR",
-            EvEbitda => "EV/EBITDA",
-            Peg => "PEG",
-            Dividend => "배당수익률",
-            Ebitda => "EBITDA",
-            OperatingMargin => "영업이익률",
-            NetMargin => "순이익률",
-            Roe => "ROE",
-            Roa => "ROA",
-            Growth => "매출 성장률",
-            MarketCap => "시가총액",
-            EnterpriseValue => "기업가치(EV)",
-            DebtRatio => "부채비율",
-            CurrentRatio => "유동비율",
-            Eps => "EPS",
-            Bps => "BPS",
-        }
-    }
-
-    fn value(self, f: &Fundamentals) -> Value {
-        let is_negative = |v: Option<Decimal>| v.is_some_and(|v| v < Decimal::ZERO);
-        let has_no_equity = f.equity.is_some_and(|v| v <= Decimal::ZERO);
-        let (value, loss) = match self {
-            Per => (f.per, f.is_loss().then_some("적자")),
-            Pbr => (f.pbr, has_no_equity.then_some("자본잠식")),
-            Psr => (f.psr, None),
-            EvEbitda => (f.ev_ebitda, is_negative(f.latest.ebitda).then_some("적자")),
-            Peg => (f.peg, f.is_loss().then_some("적자")),
-            Dividend => (f.dividend_yield, None),
-            Ebitda => (f.latest.ebitda, None),
-            OperatingMargin => (f.operating_margin, None),
-            NetMargin => (f.net_margin, None),
-            Roe => (f.roe, has_no_equity.then_some("자본잠식")),
-            Roa => (f.roa, None),
-            Growth => (f.revenue_growth, None),
-            MarketCap => (f.market_cap, None),
-            EnterpriseValue => (f.enterprise_value, None),
-            DebtRatio => (f.debt_ratio, has_no_equity.then_some("자본잠식")),
-            CurrentRatio => (f.current_ratio, None),
-            Eps => (f.eps, None),
-            Bps => (f.bps, None),
-        };
-        match (value, loss) {
-            (Some(value), _) => Value::Known(value),
-            (None, Some(word)) => Value::Loss(word),
-            (None, None) => Value::Unknown,
-        }
-    }
-
-    fn text(self, currency: Currency, value: Decimal) -> String {
-        match self {
-            Per | Pbr | Psr | EvEbitda => format::times(value),
-            Peg => format::quantity(value.round_dp(2)),
-            Growth => format::signed_percent(value),
-            Dividend => format::percent_fine(value),
-            OperatingMargin | NetMargin | Roe | Roa | DebtRatio | CurrentRatio => {
-                format::percent(value)
-            }
-            Ebitda | MarketCap | EnterpriseValue => format::amount(currency, value),
-            Eps | Bps => format::money(currency, value),
-        }
-    }
-
-    /// The ends of a scale that is the same for all stocks. Sums have none.
-    fn scale(self) -> Option<[i64; 2]> {
-        Some(match self {
-            Per => [0, 40],
-            Pbr => [0, 10],
-            Psr => [0, 10],
-            EvEbitda => [0, 30],
-            Peg => [0, 3],
-            // In percent.
-            Dividend => [0, 8],
-            OperatingMargin | NetMargin | Roe => [0, 40],
-            Roa => [0, 20],
-            Growth => [-40, 40],
-            DebtRatio => [0, 300],
-            CurrentRatio => [0, 300],
-            Ebitda | MarketCap | EnterpriseValue | Eps | Bps => return None,
-        })
-    }
-
-    fn is_percent(self) -> bool {
-        matches!(
-            self,
-            Dividend | OperatingMargin | NetMargin | Roe | Roa | Growth | DebtRatio | CurrentRatio
-        )
-    }
-
-    fn about(self, f: &Fundamentals) -> About {
-        let sum = |v: Option<Decimal>| {
-            v.map_or("알 수 없음".into(), |v| format::amount(f.currency, v))
-        };
-        let price = format::money(f.currency, f.price);
-        let latest = &f.latest;
-        let period = &latest.period;
-        let (what, from, how, words): (_, _, _, &'static [&'static str]) = match self {
-            Per => (
-                "주가가 한 해 순이익의 몇 배인지 나타냅니다.",
-                format!(
-                    "시가총액 {} ÷ {period} 순이익 {}",
-                    sum(f.market_cap),
-                    sum(latest.net_income)
-                ),
-                "이익이 지금 그대로라면 그만큼의 햇수를 벌어야 시가총액과 같아집니다. 업종마다 보통 수준이 다릅니다.",
-                &["순이익", "PER", "주당", "시가총액", "주식 수"],
-            ),
-            Pbr => (
-                "주가가 회사 순자산의 몇 배인지 나타냅니다.",
-                format!("시가총액 {} ÷ 자본 {}", sum(f.market_cap), sum(f.equity)),
-                "1배면 시가총액과 장부에 적힌 순자산이 같습니다.",
-                &["자본", "PBR", "시가총액", "주식 수"],
-            ),
-            Psr => (
-                "주가가 한 해 매출의 몇 배인지 나타냅니다.",
-                format!(
-                    "시가총액 {} ÷ {period} 매출 {}",
-                    sum(f.market_cap),
-                    sum(latest.revenue)
-                ),
-                "이익이 아직 적거나 없는 회사를 견줄 때 씁니다.",
-                &["매출", "PSR", "시가총액", "주식 수"],
-            ),
-            EvEbitda => (
-                "빚까지 더한 회사 값이 EBITDA의 몇 배인지 나타냅니다.",
-                format!(
-                    "기업가치 {} ÷ {period} EBITDA {}",
-                    sum(f.enterprise_value),
-                    sum(latest.ebitda)
-                ),
-                "빚이나 감가상각 방식이 다른 회사끼리 견주기 좋습니다.",
-                &["EBITDA", "감가상각", "차입금", "EV"],
-            ),
-            Peg => (
-                "PER를 순이익이 늘어난 속도와 견준 값입니다.",
-                "PER ÷ 지난 사업연도 순이익 증가율(%)".into(),
-                "순이익이 줄었거나 직전 해가 적자이면 계산하지 않습니다.",
-                &["순이익", "PEG"],
-            ),
-            Dividend => (
-                "지금 주가에 견준 한 해 배당의 비율입니다.",
-                format!("한 해 배당 ÷ 주가 {price}"),
-                "지난 배당으로 계산하며, 앞으로도 그만큼 준다는 뜻은 아닙니다.",
-                &["배당"],
-            ),
-            Ebitda => (
-                "이자, 세금, 감가상각비를 빼기 전의 영업 이익입니다.",
-                format!(
-                    "{period} 영업이익 {} + 감가상각비 {}",
-                    sum(latest.operating_income),
-                    sum(latest.depreciation)
-                ),
-                "본업이 현금을 얼마나 버는지 어림잡을 때 씁니다.",
-                &["EBITDA", "감가상각"],
-            ),
-            OperatingMargin => (
-                "매출에서 본업으로 남긴 이익의 비율입니다.",
-                format!(
-                    "{period} 영업이익 {} ÷ 매출 {}",
-                    sum(latest.operating_income),
-                    sum(latest.revenue)
-                ),
-                "100원어치를 팔아 몇 원을 남겼는지와 같습니다.",
-                &["영업이익", "매출"],
-            ),
-            NetMargin => (
-                "모든 비용과 세금을 뺀 뒤 매출에서 남은 비율입니다.",
-                format!(
-                    "{period} 순이익 {} ÷ 매출 {}",
-                    sum(latest.net_income),
-                    sum(latest.revenue)
-                ),
-                "자산을 판 돈처럼 한 번뿐인 이익도 들어갑니다.",
-                &["순이익", "매출"],
-            ),
-            Roe => (
-                "주주의 몫인 자본으로 한 해에 얼마를 벌었는지 나타냅니다.",
-                format!(
-                    "{period} 순이익 {} ÷ 자본 {}",
-                    sum(latest.net_income),
-                    sum(f.equity)
-                ),
-                "빚이 많아 자본이 작으면 높게 나올 수 있습니다.",
-                &["순이익", "자본"],
-            ),
-            Roa => (
-                "빚으로 산 것까지 포함한 모든 자산으로 얼마를 벌었는지 나타냅니다.",
-                format!(
-                    "{period} 순이익 {} ÷ 자산 {}",
-                    sum(latest.net_income),
-                    sum(f.assets)
-                ),
-                "공장처럼 자산이 많이 드는 업종은 낮은 편입니다.",
-                &["순이익", "자산"],
-            ),
-            Growth => (
-                "지난 사업연도 매출이 그 앞 해보다 얼마나 늘었는지 나타냅니다.",
-                growth_of(f),
-                "사고판 사업이 있으면 그 영향도 들어갑니다.",
-                &["매출", "사업연도"],
-            ),
-            MarketCap => (
-                "모든 주식을 지금 주가로 친 값입니다.",
-                format!("주가 {price} × 발행 주식 수"),
-                "회사의 크기를 견줄 때 씁니다.",
-                &["주식 수", "시가총액", "우선주", "종류별"],
-            ),
-            EnterpriseValue => (
-                "회사를 통째로 산다고 할 때의 값입니다. 빚은 떠안고 현금은 얻으니 시가총액과 다릅니다.",
-                format!(
-                    "시가총액 {} + 차입금 {} − 현금 {}",
-                    sum(f.market_cap),
-                    sum(f.debt),
-                    sum(f.cash)
-                ),
-                "현금이 빚보다 많으면 시가총액보다 작습니다.",
-                &["차입금", "EV", "현금"],
-            ),
-            DebtRatio => (
-                "자본에 견준 부채의 크기입니다.",
-                format!("부채 {} ÷ 자본 {}", sum(f.liabilities), sum(f.equity)),
-                "100%면 남의 돈과 자기 돈이 같습니다. 은행이나 보험은 원래 높습니다.",
-                &["부채", "자본"],
-            ),
-            CurrentRatio => (
-                "1년 안에 갚을 빚에 견준, 1년 안에 현금이 될 자산의 비율입니다.",
-                format!(
-                    "유동자산 {} ÷ 유동부채 {}",
-                    sum(f.current_assets),
-                    sum(f.current_liabilities)
-                ),
-                "100%보다 낮으면 1년 안에 갚을 돈이 더 많습니다.",
-                &["유동"],
-            ),
-            Eps => (
-                "주식 한 주가 벌어들인 순이익입니다.",
-                format!("{period} 순이익 {} ÷ 발행 주식 수", sum(latest.net_income)),
-                "주가를 이 값으로 나누면 PER입니다.",
-                &["순이익", "주당", "주식 수"],
-            ),
-            Bps => (
-                "주식 한 주에 해당하는 순자산입니다.",
-                format!("자본 {} ÷ 발행 주식 수", sum(f.equity)),
-                "주가를 이 값으로 나누면 PBR입니다.",
-                &["자본", "주당", "주식 수"],
-            ),
-        };
-        About {
-            name: self.name(),
-            what,
-            from,
-            how,
-            words,
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            chosen: Kind::Per,
+            courses: Courses::default(),
         }
     }
 }
 
-fn growth_of(f: &Fundamentals) -> String {
-    let [.., before, last] = f.years.as_slice() else {
-        return "두 사업연도의 매출이 필요합니다.".into();
-    };
-    let of = |f: &Fundamentals, year: &vs_core::Figures| {
-        let sum = year.revenue;
-        let sum = sum.map_or("알 수 없음".into(), |v| format::amount(f.currency, v));
-        format!("{}년 {sum}", year.period)
-    };
-    format!("{} → {}", of(f, before), of(f, last))
+/// How high the parts of the page beside it are, so the lines of both stand side by side.
+pub(super) struct Beside {
+    /// The three lines at the top.
+    pub top: f32,
+    pub chart: f32,
 }
 
-/// What is called something, in the same form as a figure.
-pub(super) struct Fact {
-    pub name: String,
-    pub value: String,
-}
-
-/// The most important ones in a column. Returns whether the user wants to see all of them.
-pub(super) fn overview(
+/// All of them below each other. `known` is missing for as long as it is on its way.
+pub(super) fn column(
     ui: &mut Ui,
+    store: &Store,
+    state: &mut State,
     symbol: &Symbol,
-    known: Option<&Result<Fundamentals, String>>,
-) -> bool {
-    let has_more = matches!(known, Some(Ok(_)));
-    let mut is_wanted = false;
-    page::section(ui, "주요 지표", |ui| {
-        is_wanted = has_more && more(ui, "모두 보기", "모든 지표 보기").clicked();
+    known: Option<&Fundamentals>,
+    beside: &Beside,
+) {
+    price(ui, store, state, symbol, known, beside);
+    for kind in kind::PRICE {
+        row(ui, symbol, known, *kind);
+    }
+    group(ui, symbol, known, "수익성", kind::EARNINGS);
+    growth(ui, symbol, known);
+    group(ui, symbol, known, "재무 건전성", kind::HEALTH);
+    group(ui, symbol, known, "주주환원", kind::OWNERS);
+    group(ui, symbol, known, "규모와 주당 가치", kind::SIZE);
+    if let Some(f) = known {
+        notes(ui, f);
+    }
+}
+
+fn group(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>, title: &str, all: &[Kind]) {
+    ui.add_space(BETWEEN);
+    page::section(ui, title, |_| {});
+    for kind in all {
+        row(ui, symbol, known, *kind);
+    }
+}
+
+/// What to know about all of them, and where they come from.
+fn notes(ui: &mut Ui, f: &Fundamentals) {
+    ui.add_space(BETWEEN);
+    if !f.notes.is_empty() {
+        page::section(ui, "이 지표를 읽을 때", |_| {});
+    }
+    for note in &f.notes {
+        text::paragraph(ui, note, 13.5, theme::muted());
+        ui.add_space(4.0);
+    }
+    let day = f
+        .as_of
+        .map(|day| format!(" · {}까지의 실적", format::short_day(day)));
+    let source = format!("자료 {}{}", f.source, day.unwrap_or_default());
+    text::paragraph(ui, &source, 13.5, theme::muted());
+}
+
+// --- How highly the market values it ------------------------------------------
+
+/// The three multiples with their places in the past, and how one of them got there. They are as
+/// high as the lines at the top of the page, and the curve is as high as the chart below those.
+fn price(
+    ui: &mut Ui,
+    store: &Store,
+    state: &mut State,
+    symbol: &Symbol,
+    known: Option<&Fundamentals>,
+    beside: &Beside,
+) {
+    /// The curve isn't one more of the lines above it.
+    const APART: f32 = 12.0;
+    let days = store.candles.get(&(symbol.clone(), Interval::Day));
+    if let Some(f) = known {
+        let candles = days.map_or(&[][..], |(candles, _)| candles);
+        state.courses.update(f, candles);
+    }
+    let courses = known.map(|_| &state.courses);
+    let of = |kind: Kind| courses.and_then(|courses| courses.of(kind));
+    let is_waiting = known.is_none() || (days.is_none() && !is_cut_off(store));
+    // Another one where it has too short a past, as for a company that was never in profit.
+    let mut all = [state.chosen].into_iter().chain(MULTIPLES);
+    let course = all.find_map(|kind| Some((kind, of(kind)?)));
+
+    let about = course.map_or(String::new(), |(_, course)| {
+        let time = format::duration(course.past.from, course.past.to);
+        format!("최근 {time}")
     });
-    // The first line is as high as the one of the filings next to it.
-    ui.add_space(4.0);
-    match known {
-        Some(Ok(f)) => pairs(ui, FIRST.len(), |ui, i, cell| {
-            figure(ui, symbol, f, FIRST[i], cell);
-        }),
-        Some(Err(why)) => {
-            page::empty(ui, why, None);
+    // The price at the top of the page says so as well.
+    let quote = store.quotes.get(symbol);
+    let is_marked = quote.is_some_and(|q| q.origin == Origin::Sample);
+    let is_sample = !is_marked && known.is_some_and(|f| f.origin == Origin::Sample);
+    let top = ui.cursor().top();
+    page::section_about(ui, "주가 수준", &about, is_sample, |_| {});
+    if course.is_none() && !is_waiting {
+        for kind in MULTIPLES {
+            row(ui, symbol, known, kind);
         }
-        None => pairs(ui, FIRST.len(), |ui, i, cell| {
-            let width = 52.0 + ((i * 17) % 30) as f32;
-            skeleton(ui, pos2(cell.left(), cell.top() + 9.0), width, 10.0);
-            skeleton(ui, pos2(cell.left(), cell.top() + 31.0), width + 24.0, 15.0);
-        }),
+        return;
     }
-    is_wanted
-}
-
-/// Cells two by two below each other.
-fn pairs(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize, Rect)) {
-    for first in (0..count).step_by(2) {
-        let cells = halves(ui);
-        for (i, cell) in cells.into_iter().enumerate() {
-            if first + i < count {
-                add(ui, first + i, cell);
-            }
+    let first = ui.cursor().min;
+    let end = top + beside.top;
+    let height = ((end - first.y - APART) / MULTIPLES.len() as f32).floor();
+    let mut wanted = None;
+    for (i, kind) in MULTIPLES.into_iter().enumerate() {
+        let is_chosen = course.is_some_and(|(chosen, _)| chosen == kind);
+        let size = vec2(ui.available_width(), height);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        if multiple(ui, symbol, rect, known, kind, of(kind), is_chosen) {
+            wanted = Some(kind);
+        }
+        if is_chosen {
+            let y = first.y + (i as f32 + 0.5) * height;
+            let mark = Rect::from_center_size(pos2(first.x - 10.5, y), vec2(3.0, 16.0));
+            let mark = motion::slide(ui.ctx(), ui.id().with("chosen"), i, mark);
+            ui.painter().rect_filled(mark, 1.5, theme::text());
         }
     }
-}
-
-/// Places for two cells next to each other.
-pub(super) fn halves(ui: &mut Ui) -> [Rect; 2] {
-    const GAP: f32 = 32.0;
-    let size = vec2(ui.available_width(), CELL);
+    ui.add_space(end - ui.cursor().top() + BELOW_TOP);
+    // In a narrow column a high one would only look steep.
+    let most = 0.9 * ui.available_width();
+    let size = vec2(ui.available_width(), beside.chart.min(most));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let width = (rect.width() - GAP) / 2.0;
-    [0.0, width + GAP]
-        .map(|x| Rect::from_min_size(pos2(rect.left() + x, rect.top()), vec2(width, CELL)))
+    match known.zip(course) {
+        Some((f, (kind, course))) => way(ui, f, kind, course, rect),
+        // Side by side with what the chart says.
+        None => {
+            let place = rect.with_min_y(rect.top() + candles::LEGEND);
+            inside(ui, "no way", place, Layout::default(), |ui| {
+                page::empty(ui, "지난 흐름을 기다리고 있습니다.", None);
+            });
+        }
+    }
+    ui.add_space(BELOW_CHART);
+    if let Some(kind) = wanted {
+        state.chosen = kind;
+    }
 }
 
-/// Something with its name above it.
-pub(super) fn fact(ui: &mut Ui, cell: Rect, fact: &Fact, color: Color32) {
-    let id = ui.id().with(("fact", &fact.name));
-    let response = ui.interact(cell, id, Sense::hover());
-    response.widget_info(|| {
-        let text = format!("{} {}", fact.name, fact.value);
-        WidgetInfo::labeled(WidgetType::Label, true, text)
-    });
-    paint(ui, cell, &fact.name, &fact.value, color);
-}
-
-/// The same for what goes up and down.
-pub(super) fn change(ui: &mut Ui, cell: Rect, name: &str, text: &str, trend: Trend) {
-    let response = ui.interact(cell, ui.id().with(("fact", name)), Sense::hover());
-    response.widget_info(|| {
-        let sign = match trend {
-            Trend::Up => "+",
-            Trend::Down => format::MINUS,
-            Trend::Flat => "",
-        };
-        WidgetInfo::labeled(WidgetType::Label, true, format!("{name} {sign}{text}"))
-    });
-    paint(ui, cell, name, "", theme::text());
-    let at = pos2(cell.left(), cell.top() + 31.0);
-    let left = Align2::LEFT_CENTER;
-    paint_fitted_change(ui, at, left, text, trend, [17.0, 10.0], cell.width());
-}
-
-/// The name is small above the value, whose unit is smaller than its digits.
-fn paint(ui: &Ui, cell: Rect, name: &str, value: &str, color: Color32) {
-    let at = pos2(cell.left(), cell.top() + 9.0);
-    let font = theme::regular(13.5);
-    text::paint_elided(ui, at, cell.width(), name, font, theme::muted());
-    let at = pos2(cell.left(), cell.top() + 31.0);
-    text::paint_with_unit(ui, at, value, [20.0, 14.0], cell.width(), color);
-}
-
-fn figure(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals, kind: Kind, cell: Rect) {
-    let lit = Rect::from_min_max(
-        cell.min - vec2(10.0, 4.0),
-        pos2(cell.right() + 4.0, cell.bottom() - 6.0),
-    );
-    let (text, color) = explained(ui, symbol, f, kind, lit);
-    paint(ui, cell, kind.name(), &text, color);
-}
-
-/// The place of a figure, which explains itself under the pointer. Returns what it says.
-fn explained(
+/// One of the multiples, and where it is between the lowest and the highest of its past as soon
+/// as that is known. Returns whether the user wants to see how it got there.
+fn multiple(
     ui: &mut Ui,
     symbol: &Symbol,
-    f: &Fundamentals,
+    rect: Rect,
+    known: Option<&Fundamentals>,
     kind: Kind,
-    lit: Rect,
-) -> (String, Color32) {
-    let id = ui.id().with(("figure", symbol, kind));
-    let response = ui.interact(lit, id, Sense::focusable_noninteractive() | Sense::hover());
-    let value = kind.value(f);
-    // A loss is a word, or a number with a sign.
-    let (text, color) = match &value {
-        Value::Known(value) => (kind.text(f.currency, *value), theme::text()),
-        Value::Loss(word) => ((*word).into(), theme::text()),
-        Value::Unknown => (format::UNKNOWN.into(), theme::muted()),
+    course: Option<&Course>,
+    is_chosen: bool,
+) -> bool {
+    /// Where the value ends, and where the line with its ends begins.
+    const END: f32 = 112.0;
+    const START: f32 = 128.0;
+    /// What the numbers at both ends take.
+    const SIDE: f32 = 32.0;
+    const GAP: f32 = 10.0;
+    let at = rect.left_center() + vec2(END, 0.0);
+    let Some(f) = known else {
+        paint_name(ui, rect, kind.name());
+        skeleton(ui, at - vec2(50.0, 0.0), 50.0, 11.0);
+        return false;
     };
-    response.widget_info(|| {
-        let text = match value {
-            Value::Unknown => "알 수 없음",
-            _ => &text,
+    let text = text_of(f, kind);
+    let name = format!("{} {}", kind.name(), spoken(&text));
+    let id = ("figure", symbol, kind);
+    let response = match course {
+        Some(_) => place(ui, id, rect, Sense::click(), || {
+            WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, &name)
+        }),
+        None => place(ui, id, rect, read(), || {
+            WidgetInfo::labeled(WidgetType::Label, true, &name)
+        }),
+    };
+    menus::explain_beside(&response, |ui| explain(ui, f, kind, course));
+
+    let right = Align2::RIGHT_CENTER;
+    let name = paint_name(ui, rect, kind.name());
+    let room = at.x - name.right() - 8.0;
+    let galley = text::fitted_number(ui, &text, theme::semibold, VALUE, 10.0, room);
+    text::put(ui.painter(), at, right, galley, color_of(&text));
+
+    let Some(Course { past, .. }) = course else {
+        return false;
+    };
+    let ends = [past.low, past.middle, past.high].map(format::float);
+    let from = pos2(rect.left() + START + SIDE, at.y);
+    let to = rect.right_center();
+    for (at, value) in [(from, ends[0]), (to, ends[2])] {
+        let font = theme::regular(SMALL);
+        text::paint_number(ui, at, right, &past::short(value), font, theme::muted());
+    }
+    let line = Rect::from_x_y_ranges(from.x + GAP..=to.x - SIDE - GAP, at.y - 1.5..=at.y + 1.5);
+    let now = match kind.value(f) {
+        Value::Known(now) => Some(format::float(now)),
+        _ => None,
+    };
+    past::place(ui.painter(), line, ends, now);
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// What it was on every day that can be computed.
+fn way(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: &Course, rect: Rect) {
+    let past = &course.past;
+    let note = match kind.value(f) {
+        Value::Known(_) => format!("지금보다 낮았던 날 {}", share(past.rank)),
+        Value::Word(word, _) => {
+            let is = format::particle(word, "이라", "라");
+            format!("지금은 {word}{is} 값이 없습니다")
+        }
+        Value::Unknown => "지금 값은 알 수 없습니다".into(),
+    };
+    let line = past::Past {
+        name: kind.name(),
+        values: &course.values,
+        ends: course.ends,
+        middle: format::float(past.middle),
+        note: &note,
+        gap: &|day| why_gap(f, kind, day),
+        write: &|value| {
+            let value = Decimal::from_f64_retain(value).unwrap_or_default();
+            kind.text(f.currency, value.round_dp(2))
+        },
+    };
+    past::past(ui, ui.id().with(("way", &f.symbol)), rect, &line);
+}
+
+fn share(rank: Decimal) -> String {
+    format!("{:.0}%", 100.0 * format::float(rank))
+}
+
+/// Why there was no value on a day. One of the last two reports before it counted then.
+fn why_gap(f: &Fundamentals, kind: Kind, day: NaiveDate) -> &'static str {
+    let (part, word): (fn(&Basis) -> Option<Decimal>, _) = match kind {
+        Kind::Per => (|basis| basis.net_income, "적자"),
+        Kind::Pbr => (|basis| basis.equity, "자본잠식"),
+        _ => (|_| None, ""),
+    };
+    let before = f.history.iter().rev().filter(|basis| basis.end < day);
+    let is_below = |basis: &Basis| part(basis).is_some_and(|value| value <= Decimal::ZERO);
+    match before.take(2).any(is_below) {
+        true => word,
+        false => "값 없음",
+    }
+}
+
+// --- What it earns, owes and gives back ---------------------------------------
+
+/// A name at the start of a line.
+fn paint_name(ui: &Ui, rect: Rect, name: &str) -> Rect {
+    let font = theme::regular(NAME);
+    let left = Align2::LEFT_CENTER;
+    text::paint(ui, rect.left_center(), left, name, font, theme::muted())
+}
+
+/// The place of a value that is still on its way, as the `i`th one of several.
+fn paint_waiting(ui: &Ui, rect: Rect, i: usize) {
+    let width = 44.0 + ((i * 17) % 26) as f32;
+    skeleton(ui, rect.right_center() - vec2(width, 0.0), width, 11.0);
+}
+
+/// A figure with its value at the other end of the line, and the years before as small columns.
+fn row(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>, kind: Kind) {
+    /// What values take that have such columns in front of them.
+    const SHORT: f32 = 66.0;
+    let size = vec2(ui.available_width(), ROW);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let Some(f) = known else {
+        paint_name(ui, rect, kind.name());
+        paint_waiting(ui, rect, kind as usize);
+        return;
+    };
+    let text = text_of(f, kind);
+    let name = format!("{} {}", kind.name(), spoken(&text));
+    let info = || WidgetInfo::labeled(WidgetType::Label, true, &name);
+    let response = place(ui, ("figure", symbol, kind), rect, read(), info);
+    menus::explain_beside(&response, |ui| explain(ui, f, kind, None));
+    let name = paint_name(ui, rect, kind.name());
+    let years = kind.years(f);
+    let heights: Vec<_> = years.iter().map(|(_, v)| v.map(format::float)).collect();
+    let right = rect.right_center();
+    let room = match years.is_empty() {
+        true => rect.right() - name.right() - ROOM,
+        false => SHORT,
+    };
+    bars::marks(ui.painter(), right - vec2(SHORT + ROOM, 0.0), &heights);
+    let galley = text::fitted_number(ui, &text, theme::semibold, VALUE, 10.0, room);
+    text::put(
+        ui.painter(),
+        right,
+        Align2::RIGHT_CENTER,
+        galley,
+        color_of(&text),
+    );
+}
+
+/// How sales and earnings grow: in the last quarter, in the last business year, and on average.
+fn growth(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>) {
+    const HEAD: f32 = 20.0;
+    /// What the names take, and the most that a value does.
+    const FRONT: f32 = 66.0;
+    const WIDEST: f32 = 98.0;
+    ui.add_space(BETWEEN);
+    page::section(ui, "성장", |_| {});
+    let size = vec2(ui.available_width(), ROW);
+    let Some(f) = known else {
+        for (i, growth) in GROWTH.iter().enumerate() {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            paint_name(ui, rect, growth.name);
+            paint_waiting(ui, rect, i);
+        }
+        return;
+    };
+    let all = GROWTH.map(|growth| Steps::of(growth, f));
+    let columns = Steps::columns(&all);
+    let (head, _) = ui.allocate_exact_size(vec2(size.x, HEAD), Sense::hover());
+    let width = ((head.width() - FRONT) / 3.0).min(WIDEST);
+    let right = |i: usize| head.right() - (columns.len() - 1 - i) as f32 * width;
+    let anchor = Align2::RIGHT_CENTER;
+    for (i, (_, name)) in columns.iter().enumerate() {
+        let at = pos2(right(i), head.center().y);
+        text::paint_number(ui, at, anchor, name, theme::regular(SMALL), theme::muted());
+    }
+    for (growth, steps) in GROWTH.iter().zip(&all) {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let texts = columns.iter().map(|(column, _)| {
+            let text = steps.get(*column).and_then(Step::text);
+            text.unwrap_or(format::UNKNOWN.into())
+        });
+        let texts: Vec<String> = texts.collect();
+        let info = || {
+            let all = columns.iter().zip(&texts);
+            let all = all.map(|((_, name), text)| format!("{name} {}", spoken(text)));
+            let all = all.collect::<Vec<_>>().join(", ");
+            let text = format!("{} 성장 {all}", growth.name);
+            WidgetInfo::labeled(WidgetType::Label, true, text)
         };
-        WidgetInfo::labeled(WidgetType::Label, true, format!("{} {text}", kind.name()))
-    });
+        let response = place(ui, ("growth", symbol, growth.name), rect, read(), info);
+        menus::explain_beside(&response, |ui| explain_growth(ui, f, *growth, steps));
+        paint_name(ui, rect, growth.name);
+        for (i, text) in texts.iter().enumerate() {
+            let at = pos2(right(i), rect.center().y);
+            let room = width - 8.0;
+            let galley = text::fitted_number(ui, text, theme::semibold, VALUE, 10.0, room);
+            text::put(ui.painter(), at, anchor, galley, color_of(text));
+        }
+    }
+}
+
+/// How one thing has grown in three ways.
+struct Steps {
+    quarter: Option<Step>,
+    year: Option<Step>,
+    years: Option<(Step, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum Column {
+    Quarter,
+    Year,
+    Years,
+}
+
+impl Steps {
+    fn of(growth: Growth, f: &Fundamentals) -> Self {
+        Self {
+            quarter: growth.quarter(f),
+            year: growth.year(f),
+            years: growth.years(f),
+        }
+    }
+
+    fn get(&self, column: Column) -> Option<&Step> {
+        match column {
+            Column::Quarter => self.quarter.as_ref(),
+            Column::Year => self.year.as_ref(),
+            Column::Years => self.years.as_ref().map(|(step, _)| step),
+        }
+    }
+
+    /// What is known for at least one of them, and its name. Korean reports have no quarters of
+    /// the year before, and a column without a value would only take room.
+    fn columns(all: &[Self]) -> Vec<(Column, String)> {
+        let has = |column| {
+            let mut texts = all.iter().filter_map(|steps| steps.get(column)?.text());
+            texts.next().is_some()
+        };
+        let mut columns = Vec::new();
+        if has(Column::Quarter) {
+            columns.push((Column::Quarter, "최근 분기".to_owned()));
+        }
+        columns.push((Column::Year, "최근 연도".to_owned()));
+        let years = all.iter().find_map(|steps| Some(steps.years.as_ref()?.1));
+        if let Some(years) = years.filter(|_| has(Column::Years)) {
+            columns.push((Column::Years, format!("{years}년 연평균")));
+        }
+        columns
+    }
+}
+
+// --- What a figure means ------------------------------------------------------
+
+/// For what can only be read, also with the keyboard.
+fn read() -> Sense {
+    Sense::focusable_noninteractive() | Sense::hover()
+}
+
+/// The place of a figure. It lights up, and says more under the pointer or with the focus.
+fn place(
+    ui: &mut Ui,
+    id: impl Hash,
+    rect: Rect,
+    sense: Sense,
+    info: impl Fn() -> WidgetInfo,
+) -> Response {
+    let lit = rect.expand2(vec2(ROOM, -0.5));
+    let response = ui.interact(lit, ui.id().with(id), sense);
+    response.widget_info(info);
     let touch = Touch::of(ui, &response);
     let round = CornerRadius::from(theme::RADIUS);
     ui.painter().rect_filled(lit, round, touch.light());
-    focus_ring(ui, &response, lit, theme::RADIUS);
-    menus::explain(&response, 320.0, |ui| explain(ui, f, kind, &text, color));
-    (text, color)
+    focus_ring(ui, &response, lit.shrink(1.0), theme::RADIUS);
+    response
 }
 
-/// Every figure, by what somebody wants to know. Returns whether the user has seen enough.
-pub(super) fn all(ui: &mut Ui, symbol: &Symbol, f: &Fundamentals) -> bool {
-    const ROW: f32 = 40.0;
-    const GAP: f32 = 48.0;
-    let day = f.as_of.map_or(String::new(), |day| {
-        format!(" · {}까지", format::short_day(day))
-    });
-    let about = format!("{}{day}", f.source);
-    let mut is_left = false;
-    page::section_about(ui, "모든 지표", &about, false, |ui| {
-        ui.add_space(-8.0);
-        is_left = icon_button(ui, Icon::Close, "지표 접기", true).clicked();
-    });
-    let size = vec2(ui.available_width(), 30.0 + 6.0 * ROW);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let width = (rect.width() - 2.0 * GAP) / 3.0;
-    for (column, (title, kinds)) in GROUPS.iter().enumerate() {
-        let left = rect.left() + column as f32 * (width + GAP);
-        let at = pos2(left, rect.top() + 12.0);
-        let font = theme::semibold(14.0);
-        text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::text());
-        for (i, kind) in kinds.iter().enumerate() {
-            let top = rect.top() + 30.0 + i as f32 * ROW;
-            let row = Rect::from_min_size(pos2(left, top), vec2(width, ROW));
-            let lit = row.expand2(vec2(12.0, -0.5));
-            let (value, color) = explained(ui, symbol, f, *kind, lit);
-            let font = theme::regular(14.5);
-            let left = Align2::LEFT_CENTER;
-            let name = kind.name();
-            let name = text::paint(ui, row.left_center(), left, name, font, theme::muted());
-            let room = row.right() - name.right() - 10.0;
-            let galley = text::fitted_number(ui, &value, theme::semibold, 15.0, 10.0, room);
-            let right = Align2::RIGHT_CENTER;
-            text::put(ui.painter(), row.right_center(), right, galley, color);
-        }
+fn text_of(f: &Fundamentals, kind: Kind) -> String {
+    match kind.value(f) {
+        Value::Known(value) => kind.text(f.currency, value),
+        Value::Word(word, _) => word.into(),
+        Value::Unknown => format::UNKNOWN.into(),
     }
-    if !f.notes.is_empty() {
-        ui.add_space(22.0);
-        text::title(ui, "이 지표를 읽을 때");
-        ui.add_space(6.0);
-        for note in &f.notes {
-            text::paragraph(ui, note, 14.0, theme::muted());
-            ui.add_space(4.0);
-        }
+}
+
+fn color_of(text: &str) -> Color32 {
+    match text {
+        format::UNKNOWN => theme::muted(),
+        _ => theme::text(),
     }
-    is_left
+}
+
+/// What screen readers say.
+fn spoken(text: &str) -> &str {
+    match text {
+        format::UNKNOWN => "알 수 없음",
+        text => text,
+    }
+}
+
+/// The first line of an explanation.
+fn heading(ui: &mut Ui, name: &str, value: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
+    let font = || theme::semibold(15.0);
+    text::paint(ui, rect.left_center(), left, name, font(), theme::text());
+    let at = rect.right_center();
+    text::paint_number(ui, at, right, value, font(), color_of(value));
+}
+
+fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: Option<&Course>) {
+    /// The values of all years.
+    const YEARS: f32 = 78.0;
+    let about = kind.about(f);
+    heading(ui, kind.name(), &text_of(f, kind));
+    text::paragraph(ui, about.what, 13.5, theme::text());
+    let value = kind.value(f);
+    let why = match &value {
+        Value::Known(_) => None,
+        Value::Word(_, why) => Some(why.clone()),
+        Value::Unknown => Some(kind.why_unknown(f)),
+    };
+    if let Some(why) = why {
+        text::paragraph(ui, &why, 13.0, theme::text());
+    }
+    let years = kind.years(f);
+    if let Some(course) = course {
+        before(ui, course, matches!(value, Value::Known(_)));
+    } else if !years.is_empty() {
+        let size = vec2(ui.available_width(), YEARS);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        bars::years(ui, rect, &years, kind.is_percent());
+    } else if let Value::Known(value) = value {
+        scale(ui, kind, value);
+    }
+    text::paragraph(ui, &about.from, 13.0, theme::muted());
+    text::paragraph(ui, about.how, 13.0, theme::muted());
+}
+
+/// Where a multiple is among those of earlier days.
+fn before(ui: &mut Ui, course: &Course, has_now: bool) {
+    let past = &course.past;
+    let values = [past.low, past.middle, past.high];
+    let [low, middle, high] = values.map(|value| past::short(format::float(value)));
+    let from = format::short_day(past.from);
+    let mut text = format!("{from}부터 최저 {low}배, 중간 {middle}배, 최고 {high}배입니다.");
+    if has_now {
+        text += &format!(" 지금보다 낮았던 날은 {}입니다.", share(past.rank));
+    }
+    text::paragraph(ui, &text, 13.0, theme::text());
+    let how = "지난 값은 그날의 주가와 그때까지 나온 실적으로 계산했습니다.";
+    text::paragraph(ui, how, 13.0, theme::muted());
+}
+
+fn explain_growth(ui: &mut Ui, f: &Fundamentals, growth: Growth, steps: &Steps) {
+    heading(ui, &format!("{} 성장", growth.name), "");
+    let subject = format::particle(growth.name, "이", "가");
+    let what = format!(
+        "{}{subject} 얼마나 늘거나 줄었는지 나타냅니다.",
+        growth.name
+    );
+    text::paragraph(ui, &what, 13.5, theme::text());
+    let years = steps.years.as_ref();
+    let average = years.map_or("연평균".into(), |(_, years)| format!("{years}년 연평균"));
+    let all = [
+        (
+            "최근 분기",
+            steps.get(Column::Quarter),
+            "1년 전 같은 분기의 실적이 없습니다.",
+        ),
+        (
+            "최근 연도",
+            steps.get(Column::Year),
+            "두 사업연도의 실적이 있어야 합니다.",
+        ),
+        (
+            &*average,
+            steps.get(Column::Years),
+            "세 사업연도의 실적이 있어야 합니다.",
+        ),
+    ];
+    let sum = |value: Option<Decimal>| {
+        value.map_or("알 수 없음".into(), |v| format::amount(f.currency, v))
+    };
+    for (name, step, why) in all {
+        let Some(step) = step else {
+            text::paragraph(ui, &format!("{name}: {why}"), 13.0, theme::muted());
+            continue;
+        };
+        let rate = step.text().unwrap_or("계산할 수 없음".into());
+        text::paragraph(ui, &format!("{name} {rate}"), 13.0, theme::text());
+        ui.add_space(-4.0);
+        let text = format!("{}, {} → {}", step.time, sum(step.before), sum(step.now));
+        text::paragraph(ui, &text, 13.0, theme::muted());
+    }
+    let how = "분기는 1년 전 같은 분기와 견줍니다. 계절에 따라 달라지는 회사가 많기 때문입니다.";
+    text::paragraph(ui, how, 13.0, theme::muted());
 }
 
 /// Where a value is between the ends of a scale that is the same for all stocks.
@@ -557,7 +603,7 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
     };
     let unit = match kind {
         _ if kind.is_percent() => "%",
-        Peg => "",
+        Kind::Peg => "",
         _ => "배",
     };
     let end = |value: i64| {
@@ -565,24 +611,12 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
         format!("{sign}{}{unit}", value.abs())
     };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-    let font = || theme::regular(12.5);
+    let font = || theme::regular(SMALL);
     let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
-    let start = text::paint(
-        ui,
-        rect.left_center(),
-        left,
-        &end(low),
-        font(),
-        theme::muted(),
-    );
-    let stop = text::paint(
-        ui,
-        rect.right_center(),
-        right,
-        &end(high),
-        font(),
-        theme::muted(),
-    );
+    let at = rect.left_center();
+    let start = text::paint(ui, at, left, &end(low), font(), theme::muted());
+    let at = rect.right_center();
+    let stop = text::paint(ui, at, right, &end(high), font(), theme::muted());
     let y = rect.center().y;
     let line = Rect::from_x_y_ranges(start.right() + 10.0..=stop.left() - 10.0, y - 2.0..=y + 2.0);
     let round = CornerRadius::from(2.0);
@@ -603,83 +637,46 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
     painter.rect_filled(zero, 0.0, theme::data());
 }
 
-fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, value: &str, color: Color32) {
-    let about = kind.about(f);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-    let left = Align2::LEFT_CENTER;
-    let font = theme::semibold(15.0);
-    text::paint(
-        ui,
-        rect.left_center(),
-        left,
-        about.name,
-        font,
-        theme::text(),
-    );
-    let font = theme::semibold(15.0);
-    let right = Align2::RIGHT_CENTER;
-    text::paint_number(ui, rect.right_center(), right, value, font, color);
-    text::paragraph(ui, about.what, 13.5, theme::text());
-    match kind.value(f) {
-        Value::Loss("자본잠식") => {
-            let text = "부채가 자산보다 많아 자본이 0보다 작습니다. 그래서 계산하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::text());
-        }
-        Value::Loss(_) => {
-            let text = "최근 4분기가 적자라서 계산하지 않습니다.";
-            text::paragraph(ui, text, 13.0, theme::text());
-        }
-        Value::Unknown => {
-            let why = why_unknown(f, &about);
-            text::paragraph(ui, &why, 13.0, theme::text());
-        }
-        Value::Known(value) => scale(ui, kind, value),
-    }
-    text::paragraph(ui, &about.from, 13.0, theme::muted());
-    text::paragraph(ui, about.how, 13.0, theme::muted());
-}
-
-/// The notes that are about this figure, or what can be said without one.
-fn why_unknown(f: &Fundamentals, about: &About) -> String {
-    let is_about = |note: &&String| about.words.iter().any(|word| note.contains(word));
-    let notes: Vec<&str> = f.notes.iter().filter(is_about).map(|n| &**n).collect();
-    if notes.is_empty() {
-        "공시된 재무제표에서 이 값을 찾지 못했습니다.".into()
-    } else {
-        notes.join(" ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use vs_core::chrono::Days;
     use vs_core::rust_decimal::dec;
     use vs_core::sample;
 
     use super::*;
 
     #[test]
-    fn a_loss_is_not_an_unknown_figure() {
+    fn a_gap_says_what_was_there_instead() {
         let mut f = sample::fundamentals(&Symbol::new("AAPL")).unwrap();
-        f.latest.net_income = Some(dec!(-5));
-        f.per = None;
-        f.psr = None;
-        f.equity = Some(dec!(-1));
-        f.pbr = None;
-        assert!(matches!(Per.value(&f), Value::Loss("적자")));
-        assert!(matches!(Pbr.value(&f), Value::Loss("자본잠식")));
-        assert!(matches!(Psr.value(&f), Value::Unknown));
+        let last = f.history.len() - 1;
+        let day = f.history[last].end + Days::new(60);
+        assert_eq!(why_gap(&f, Kind::Per, day), "값 없음");
+        f.history[last].net_income = Some(dec!(-5));
+        f.history[last].equity = Some(dec!(-5));
+        assert_eq!(why_gap(&f, Kind::Per, day), "적자");
+        assert_eq!(why_gap(&f, Kind::Pbr, day), "자본잠식");
+        assert_eq!(why_gap(&f, Kind::Psr, day), "값 없음");
+        // Long before that nobody knew it.
+        assert_eq!(why_gap(&f, Kind::Per, f.history[1].end), "값 없음");
     }
 
     #[test]
-    fn a_missing_figure_has_its_own_reason() {
+    fn a_way_to_grow_that_nobody_knows_has_no_column() {
         let mut f = sample::fundamentals(&Symbol::new("AAPL")).unwrap();
-        f.latest.ebitda = None;
-        f.notes = vec![
-            "시가총액은 보통주만 계산합니다.".into(),
-            "감가상각비를 찾지 못했습니다.".into(),
-        ];
-        let why = why_unknown(&f, &Ebitda.about(&f));
-        assert_eq!(why, "감가상각비를 찾지 못했습니다.");
-        assert!(why_unknown(&f, &Dividend.about(&f)).contains("재무제표"));
+        let names = |f: &Fundamentals| {
+            let columns = Steps::columns(&GROWTH.map(|growth| Steps::of(growth, f)));
+            columns
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect::<Vec<_>>()
+        };
+        let years = f.years.len() - 1;
+        let average = format!("{years}년 연평균");
+        assert_eq!(names(&f), ["최근 분기", "최근 연도", &average]);
+        // As in Korea, where only the quarters of this year are known.
+        f.quarters.drain(..f.quarters.len() - 3);
+        assert_eq!(names(&f), ["최근 연도", &average]);
+        f.years.drain(..years - 1);
+        assert_eq!(names(&f), ["최근 연도"]);
     }
 }

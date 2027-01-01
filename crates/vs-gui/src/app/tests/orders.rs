@@ -15,7 +15,7 @@ impl Hand {
     /// Fills in the form and asks for the ticket, the first step.
     fn with_ticket(world: World) -> Self {
         let mut hand = Self::new(world);
-        hand.play("open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest");
+        hand.play("trade NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest");
         hand
     }
 
@@ -87,7 +87,7 @@ impl Hand {
 #[test]
 fn an_order_takes_two_steps() {
     let mut hand = Hand::new(World::Sample);
-    hand.play("open NVDA; focus 주문 수량; text 3; rest; click 주문 확인; rest");
+    hand.play("trade NVDA; focus 주문 수량; text 3; rest; click 주문 확인; rest");
     let draft = OrderDraft {
         symbol: Symbol::new("NVDA"),
         side: Side::Buy,
@@ -111,7 +111,7 @@ fn an_order_takes_two_steps() {
 fn a_double_click_confirms_nothing() {
     for world in [World::Sample, World::Live] {
         let mut hand = Hand::new(world);
-        hand.play("open NVDA; click 주문 가능 금액의 10%; rest");
+        hand.play("trade NVDA; click 주문 가능 금액의 10%; rest");
         let at = hand.place(CHECK).center();
         for _ in 0..4 {
             hand.click_at(at);
@@ -131,8 +131,8 @@ fn a_double_click_confirms_nothing() {
 fn a_ticket_is_read_before_it_can_be_sent() {
     let mut hand = Hand::with_ticket(World::Sample);
     let send = hand.place(SEND).center();
-    hand.key(Modifiers::NONE, Key::Escape);
-    hand.rest();
+    // The shorter list of stocks leaves that place of the page free.
+    hand.play("key Escape; rest; click 관심 종목에서 고르기; rest");
     hand.click_at(send);
     hand.harness.get_by_label(CHECK).focus();
     hand.steps(1);
@@ -147,7 +147,7 @@ fn a_ticket_is_read_before_it_can_be_sent() {
 fn enter_only_goes_as_far_as_the_ticket() {
     for world in [World::Sample, World::Live] {
         let mut hand = Hand::new(world);
-        hand.play("open NVDA; focus 주문 수량; text 2; key Enter; key Enter; key Enter; rest");
+        hand.play("trade NVDA; focus 주문 수량; text 2; key Enter; key Enter; key Enter; rest");
         hand.play("key Enter; key Space; rest");
         assert!(matches!(hand.app().dialog, Some(Dialog::Ticket(_))));
         assert_eq!(hand.confirmed(), 0, "{world:?}");
@@ -199,7 +199,7 @@ fn leaving_a_ticket_sends_nothing() {
 fn what_is_blocked_can_not_be_sent() {
     for world in [World::Sample, World::Live] {
         let mut hand = Hand::new(world);
-        hand.play("open NVDA; tickets blocked; click 주문 가능 금액의 10%; rest");
+        hand.play("trade NVDA; tickets blocked; click 주문 가능 금액의 10%; rest");
         hand.play("click 주문 확인; rest");
         assert!(hand.has("주문 가능 금액이 부족합니다."));
         assert!(!hand.has(SEND) && !hand.has(PULL));
@@ -212,7 +212,7 @@ fn what_is_blocked_can_not_be_sent() {
 #[test]
 fn what_is_over_has_to_be_checked_again() {
     let mut hand = Hand::new(World::Live);
-    hand.play("open NVDA; tickets over; click 주문 가능 금액의 10%; rest");
+    hand.play("trade NVDA; tickets over; click 주문 가능 금액의 10%; rest");
     hand.play("click 주문 확인; rest");
     assert!(!hand.has(PULL));
     hand.engine.change_tickets(|_| {});
@@ -253,8 +253,8 @@ fn only_the_ticket_that_was_asked_for_last_is_shown() {
     };
     let mut hand = Hand::new(World::Live);
     hand.engine.think();
-    hand.play(&format!("open NVDA; {ASK}"));
-    hand.play("open AAPL");
+    hand.play(&format!("trade NVDA; {ASK}"));
+    hand.play("trade AAPL");
     let nvidia = hand.drafts()[0].clone();
     answer(&mut hand, &nvidia);
     assert!(hand.app().dialog.is_none());
@@ -285,7 +285,7 @@ fn only_the_ticket_that_was_asked_for_last_is_shown() {
 #[test]
 fn a_price_of_the_book_is_taken_over() {
     let mut hand = Hand::new(World::Sample);
-    hand.play("open NVDA; click 시장가; rest; click 매수 호가 172.33; rest");
+    hand.play("trade NVDA; click 시장가; rest; click 매수 호가 172.33; rest");
     hand.play("focus 주문 수량; text 1; click 주문 확인; rest");
     assert_eq!(hand.drafts()[0].price, OrderPrice::Limit(dec!(172.33)));
 }
@@ -293,14 +293,14 @@ fn a_price_of_the_book_is_taken_over() {
 #[test]
 fn american_stocks_are_bought_for_an_amount_of_dollars() {
     let mut hand = Hand::new(World::Sample);
-    hand.play("open NVDA; click 금액으로 주문; rest; focus 주문 금액; text 50.5; rest");
+    hand.play("trade NVDA; click 금액으로 주문; rest; focus 주문 금액; text 50.5; rest");
     hand.play("click 주문 확인; rest");
     let drafts = hand.drafts();
     assert_eq!(drafts[0].size, OrderSize::Amount(dec!(50.5)));
     assert_eq!(drafts[0].price, OrderPrice::Market);
     assert!(hand.texts().iter().any(|t| t.contains("$50.50")));
     // There is no such thing in Korea.
-    hand.play("key Escape; rest; open 005930");
+    hand.play("key Escape; rest; trade 005930");
     assert!(!hand.has("금액으로 주문"));
 }
 
@@ -425,7 +425,7 @@ fn everything_can_be_stopped_from_everywhere() {
         "page 홈; key ctrl+K; rest",
         "page 홈; key ctrl+J; rest",
         "page 홈; click 거래 방식: 실거래; rest",
-        "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+        "trade NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
         "page 매매; enter 규칙 만들기; rest",
         "page 매매; enter 애플 손절·익절 삭제; rest",
     ] {

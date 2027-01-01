@@ -266,35 +266,46 @@ pub fn lag(ctx: &Context, id: Id, place: f32, spring: Spring) -> f32 {
     follow(ctx, id, place, spring) - place
 }
 
-/// Where a selection is on its way between two places. The edge in front runs ahead, so
-/// it stretches like a drop. All of it can move along with what is at `origin`.
-pub fn slide(ctx: &Context, id: Id, target: Rect, origin: Pos2) -> Rect {
+/// Where the mark of the chosen one of several is. It goes over when another one is chosen, and
+/// the edge in front runs ahead, so it stretches like a drop. Otherwise it stays with its
+/// place, wherever that goes and however wide it gets.
+pub fn slide(ctx: &Context, id: Id, chosen: usize, target: Rect) -> Rect {
     const AHEAD: Spring = Spring::new(0.20, 0.86);
     const BEHIND: Spring = Spring::new(0.29, 0.86);
-    let target = target.translate(-origin.to_vec2());
-    let last: Rect = ctx.data(|data| data.get_temp(id)).unwrap_or(target);
-    ctx.data_mut(|data| data.insert_temp(id, target));
-    let ahead = id.with("ahead");
-    let mut direction: Vec2 = ctx.data(|data| data.get_temp(ahead)).unwrap_or_default();
-    if last != target {
-        direction = target.center() - last.center();
-        ctx.data_mut(|data| data.insert_temp(ahead, direction));
+    /// What was chosen last, and which way the mark went to it.
+    #[derive(Clone, Copy)]
+    struct Last {
+        chosen: usize,
+        place: Rect,
+        way: Vec2,
     }
+    let last: Option<Last> = ctx.data(|data| data.get_temp(id));
+    let is_same = last.is_none_or(|last| last.chosen == chosen);
+    let way = match last {
+        Some(last) if is_same => last.way,
+        Some(last) => target.center() - last.place.center(),
+        None => Vec2::ZERO,
+    };
+    let now = Last {
+        chosen,
+        place: target,
+        way,
+    };
+    ctx.data_mut(|data| data.insert_temp(id, now));
     let edge = |name: &str, place: f32, is_ahead: bool| {
         let spring = if is_ahead { AHEAD } else { BEHIND };
-        follow(ctx, id.with(name), place, spring)
+        glide(ctx, id.with(name), place, is_same, spring)
     };
     Rect::from_min_max(
         pos2(
-            edge("left", target.left(), direction.x < 0.0),
-            edge("top", target.top(), direction.y < 0.0),
+            edge("left", target.left(), way.x < 0.0),
+            edge("top", target.top(), way.y < 0.0),
         ),
         pos2(
-            edge("right", target.right(), direction.x > 0.0),
-            edge("bottom", target.bottom(), direction.y > 0.0),
+            edge("right", target.right(), way.x > 0.0),
+            edge("bottom", target.bottom(), way.y > 0.0),
         ),
     )
-    .translate(origin.to_vec2())
 }
 
 /// Scales around a point.
@@ -327,6 +338,71 @@ pub fn scaled<R>(ui: &mut Ui, center: Pos2, scale: f32, add: impl FnOnce(&mut Ui
         scaling(center, scale)
     };
     moved(ui, way, add)
+}
+
+/// How much of something can be seen that comes to the place of something else. That goes first.
+pub fn clear(t: f32) -> f32 {
+    ((t - 0.12) / 0.7).clamp(0.0, 1.0)
+}
+
+/// What one of several choices is about. The contents of another one come in from the side where
+/// its word is, while the old ones fade. `now` is whose contents these are, and `next` what has
+/// been chosen by the end of this frame, which shows its own from the next one on.
+pub fn swap<R>(ui: &mut Ui, id: Id, [now, next]: [usize; 2], add: impl FnOnce(&mut Ui) -> R) -> R {
+    const WAY: f32 = 20.0;
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let left = left_of_way(&ctx, id, now);
+    let start = painted(&ctx, layer);
+    let way = TSTransform::from_translation(vec2(WAY * left, 0.0));
+    let result = moved(ui, way, add);
+    let end = painted(&ctx, layer);
+    if left != 0.0 {
+        let shown = clear(1.0 - left.abs());
+        ctx.graphics_mut(|graphics| {
+            let list = graphics.entry(layer);
+            for i in start..end {
+                list.mutate_shape(ShapeIdx(i), |part| thin(&mut part.shape, shown));
+            }
+        });
+    }
+    if next != now {
+        leave(&ctx, Picture::of(&ctx, layer, start..end));
+    }
+    result
+}
+
+/// How many shapes there are on a layer so far.
+pub fn painted(ctx: &Context, layer: LayerId) -> usize {
+    ctx.graphics(|graphics| graphics.get(layer).map_or(0, |list| list.next_idx().0))
+}
+
+/// Of the way from one choice to another one, from 1 or -1 to 0. What is there from the
+/// beginning has none.
+fn left_of_way(ctx: &Context, id: Id, chosen: usize) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Way {
+        chosen: usize,
+        left: Bob,
+        frame: u64,
+    }
+    let frame = ctx.cumulative_frame_nr();
+    let known: Option<Way> = ctx.data(|data| data.get_temp(id));
+    let mut way = known.filter(|way| way.frame + 1 >= frame).unwrap_or(Way {
+        chosen,
+        left: Bob::default(),
+        frame,
+    });
+    if way.chosen != chosen {
+        way.left = Bob::at(if chosen > way.chosen { 1.0 } else { -1.0 });
+        way.chosen = chosen;
+    }
+    if way.frame != frame {
+        way.frame = frame;
+        way.left.follow(Spring::SMOOTH.step(ctx));
+    }
+    way.left.rest(ctx, 0.003);
+    ctx.data_mut(|data| data.insert_temp(id, way));
+    way.left.place
 }
 
 /// Something that grows out of another place, or shrinks back into it.

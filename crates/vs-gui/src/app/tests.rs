@@ -13,7 +13,9 @@ mod places;
 mod rest;
 mod screen;
 mod script;
+mod stock;
 mod tour;
+mod words;
 mod world;
 
 use std::time::Duration;

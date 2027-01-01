@@ -101,7 +101,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
         return;
     };
     let target = place(selected);
-    let drop = motion::slide(ui.ctx(), id.with("drop"), target, rect.min);
+    let drop = motion::slide(ui.ctx(), id.with("drop"), selected, target);
     let fill = Shape::rect_filled(drop, CornerRadius::from(radius), theme::fill());
     ui.painter().set(slot, fill);
     // On its way, or under the pointer, it rises and bends what it passes.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Galley, Id, Key,
     Layout, Painter, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui,
-    Vec2, WidgetInfo, WidgetType, emath::GuiRounding, lerp, pos2, vec2,
+    Vec2, WidgetInfo, WidgetType, emath::GuiRounding, layers::ShapeIdx, lerp, pos2, vec2,
 };
 use vs_core::Decimal;
 
@@ -597,8 +597,11 @@ impl<'a, T> Choice<'a, T> {
     }
 }
 
+/// How far the ground of the chosen word reaches beyond it. Among fields the words begin that
+/// much later, so it has the same edge as those.
+pub const AROUND_WORD: f32 = 10.0;
 /// Between two of the plain words.
-const BETWEEN_WORDS: f32 = 20.0;
+const BETWEEN_WORDS: f32 = 2.0 * AROUND_WORD;
 const WORD: f32 = 14.0;
 
 /// How wide such choices are.
@@ -613,7 +616,8 @@ fn word_width(ui: &Ui, text: &str) -> f32 {
 }
 
 /// Exclusive choices as plain words, at the left or the right end of the place. The chosen
-/// one is ink, which goes over to another one. Returns whether another one was chosen.
+/// one is ink on a soft ground, which glides over to another one. Returns whether another one
+/// was chosen.
 pub fn words<T: Copy + PartialEq>(
     ui: &mut Ui,
     salt: impl Hash,
@@ -622,7 +626,10 @@ pub fn words<T: Copy + PartialEq>(
     choices: &[Choice<T>],
 ) -> bool {
     let id = ui.id().with(salt);
+    let slot = ui.painter().add(Shape::Noop);
     let mut is_changed = false;
+    let mut chosen = None;
+    let mut grounds = Vec::with_capacity(choices.len());
     let mut left = match align {
         Align::Max => place.right() - words_width(ui, choices),
         _ => place.left(),
@@ -631,7 +638,8 @@ pub fn words<T: Copy + PartialEq>(
         let width = word_width(ui, choice.text);
         let word = Rect::from_x_y_ranges(left..=left + width, place.y_range());
         left += width + BETWEEN_WORDS;
-        let area = Rect::from_center_size(word.center(), vec2(width + BETWEEN_WORDS, 32.0));
+        let size = vec2(width + 2.0 * AROUND_WORD, 32.0);
+        let area = Rect::from_center_size(word.center(), size);
         let response = ui.interact(area, id.with(i), Sense::click());
         if response.clicked() && *current != choice.value {
             *current = choice.value;
@@ -642,6 +650,9 @@ pub fn words<T: Copy + PartialEq>(
             let kind = WidgetType::RadioButton;
             WidgetInfo::selected(kind, ui.is_enabled(), is_chosen, choice.name)
         });
+        if is_chosen {
+            chosen = Some(i);
+        }
         let touch = Touch::of(ui, &response);
         let on = motion::on(ui.ctx(), response.id, is_chosen, Spring::SMOOTH);
         let plain = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
@@ -671,10 +682,37 @@ pub fn words<T: Copy + PartialEq>(
                 choice.color.gamma_multiply(on),
             );
         }
-        focus_ring(ui, &response, area.shrink2(vec2(4.0, 3.0)), 9.0);
+        let ground = area.shrink2(vec2(0.0, 3.0));
+        focus_ring(ui, &response, ground, ground.height() / 2.0);
+        grounds.push(ground);
         response.on_hover_cursor(CursorIcon::PointingHand);
     }
+    paint_choice(ui, id.with("ground"), slot, &grounds, chosen);
     is_changed
+}
+
+/// The ground below the chosen word. Without one it fades where it was.
+fn paint_choice(ui: &Ui, id: Id, slot: ShapeIdx, places: &[Rect], chosen: Option<usize>) {
+    let ctx = ui.ctx();
+    let shown = motion::on(ctx, id, chosen.is_some(), Spring::QUICK);
+    let last = chosen.or_else(|| ctx.data(|data| data.get_temp(id)));
+    let Some((i, &target)) = last.and_then(|i| Some((i, places.get(i)?))) else {
+        return;
+    };
+    if shown <= 0.0 {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(id, i));
+    let drop = motion::slide(ctx, id.with("drop"), i, target);
+    let way = (drop.center().x - target.center().x).abs();
+    let round = CornerRadius::from(drop.height() / 2.0);
+    let fill = theme::fill().gamma_multiply(shown.min(1.0));
+    ui.painter()
+        .set(slot, Shape::rect_filled(drop, round, fill));
+    // On its way it rises and bends what it passes.
+    let risen = (way / 14.0).min(1.0);
+    let drop = drop.expand2(vec2(2.0, 3.0) * risen);
+    glass::lens(ui.painter(), drop, drop.height() / 2.0, risen);
 }
 
 /// The room for the arrow behind a word.
@@ -762,12 +800,8 @@ pub fn segmented<T: Copy + PartialEq>(
         part.on_hover_cursor(CursorIcon::PointingHand);
     }
     if let Some(selected) = choices.iter().position(|c| c.value == *current) {
-        let pill = motion::slide(
-            ui.ctx(),
-            response.id.with("pill"),
-            place(selected),
-            rect.min,
-        );
+        let id = response.id.with("pill");
+        let pill = motion::slide(ui.ctx(), id, selected, place(selected));
         let shadow = Shadow {
             offset: [0, 1],
             blur: 5,

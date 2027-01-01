@@ -156,7 +156,7 @@ pub struct App {
     places: Places,
     /// The side that the page comes from, 1 is the right one.
     turn: f32,
-    /// The stock that the page and the order panel are about.
+    /// The stock that its page and the orders are about.
     symbol: Option<Symbol>,
     /// The latest ones first.
     recent: Vec<Symbol>,
@@ -668,15 +668,22 @@ impl App {
         clicks::ignore_late(ui);
         let window = ui.max_rect();
         let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
-        let shapes = || ctx.graphics(|g| g.get(layer).map_or(0, |list| list.next_idx().0));
         page::canvas(ui.painter(), window);
-        let start = shapes();
-        let acts = ui.scope(|ui| self.turn_to_page(ui, window)).inner;
-        let end = shapes();
+        let start = motion::painted(&ctx, layer);
+        let mut acts = ui.scope(|ui| self.turn_to_page(ui, window)).inner;
+        let end = motion::painted(&ctx, layer);
         motion::fade(&ctx, Order::Background);
         glass::capture(ui.painter());
         let before = self.page;
         let mut page = wanted;
+        // What leads to another page is like a click on its tab.
+        acts.retain(|act| match act {
+            Act::Go(next) => {
+                page = *next;
+                false
+            }
+            _ => true,
+        });
         self.bar(ui, window, &mut page);
         if page != before {
             // It belongs to the page that goes.
@@ -694,8 +701,7 @@ impl App {
         const WAY: f32 = 24.0;
         let t = motion::appear(ui.ctx(), Id::new(("page", self.page)), Spring::SMOOTH);
         let way = TSTransform::from_translation(vec2(self.turn * WAY * (1.0 - t), 0.0));
-        // The other one goes first.
-        ui.multiply_opacity(((t - 0.12) / 0.7).clamp(0.0, 1.0));
+        ui.multiply_opacity(motion::clear(t));
         let mut cx = Cx {
             store: &self.store,
             choices: self.choices,
@@ -706,16 +712,7 @@ impl App {
         let symbol = self.symbol.as_ref();
         motion::moved(ui, way, |ui| match self.page {
             Page::Home => home::show(ui, &mut cx, &mut self.home, window),
-            Page::Stock => {
-                stock::show(
-                    ui,
-                    &mut cx,
-                    &mut self.stock,
-                    &mut self.order,
-                    symbol,
-                    window,
-                );
-            }
+            Page::Stock => stock::show(ui, &mut cx, &mut self.stock, symbol, window),
             Page::Trade => {
                 trade::show(
                     ui,

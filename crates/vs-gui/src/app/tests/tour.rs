@@ -39,9 +39,34 @@ pub const TOUR: &[Stop] = &[
         "open NVDA; move 300 330; rest",
     ),
     (
+        "the last years of a price",
+        World::Sample,
+        "open NVDA; click 3년, 종가; rest; move 300 260; rest",
+    ),
+    (
+        "the same in a large chart",
+        World::Sample,
+        "open NVDA; click 차트 크게 보기; rest; click 3년, 종가; rest",
+    ),
+    (
         "a figure and what it means",
         World::Sample,
         "open NVDA; hover PER; rest; run 60",
+    ),
+    (
+        "another one on an earlier day",
+        World::Sample,
+        "open NVDA; click PBR; rest; move 860 300; rest",
+    ),
+    (
+        "the years of a figure",
+        World::Sample,
+        "open NVDA; scroll -6; hover ROE; rest; run 60",
+    ),
+    (
+        "how a company grows",
+        World::Sample,
+        "open NVDA; scroll -6; hover 순이익 성장; rest; run 60",
     ),
     (
         "a large chart",
@@ -51,7 +76,7 @@ pub const TOUR: &[Stop] = &[
     (
         "all orders in the book",
         World::Sample,
-        "open NVDA; click 호가 모두 보기; rest",
+        "trade NVDA; click 호가 모두 보기; rest",
     ),
     (
         "the averages to choose from",
@@ -59,15 +84,11 @@ pub const TOUR: &[Stop] = &[
         "open NVDA; click 이동평균선 고르기; rest",
     ),
     (
-        "all figures of a stock",
-        World::Sample,
-        "open NVDA; enter 모든 지표 보기; rest",
-    ),
-    (
         "all filings of a stock",
         World::Sample,
         "open NVDA; enter 모든 공시와 공지 보기; rest",
     ),
+    ("a fund", World::Sample, "open NVDA; fund NVDA; rest"),
     ("a stock without anything", World::Empty, "open NVDA"),
     ("a stock without a connection", World::Broken, "open NVDA"),
     ("the strangest stock", World::Extreme, "open NVDA"),
@@ -214,32 +235,32 @@ pub const TOUR: &[Stop] = &[
     (
         "a ticket",
         World::Sample,
-        "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+        "trade NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
     ),
     (
         "a ticket to sell",
         World::Sample,
-        "open AAPL; click 매도; rest; click 보유 수량의 50%; rest; click 주문 확인; rest",
+        "trade AAPL; click 매도; rest; click 보유 수량의 50%; rest; click 주문 확인; rest",
     ),
     (
         "a ticket for real money",
         World::Live,
-        "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+        "trade NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
     ),
     (
         "a ticket that is blocked",
         World::Live,
-        "open NVDA; tickets blocked; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+        "trade NVDA; tickets blocked; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
     ),
     (
         "a ticket that is over",
         World::Live,
-        "open NVDA; tickets over; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
+        "trade NVDA; tickets over; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",
     ),
     (
         "an order for an amount",
         World::Live,
-        "open NVDA; click 금액으로 주문; rest; click 주문 가능 금액의 25%; rest",
+        "trade NVDA; click 금액으로 주문; rest; click 주문 가능 금액의 25%; rest",
     ),
     (
         "a new rule",

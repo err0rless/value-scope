@@ -52,6 +52,12 @@ impl Hand {
                     self.app().choose(Symbol::new(rest));
                     self.rest();
                 }
+                // Where orders for it are made.
+                "trade" => {
+                    self.app().choose(Symbol::new(rest));
+                    self.app().page = Page::Trade;
+                    self.rest();
+                }
                 "click" => self.click(rest),
                 // The same by way of the keyboard, also for what has to be scrolled to.
                 "enter" => {
@@ -104,6 +110,11 @@ impl Hand {
                     };
                     let notices = &mut self.app().notices;
                     notices.add(&ctx, tone, title.into(), detail.into());
+                }
+                // A stock that has a price but no financial statements, like a fund.
+                "fund" => {
+                    self.engine.push(world::fund(&Symbol::new(rest)));
+                    self.steps(2);
                 }
                 // What goes on in the accounts that aren't on screen.
                 "elsewhere" => {

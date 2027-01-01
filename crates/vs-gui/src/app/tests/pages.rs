@@ -83,7 +83,7 @@ fn a_sheet_that_fits_stays_where_it_is() {
         (World::Live, "page 홈; click 거래 방식: 실거래"),
         (
             World::Live,
-            "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인",
+            "trade NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인",
         ),
         (World::Live, "page 매매; enter 규칙 만들기"),
         (
@@ -206,7 +206,8 @@ fn real_money_is_told_on_every_page() {
         hand.play(&format!("page {name}"));
         assert!(hand.has("거래 방식: 실거래"), "{name}");
     }
-    for page in ["open NVDA", "page 매매"] {
+    // Once more right where it is spent.
+    for page in ["page 매매", "trade NVDA"] {
         hand.play(page);
         assert!(hand.has("실거래 · 실제 돈으로 주문합니다"), "{page}");
     }
@@ -231,7 +232,7 @@ fn cash_that_nobody_knows_is_not_nothing() {
     real.cash = None;
     hand.engine.push(vs_core::Event::Portfolio(real));
     let says = |hand: &Hand, what: &str| hand.texts().iter().any(|t| t.contains(what));
-    for page in ["page 홈", "page 매매", "open NVDA"] {
+    for page in ["page 홈", "page 매매", "trade NVDA"] {
         hand.play(page);
         assert!(says(&hand, "알 수 없음"), "{page}");
         for wrong in ["$0.00", "총 자산", "기다리는 중"] {
@@ -305,52 +306,62 @@ fn a_menu_can_be_used_with_the_keyboard() {
 /// With Tab from the first to the last, and back with Shift.
 #[test]
 fn the_keyboard_gets_everywhere() {
-    let mut hand = Hand::new(World::Sample);
-    hand.play("open AAPL");
-    let focused = |hand: &Hand| {
-        let mut nodes = hand.harness.query_all_by(|node| node.is_focused());
-        let node = nodes.next()?;
-        name_of(&node.accesskit_node())
-    };
-    let mut names: Vec<String> = Vec::new();
-    loop {
-        hand.key(Modifiers::NONE, Key::Tab);
-        hand.steps(3);
-        let name = focused(&hand).expect("something that has the focus");
-        // After the last one the first one follows.
-        if names.first() == Some(&name) {
-            break;
-        }
-        names.push(name);
-        assert!(names.len() < 300, "it never ends: {names:?}");
-    }
-    for wanted in [
-        "관심 종목에 넣기",
-        "일봉",
-        "AAPL 차트",
-        "PER",
-        "AI로 이 회사 정리",
-        "매수 호가 231.42",
-        "매도",
-        "주문 수량",
-        "주문 가능 금액의 50%",
-        "홈",
-        "거래 방식: 모의투자",
-        "종목 검색",
+    for (page, wanted) in [
+        (
+            "open AAPL",
+            &[
+                "관심 종목에 넣기",
+                "애플 매매 화면 열기",
+                "일봉",
+                "AAPL 차트",
+                "PER",
+                "ROE",
+                "순이익 성장",
+                "BPS",
+                "AI로 이 회사 정리",
+            ][..],
+        ),
+        (
+            "trade AAPL",
+            &[
+                "매수 호가 231.42",
+                "매도",
+                "주문 수량",
+                "주문 가능 금액의 50%",
+            ],
+        ),
     ] {
-        let is_there = names.iter().any(|name| name.contains(wanted));
-        assert!(is_there, "{wanted} is not among {names:#?}");
-    }
-    let bar = |name: &String| name == "스크롤 막대";
-    assert!(!names.iter().any(bar), "the focus stops at a scroll bar");
-    hand.harness.input_mut().modifiers = Modifiers::SHIFT;
-    hand.harness.get_by_label("종목 검색").focus();
-    hand.steps(3);
-    let last = names.iter().position(|name| name == "종목 검색").unwrap();
-    for name in names[..last].iter().rev() {
-        hand.key(Modifiers::SHIFT, Key::Tab);
+        let mut hand = Hand::new(World::Sample);
+        hand.play(page);
+        let mut names: Vec<String> = Vec::new();
+        loop {
+            hand.key(Modifiers::NONE, Key::Tab);
+            hand.steps(3);
+            let name = hand.focused();
+            assert!(!name.is_empty(), "something has the focus, {page}");
+            // After the last one the first one follows.
+            if names.first() == Some(&name) {
+                break;
+            }
+            names.push(name);
+            assert!(names.len() < 300, "it never ends: {names:?}");
+        }
+        let everywhere = ["홈", "거래 방식: 모의투자", "종목 검색"];
+        for wanted in wanted.iter().chain(&everywhere) {
+            let is_there = names.iter().any(|name| name.contains(wanted));
+            assert!(is_there, "{wanted} is not among {names:#?}");
+        }
+        let bar = |name: &String| name == "스크롤 막대";
+        assert!(!names.iter().any(bar), "the focus stops at a scroll bar");
+        hand.harness.input_mut().modifiers = Modifiers::SHIFT;
+        hand.harness.get_by_label("종목 검색").focus();
         hand.steps(3);
-        assert_eq!(focused(&hand).as_ref(), Some(name));
+        let last = names.iter().position(|name| name == "종목 검색").unwrap();
+        for name in names[..last].iter().rev() {
+            hand.key(Modifiers::SHIFT, Key::Tab);
+            hand.steps(3);
+            assert_eq!(hand.focused(), *name, "{page}");
+        }
     }
 }
 
@@ -413,19 +424,21 @@ fn a_stock_is_found_with_either_shortcut() {
 /// The periods are written like those of real companies: `2026.09`.
 #[test]
 fn results_have_periods_that_fit_and_no_chart_without_a_value() {
-    let mut hand = Hand::new(World::Sample);
+    // As narrow as it can be, and high enough for all of it.
+    let size = [crate::LEAST[0], 2000.0];
+    let mut hand = Hand::with(World::Sample, size, 1.0, None);
     let symbol = Symbol::new("AAPL");
     let mut f = vs_core::sample::fundamentals(&symbol).unwrap();
     for quarter in &mut f.quarters {
         (quarter.operating_income, quarter.ebitda) = (None, None);
     }
     hand.engine.push(vs_core::Event::Fundamentals(Box::new(f)));
-    hand.play("open AAPL; rest; scroll -900; rest");
+    hand.play("open AAPL; rest");
     let texts = hand.texts();
     let count = |text: &str| texts.iter().filter(|t| *t == text).count();
-    // Each of the four charts that are left.
-    assert_eq!((count("25.3"), count("26.3")), (4, 4), "{texts:?}");
-    assert!(count("6월") >= 8 && count("2026.03") == 0, "{texts:?}");
+    // Each of the four charts that are left, and two of margins.
+    assert_eq!((count("25.3"), count("26.3")), (6, 6), "{texts:?}");
+    assert!(count("6월") >= 12 && count("2026.03") == 0, "{texts:?}");
     assert!(hand.has("공시 자료에 없는 항목: 영업이익, EBITDA"));
     hand.play("click 연간; rest");
     assert!(!hand.has("공시 자료에 없는 항목: 영업이익, EBITDA"));

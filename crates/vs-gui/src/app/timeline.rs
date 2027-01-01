@@ -9,6 +9,7 @@ use super::{Act, Cx};
 use crate::format;
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::motion;
 use crate::ui::page;
 use crate::ui::text;
 use crate::ui::widgets::{Choice, icon_button, more, whole_on_hover, words, words_width};
@@ -100,6 +101,7 @@ pub(super) fn all(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown) 
     let all = cx.store.filings.get(symbol).map_or(&[][..], |f| f);
     let critical = all.iter().filter(|f| f.is_critical).count();
     let mut wanted = None;
+    let before = *shown;
     page::section(ui, "공시와 공지", |ui| {
         ui.add_space(-8.0);
         if icon_button(ui, Icon::Close, "공시 접기", true).clicked() {
@@ -118,25 +120,28 @@ pub(super) fn all(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown) 
     });
     let list: Vec<&Filing> = all
         .iter()
-        .filter(|f| match shown {
+        .filter(|f| match before {
             Shown::All => true,
             Shown::Critical => f.is_critical,
             Shown::Notices => f.kind == FilingKind::Notice,
         })
         .collect();
-    if list.is_empty() {
-        let text = match shown {
-            Shown::All => why_empty(cx.store, symbol),
-            Shown::Critical => "눈에 띄는 중요 공시가 없습니다.".into(),
-            Shown::Notices => "최근 공지가 없습니다.".into(),
-        };
-        page::empty(ui, &text, None);
-        return wanted;
-    }
-    page::rows(ui, list.len(), ROW, |ui, i| {
-        if row(ui, cx, list[i], true) {
-            wanted = Some(summary_of(list[i]));
+    let lists = [before, *shown].map(|shown| shown as usize);
+    motion::swap(ui, ui.id().with("filings"), lists, |ui| {
+        if list.is_empty() {
+            let text = match before {
+                Shown::All => why_empty(cx.store, symbol),
+                Shown::Critical => "눈에 띄는 중요 공시가 없습니다.".into(),
+                Shown::Notices => "최근 공지가 없습니다.".into(),
+            };
+            page::empty(ui, &text, None);
+            return;
         }
+        page::rows(ui, list.len(), ROW, |ui, i| {
+            if row(ui, cx, list[i], true) {
+                wanted = Some(summary_of(list[i]));
+            }
+        });
     });
     wanted
 }

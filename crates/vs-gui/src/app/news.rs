@@ -16,6 +16,7 @@ use crate::theme;
 use crate::ui::chrome;
 use crate::ui::glass;
 use crate::ui::inside;
+use crate::ui::motion;
 use crate::ui::page::{self, Grid, SECTION};
 use crate::ui::text;
 use crate::ui::widgets::{Choice, Touch, focus_ring, more, more_width, put_tag, words};
@@ -35,6 +36,12 @@ impl State {
 
     pub fn has_briefing(&self) -> bool {
         self.is_briefed
+    }
+
+    /// Where the list stands among all that can be chosen, in the order of the words.
+    fn place(&self) -> usize {
+        let topic = self.topic.map_or(0, |topic| 1 + topic as usize);
+        2 * topic + self.order as usize
     }
 }
 
@@ -72,8 +79,10 @@ fn chosen<'a>(store: &'a Store, state: &State) -> Vec<&'a News> {
 /// The first one large, three beside it, and the others below in the same three columns.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     const BESIDE: usize = 3;
-    let salt = ("news", state.topic.map(|t| t as u8));
+    let (place, topic) = (state.place(), state.topic);
+    let salt = ("news", topic.map(|t| t as u8));
     let capsule = page::scroll(ui, salt, window, 0..3, |ui, grid| {
+        let id = ui.id().with("news");
         let list = chosen(cx.store, state);
         let job = briefing_job(cx.store, state);
         let first = list.first().filter(|_| job.is_none());
@@ -87,17 +96,22 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
             } else {
                 topics(main, cx, state, line);
             }
-            match (job, first) {
-                (Some(job), _) => briefing(main, cx, state, job),
-                (None, Some(news)) => story(main, cx, grid, news),
-                (None, None) => nothing(main, cx, grid, state),
+            if let Some(job) = job {
+                briefing(main, cx, state, job);
             }
             if !beside.is_empty() {
                 page::section(side, "이어서 볼 뉴스", |ui| orders(ui, state));
             }
-            for news in beside {
-                cell(side, cx, news, true);
-            }
+            motion::swap(main, id, [place, state.place()], |main| {
+                match first {
+                    Some(news) => story(main, cx, grid, news),
+                    None if job.is_none() => nothing(main, cx, grid, topic),
+                    None => {}
+                }
+                for news in beside {
+                    cell(side, cx, news, true);
+                }
+            });
             let can_ask = ai::is_on(cx.store) && job.is_none() && !list.is_empty();
             can_ask.then(|| {
                 let size = vec2(chrome::capsule_width(main, ASK), 36.0);
@@ -106,7 +120,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
         });
         if !below.is_empty() {
             ui.add_space(SECTION - 9.0);
-            cells(ui, cx, grid, below);
+            motion::swap(ui, id.with("below"), [place, state.place()], |ui| {
+                cells(ui, cx, grid, below);
+            });
         }
         capsule
     });
@@ -154,11 +170,9 @@ fn orders(ui: &mut Ui, state: &mut State) {
 }
 
 /// Why there is nothing to read.
-fn nothing(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &State) {
+fn nothing(ui: &mut Ui, cx: &Cx, grid: &Grid, topic: Option<Topic>) {
     let (title, why) = match cx.store.link(Source::News) {
-        _ if !cx.store.news.is_empty() && state.topic.is_some() => {
-            ("이 주제의 뉴스가 아직 없습니다", "")
-        }
+        _ if !cx.store.news.is_empty() && topic.is_some() => ("이 주제의 뉴스가 아직 없습니다", ""),
         Link::Failed(why) => ("뉴스를 받지 못했습니다", &**why),
         Link::Connecting => ("뉴스를 받고 있습니다", ""),
         Link::Missing | Link::Connected => ("아직 받은 뉴스가 없습니다", ""),

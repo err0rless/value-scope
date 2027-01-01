@@ -23,7 +23,7 @@ use crate::ui::menus;
 use crate::ui::page::{self, Note, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{Button, Choice, Emphasis, Field, slide_to_confirm, words};
+use crate::ui::widgets::{AROUND_WORD, Button, Choice, Emphasis, Field, slide_to_confirm, words};
 
 /// Seconds after which an answer doesn't come any more.
 const PATIENCE: f64 = 10.0;
@@ -1069,9 +1069,15 @@ fn labeled(ui: &mut Ui, names: &[&str], widths: &[f32], mut add: impl FnMut(&mut
 }
 
 /// A few choices at the place of a field.
-fn put_words<T: Copy + PartialEq>(ui: &mut Ui, rect: Rect, value: &mut T, choices: &[Choice<T>]) {
-    let salt = ("words", rect.left() as i32, rect.top() as i32);
-    words(ui, salt, (rect, Align::Min), value, choices);
+fn put_words<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    name: &str,
+    rect: Rect,
+    value: &mut T,
+    choices: &[Choice<T>],
+) {
+    let place = rect.with_min_x(rect.left() + AROUND_WORD);
+    words(ui, name, (place, Align::Min), value, choices);
 }
 
 /// How far a price is from the present one.
@@ -1147,7 +1153,7 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
                     if choices.iter().all(|c| c.value != editor.period) {
                         choices.push(Choice::new(editor.period, &other));
                     }
-                    put_words(ui, rect, &mut editor.period, &choices);
+                    put_words(ui, "period", rect, &mut editor.period, &choices);
                 }
             });
         }
@@ -1175,7 +1181,7 @@ fn averages(ui: &mut Ui, editor: &mut Editor) {
             if choices.iter().all(|c| c.value != editor.averages) {
                 choices.push(Choice::new(editor.averages, &other));
             }
-            put_words(ui, rect, &mut editor.averages, &choices);
+            put_words(ui, "averages", rect, &mut editor.averages, &choices);
         },
     );
 }
@@ -1196,7 +1202,7 @@ fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
                 Choice::new(Side::Buy, "매수").color(theme::up()),
                 Choice::new(Side::Sell, "매도").color(theme::down()),
             ];
-            put_words(ui, rect, &mut editor.side, &sides);
+            put_words(ui, "side", rect, &mut editor.side, &sides);
         }
         1 => shares(ui, rect, editor),
         2 => kind(ui, rect, editor),
@@ -1220,7 +1226,7 @@ fn shares(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
 
 fn kind(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
     let kinds = [Choice::new(true, "시장가"), Choice::new(false, "지정가")];
-    put_words(ui, rect, &mut editor.is_market, &kinds);
+    put_words(ui, "kind", rect, &mut editor.is_market, &kinds);
 }
 
 /// The two orders of a bracket, each with a price of its own. That both sell is in its name.
@@ -1270,7 +1276,7 @@ fn ending(ui: &mut Ui, editor: &mut Editor, today: NaiveDate) {
                 text = format!("{}.{}까지", day.month(), day.day());
                 choices.push(Choice::new(editor.until, &text));
             }
-            put_words(ui, rect, &mut editor.until, &choices);
+            put_words(ui, "until", rect, &mut editor.until, &choices);
         },
     );
 }

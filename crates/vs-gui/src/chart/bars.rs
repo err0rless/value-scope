@@ -1,6 +1,9 @@
 //! Columns for figures of several years or days.
 
-use eframe::egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2};
+use eframe::egui::{
+    Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
+    vec2,
+};
 use vs_core::{Currency, Decimal};
 
 use crate::format;
@@ -9,10 +12,45 @@ use crate::ui::motion::{self, Spring};
 use crate::ui::text;
 use crate::ui::widgets::{Trend, paint_step};
 
+/// What is counted.
+#[derive(Clone, Copy)]
+pub enum Unit {
+    Money(Currency),
+    /// A part of something else, such as a margin.
+    Share,
+}
+
+impl Unit {
+    fn text(self, value: Decimal) -> String {
+        match self {
+            Self::Money(currency) => format::amount(currency, value),
+            Self::Share => format::percent(value),
+        }
+    }
+
+    /// How much it has changed, without a direction, and that.
+    fn change(self, before: Decimal, now: Decimal) -> Option<(String, Trend)> {
+        match self {
+            // A change from or to a loss can't be told in percent.
+            Self::Money(_) if before <= Decimal::ZERO || now <= Decimal::ZERO => None,
+            Self::Money(_) => {
+                let rate = (now - before) / before;
+                let text = format::percent_fine(rate.abs());
+                Some((text, Trend::of(rate.round_dp(4))))
+            }
+            Self::Share => {
+                let more = now - before;
+                let text = format!("{}p", format::percent(more.abs()));
+                Some((text, Trend::of(more.round_dp(3))))
+            }
+        }
+    }
+}
+
 /// One figure over time.
 pub struct Figure<'a> {
     pub name: &'a str,
-    pub currency: Currency,
+    pub unit: Unit,
     /// Periods and values, oldest first.
     pub values: &'a [(String, Option<Decimal>)],
 }
@@ -75,37 +113,17 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                 let bar =
                     Rect::from_two_pos(pos2(x - width / 2.0, zero), pos2(x + width / 2.0, end));
                 let color = theme::data().gamma_multiply(0.42 + 0.58 * on);
-                let r = (width * 0.28).min(5.0) as u8;
-                let round = if *value < 0.0 {
-                    CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: r,
-                        se: r,
-                    }
-                } else {
-                    CornerRadius {
-                        nw: r,
-                        ne: r,
-                        sw: 0,
-                        se: 0,
-                    }
-                };
-                if *value < 0.0 {
-                    // A loss is hollow, and hangs below the line.
-                    let line = Stroke::new(1.5, color);
-                    ui.painter()
-                        .rect_stroke(bar, round, line, StrokeKind::Inside);
-                } else {
-                    ui.painter().rect_filled(bar, round, color);
-                }
+                column(ui.painter(), bar, *value < 0.0, color);
             }
             None => {
+                // Above the line, unless there only is room below it.
                 let height = (plot.height() * 0.34).min(30.0);
-                let bar = Rect::from_min_max(
-                    pos2(x - width / 2.0, zero - height),
-                    pos2(x + width / 2.0, zero),
-                );
+                let end = match zero - height < plot.top() {
+                    true => zero + height,
+                    false => zero - height,
+                };
+                let half = width / 2.0;
+                let bar = Rect::from_two_pos(pos2(x - half, end), pos2(x + half, zero));
                 let line = Stroke::new(1.0, theme::faint().gamma_multiply(0.6));
                 ui.painter().rect_stroke(bar, 4.0, line, StrokeKind::Inside);
                 let font = theme::regular(12.0);
@@ -144,6 +162,28 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
     let line = Stroke::new(1.0, theme::thin(0x40));
     let y = ui.painter().round_to_pixel_center(zero);
     ui.painter().hline(plot.x_range(), y, line);
+}
+
+/// Stands on the line. A loss is hollow, and hangs below it.
+fn column(painter: &Painter, bar: Rect, is_loss: bool, color: Color32) {
+    let r = (bar.width() * 0.28).min(5.0) as u8;
+    let square = CornerRadius::ZERO;
+    if is_loss {
+        let round = CornerRadius {
+            sw: r,
+            se: r,
+            ..square
+        };
+        let line = Stroke::new((bar.width() * 0.3).min(1.5), color);
+        painter.rect_stroke(bar, round, line, StrokeKind::Inside);
+    } else {
+        let round = CornerRadius {
+            nw: r,
+            ne: r,
+            ..square
+        };
+        painter.rect_filled(bar, round, color);
+    }
 }
 
 /// `2026.09` takes too much room below a column. The year only stands where a new one starts.
@@ -192,20 +232,82 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
         );
         return;
     };
-    let text = format::amount(figure.currency, *value);
+    let text = figure.unit.text(*value);
     let galley = text::fitted_number(ui, &text, theme::semibold, 16.0, 11.0, rect.width());
     let end = text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::text());
     let before = index.checked_sub(1).and_then(|i| figure.values[i].1);
-    // A change from or to a loss can't be told in percent.
-    if let Some(before) = before.filter(|b| *b > Decimal::ZERO && *value > Decimal::ZERO) {
-        let rate = (value - before) / before;
-        // The arrow says which way it went.
-        let text = format::percent_fine(rate.abs());
-        if end.right() + 74.0 < rect.right() {
-            let trend = Trend::of(rate.round_dp(4));
-            let at = pos2(rect.right(), at.y);
-            paint_step(ui, at, Align2::RIGHT_CENTER, &text, trend, 12.0);
-        }
+    let change = before.and_then(|before| figure.unit.change(before, *value));
+    // The arrow says which way it went.
+    if let Some((text, trend)) = change.filter(|_| end.right() + 74.0 < rect.right()) {
+        let at = pos2(rect.right(), at.y);
+        paint_step(ui, at, Align2::RIGHT_CENTER, &text, trend, 12.0);
+    }
+}
+
+/// Columns next to each other, which end at the right edge. A loss hangs below the line, and
+/// the last one counts. What is unknown leaves its place free.
+fn columns(painter: &Painter, plot: Rect, slot: f32, width: f32, values: &[Option<f64>]) {
+    let known = values.iter().flatten();
+    let (low, high) = known.fold((0.0f64, 0.0f64), |(low, high), v| {
+        (low.min(*v), high.max(*v))
+    });
+    let range = (high - low).max(f64::MIN_POSITIVE);
+    let y = |v: f64| plot.top() + ((high - v) / range) as f32 * plot.height();
+    let zero = if high > low { y(0.0) } else { plot.bottom() };
+    let last = values.len().saturating_sub(1);
+    for (i, value) in values.iter().enumerate() {
+        let Some(value) = value else { continue };
+        let x = plot.right() - (last - i) as f32 * slot - slot / 2.0;
+        let least = if *value < 0.0 { 1.5 } else { -1.5 };
+        let way = y(*value) - zero;
+        let end = zero + if way.abs() < 1.5 { least } else { way };
+        let half = width / 2.0;
+        let bar = Rect::from_two_pos(pos2(x - half, zero), pos2(x + half, end));
+        let strength = if i == last { 1.0 } else { 0.42 };
+        column(
+            painter,
+            bar,
+            *value < 0.0,
+            theme::data().gamma_multiply(strength),
+        );
+    }
+}
+
+/// A figure over several years, as small as a word. It only shows a direction.
+pub fn marks(painter: &Painter, right: Pos2, values: &[Option<f64>]) {
+    const SLOT: f32 = 6.0;
+    const HEIGHT: f32 = 14.0;
+    let size = vec2(SLOT * values.len() as f32, HEIGHT);
+    let plot = Align2::RIGHT_CENTER.anchor_size(right, size);
+    columns(painter, plot, SLOT, 3.5, values);
+}
+
+/// The same large enough to read every value.
+pub fn years(ui: &Ui, rect: Rect, values: &[(String, Option<Decimal>)], is_percent: bool) {
+    const TEXT: f32 = 16.0;
+    let slot = rect.width() / values.len().max(1) as f32;
+    let plot = rect.shrink2(vec2(0.0, TEXT + 2.0));
+    let heights: Vec<_> = values.iter().map(|(_, v)| v.map(format::float)).collect();
+    columns(ui.painter(), plot, slot, (slot * 0.56).min(24.0), &heights);
+    let last = values.len().saturating_sub(1);
+    for (i, (name, value)) in values.iter().enumerate() {
+        let x = rect.left() + (i as f32 + 0.5) * slot;
+        let color = if i == last {
+            theme::text()
+        } else {
+            theme::muted()
+        };
+        let text = match value {
+            Some(value) if is_percent => format::percent(*value),
+            Some(value) => format::quantity(*value),
+            None => format::UNKNOWN.into(),
+        };
+        let middle = Align2::CENTER_CENTER;
+        let at = pos2(x, rect.top() + TEXT / 2.0);
+        let galley = text::fitted_number(ui, &text, theme::regular, 12.0, 9.0, slot - 2.0);
+        text::put(ui.painter(), at, middle, galley, color);
+        let at = pos2(x, rect.bottom() - TEXT / 2.0);
+        text::paint_number(ui, at, middle, name, theme::regular(12.0), color);
     }
 }
 

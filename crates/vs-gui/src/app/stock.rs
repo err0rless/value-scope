@@ -1,23 +1,23 @@
 //! Everything about one stock, understandable at a glance: what it costs, how it got there,
-//! what the company earns and what it has announced. The panel beside it makes orders.
+//! what has been announced and what the company earns. Beside that stands the company in numbers.
 
 use std::collections::HashMap;
 
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, RectAlign, Sense, Ui, WidgetInfo,
+    Align, Align2, Color32, CornerRadius, Id, Layout, Pos2, Rect, RectAlign, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
 use vs_core::chrono::Datelike;
 use vs_core::{
-    AiJob, AiTask, Command, Country, Decimal, Figures, Flow, Interval, MarketHours, News,
-    OrderPrice, Origin, Quote, RuleState, Session, Side, Store, Symbol, TradeMode, Trigger,
+    AiJob, AiTask, Command, Country, Decimal, Figures, Flow, Fundamentals, Interval, MarketHours,
+    News, OrderPrice, Origin, Quote, RuleState, Session, Side, Store, Symbol, TradeMode, Trigger,
 };
 
 use super::ai::{self, Ask, Place};
-use super::figures::{self, Fact};
-use super::order::{self, session_name};
-use super::{Act, Cx, is_cut_off, news, timeline};
-use crate::chart::bars::{self, Figure};
+use super::figures::{self, Beside};
+use super::order::session_name;
+use super::{Act, Cx, Page, is_cut_off, news, timeline};
+use crate::chart::bars::{self, Figure, Unit};
 use crate::chart::candles::{self, Chart, Line, Mark, Range, Subject};
 use crate::format::{self, own};
 use crate::theme;
@@ -29,8 +29,8 @@ use crate::ui::menus;
 use crate::ui::page::{self, Grid, Hero, SECTION};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Choice, Touch, Trend, focus_ring, icon_button, more, paint_change, strong_change,
-    tinted_icon_button, words, words_width,
+    Button, Choice, Touch, Trend, focus_ring, icon_button, more, paint_change, paint_fitted_change,
+    strong_change, tinted_icon_button, words, words_width,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -40,24 +40,19 @@ enum By {
     Years,
 }
 
-/// What can take the place of the overview below the chart.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Whole {
-    Figures,
-    Filings,
-}
-
 #[derive(Default)]
 pub(super) struct State {
     /// What the user reads about a stock in the place of its overview.
     reading: HashMap<Symbol, AiTask>,
-    whole: Option<Whole>,
+    /// All filings take that place.
+    has_filings: bool,
     /// One of them has just been opened, and may be out of sight.
     is_opened: bool,
     chart: Chart,
     /// The chart takes the height of the window.
     is_large: bool,
     by: By,
+    figures: figures::State,
     filings: timeline::Shown,
     /// Candles that the engine has been asked for.
     asked: Option<(Symbol, Interval)>,
@@ -67,7 +62,7 @@ impl State {
     /// For another stock. What the user wants to see of it stays.
     pub fn start_over(&mut self) {
         self.filings = timeline::Shown::default();
-        self.whole = None;
+        self.has_filings = false;
         self.asked = None;
     }
 
@@ -80,11 +75,6 @@ impl State {
         self.reading.get(symbol) == Some(task)
     }
 
-    fn open(&mut self, whole: Whole) {
-        self.whole = Some(whole);
-        self.is_opened = true;
-    }
-
     /// The answer that is shown. If it was canceled the overview is back.
     fn answer<'a>(&self, store: &'a Store, symbol: &Symbol) -> Option<&'a AiJob> {
         let task = self.reading.get(symbol).filter(|_| ai::is_on(store))?;
@@ -95,15 +85,14 @@ impl State {
 /// The button for the assistant.
 const ASK: &str = "AI 정리";
 /// Between the three lines at the top and the chart, which has its own free line.
-const BELOW_TOP: f32 = 6.0;
+pub(super) const BELOW_TOP: f32 = 6.0;
 /// The line of dates ends the chart, and takes a part of the usual space.
-const BELOW_CHART: f32 = 28.0;
+pub(super) const BELOW_CHART: f32 = 28.0;
 
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut Cx,
     state: &mut State,
-    order: &mut order::State,
     symbol: Option<&Symbol>,
     window: Rect,
 ) {
@@ -118,19 +107,59 @@ pub(super) fn show(
         });
         return;
     };
-    let capsule = page::scroll(ui, ("stock", symbol), window, 0..2, |ui, grid| {
-        let capsule = top(ui, cx, state, grid, symbol);
-        ui.add_space(BELOW_TOP);
-        chart(ui, cx, state, symbol, height(grid, window, state.is_large));
-        ui.add_space(BELOW_CHART);
-        below(ui, cx, state, grid, symbol);
-        capsule
+    let capsule = page::scroll(ui, ("stock", symbol), window, 0..3, |ui, grid| {
+        page::columns(ui, grid, [2, 1], |[main, side]| {
+            let capsule = top(main, cx, state, grid, symbol);
+            main.add_space(BELOW_TOP);
+            chart(
+                main,
+                cx,
+                state,
+                symbol,
+                height(grid, window, state.is_large),
+            );
+            main.add_space(BELOW_CHART);
+            below(main, cx, state, grid, symbol);
+            let beside = Beside {
+                top: page::hero_height(grid),
+                chart: height(grid, window, false),
+            };
+            company(side, cx, state, symbol, &beside);
+            capsule
+        })
     });
-    glass::capture(ui.painter());
     if let Some(rect) = capsule {
+        glass::capture(ui.painter());
         explain(ui, cx, state, symbol, rect);
     }
-    order::panel(ui, cx, order, Some(symbol), window, false);
+}
+
+/// The company in numbers, or why there are none and what there is to read instead.
+fn company(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, beside: &Beside) {
+    let store = cx.store;
+    match figures_of(store, symbol) {
+        Some(Err(why)) => {
+            page::section(ui, "기업 지표", |_| {});
+            page::empty(ui, why, None);
+            ui.add_space(SECTION);
+            stock_news(ui, cx, symbol, 6);
+        }
+        known => {
+            let known = known.and_then(|f| f.ok());
+            figures::column(ui, store, &mut state.figures, symbol, known, beside);
+        }
+    }
+}
+
+/// What is known of the company, why that is nothing, or `None` as long as it is on its way.
+fn figures_of<'a>(store: &'a Store, symbol: &Symbol) -> Option<Result<&'a Fundamentals, &'a str>> {
+    let known = store
+        .fundamentals
+        .get(symbol)
+        .map(|f| f.as_ref().map_err(|why| &**why));
+    // They are computed from the price.
+    let broken = Err("시세를 받지 못해 지표를 계산할 수 없습니다.");
+    known.or(is_cut_off(store).then_some(broken))
 }
 
 /// How high the chart is. A higher window has more of it.
@@ -164,9 +193,11 @@ fn explain(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, rect: R
 
 // --- What it costs ------------------------------------------------------------
 
-/// The three lines at the top. Returns the place of the button for the assistant.
+/// The three lines at the top, with the way to make an order. Returns the place of the button
+/// for the assistant.
 fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol) -> Option<Rect> {
     const STAR: f32 = 40.0;
+    const SPACE: f32 = 8.0;
     let store = cx.store;
     let currency = symbol.country().currency();
     let title = store.name(symbol);
@@ -181,7 +212,10 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         true => chrome::capsule_width(ui, ASK),
         false => 0.0,
     };
-    let taken = STAR + capsule;
+    let name = format!("{title} 매매 화면 열기");
+    let trade = Button::new("매매").small().named(&name);
+    let wide = trade.wanted(ui);
+    let taken = STAR + wide + if capsule > 0.0 { SPACE + capsule } else { 0.0 };
     let quote = store.quotes.get(symbol);
     let number = match quote {
         Some(quote) => Some(format::money(currency, quote.price)),
@@ -212,19 +246,40 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
             cx.send(Command::Watch(symbol.clone(), !is_watched));
         }
     });
+    let right = around.above.right_center();
+    let capsule =
+        (capsule > 0.0).then(|| Align2::RIGHT_CENTER.anchor_size(right, vec2(capsule, 36.0)));
+    let at = capsule.map_or(right, |place| place.left_center() - vec2(SPACE, 0.0));
+    let place = Align2::RIGHT_CENTER.anchor_size(at, vec2(wide, 30.0));
+    let is_wanted = inside(ui, "trade", place, Layout::default(), |ui| {
+        trade.show(ui).clicked()
+    });
+    if is_wanted {
+        cx.act(Act::Go(Page::Trade));
+    }
 
     let known = store.candles.get(&(symbol.clone(), Interval::Day));
-    let days = known.map_or(0, |(candles, _)| candles.len());
+    let days = known.map_or(&[][..], |(candles, _)| candles);
     let mut ranges = vec![
         Choice::new(Some(Range::Day), "1일").named("1일, 1분봉"),
         Choice::new(Some(Range::Month), "1개월").named("1개월, 일봉"),
         Choice::new(Some(Range::Quarter), "3개월").named("3개월, 일봉"),
         Choice::new(Some(Range::Half), "6개월").named("6개월, 일봉"),
     ];
-    if days >= YEAR {
+    if days.len() >= YEAR {
         ranges.push(Choice::new(Some(Range::Year), "1년").named("1년, 일봉"));
     }
+    // Only as much as there is.
+    let years = candles::years(days);
+    let [text, name] = [format!("{years}년"), format!("{years}년, 종가")];
+    if years > 1 {
+        ranges.push(Choice::new(Some(Range::Years), &text).named(&name));
+    }
     let mut range = state.chart.range();
+    if range == Some(Range::Years) && years < 2 {
+        // That is all there is of a younger one.
+        range = Some(Range::Year);
+    }
     let place = (around.below, Align::Max);
     let is_changed = words(ui, "range", place, &mut range, &ranges);
     if let Some(range) = range.filter(|_| is_changed) {
@@ -251,9 +306,7 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         let font = theme::regular(16.0);
         text::paint_elided(ui, at, room, &text, font, theme::muted());
     }
-    let size = vec2(capsule, 36.0);
-    let place = Align2::RIGHT_CENTER.anchor_size(around.above.right_center(), size);
-    (capsule > 0.0).then_some(place)
+    capsule
 }
 
 /// A year has about 250 trading days.
@@ -338,7 +391,8 @@ fn chart(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, height: f
     if is_clicked {
         state.is_large = !state.is_large;
     }
-    let taken = averages(ui, &mut state.chart, foot - vec2(28.0, 0.0)) + 28.0;
+    // With some space between them and the last date.
+    let taken = averages(ui, &mut state.chart, foot - vec2(28.0, 0.0)) + 40.0;
 
     let filings = store.filings.get(symbol).map_or(&[][..], |f| f);
     let marks: Vec<Mark> = filings
@@ -490,19 +544,14 @@ fn below(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symb
         }
         return;
     }
-    let figures = store.fundamentals.get(symbol).and_then(|f| f.as_ref().ok());
-    match (state.whole, figures) {
-        (Some(Whole::Figures), Some(f)) => {
-            if figures::all(ui, symbol, f) {
-                state.whole = None;
-            }
-        }
-        (Some(Whole::Filings), _) => match timeline::all(ui, cx, symbol, &mut state.filings) {
-            Some(timeline::Wanted::Summary(task)) => state.read(symbol.clone(), task),
-            Some(_) => state.whole = None,
-            None => {}
-        },
-        _ => overview(ui, cx, state, grid, symbol),
+    if !state.has_filings {
+        overview(ui, cx, state, grid, symbol);
+        return;
+    }
+    match timeline::all(ui, cx, symbol, &mut state.filings) {
+        Some(timeline::Wanted::Summary(task)) => state.read(symbol.clone(), task),
+        Some(_) => state.has_filings = false,
+        None => {}
     }
 }
 
@@ -525,38 +574,36 @@ fn answer(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, job: &AiJob) -> bool {
 }
 
 fn overview(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol) {
-    /// As many as there are rows of figures next to them.
-    const FILINGS: usize = 4;
+    /// As high as as many articles.
+    const FILINGS: usize = 6;
+    const NEWS: usize = 5;
     let store = cx.store;
     held(ui, store, grid, symbol);
-    // They are computed from the price.
-    let broken = Err("시세를 받지 못해 지표를 계산할 수 없습니다.".to_owned());
-    let figures = store.fundamentals.get(symbol);
-    let figures = figures.or(is_cut_off(store).then_some(&broken));
-    page::columns(ui, grid, [1, 1], |[left, right]| {
-        if figures::overview(left, symbol, figures) {
-            state.open(Whole::Figures);
-        }
-        match timeline::overview(right, cx, symbol, FILINGS) {
-            Some(timeline::Wanted::Summary(task)) => state.read(symbol.clone(), task),
-            Some(_) => state.open(Whole::Filings),
-            None => {}
-        }
-    });
-    ui.add_space(SECTION);
     traded(ui, store, grid, symbol);
+    ui.add_space(SECTION - 18.0);
+    let wanted = match figures_of(store, symbol) {
+        // The news stand beside them, where the figures would be.
+        Some(Err(_)) => timeline::overview(ui, cx, symbol, FILINGS),
+        _ => page::columns(ui, grid, [1, 1], |[left, right]| {
+            let wanted = timeline::overview(left, cx, symbol, FILINGS);
+            stock_news(right, cx, symbol, NEWS);
+            wanted
+        }),
+    };
+    match wanted {
+        Some(timeline::Wanted::Summary(task)) => state.read(symbol.clone(), task),
+        Some(_) => {
+            state.has_filings = true;
+            state.is_opened = true;
+        }
+        None => {}
+    }
     results(ui, cx, state, symbol);
-    ui.add_space(SECTION);
     // Only Korea tells who buys.
     let flows = store.flows.get(symbol).filter(|f| !f.is_empty());
-    match flows {
-        Some(flows) if symbol.country() == Country::Kr => {
-            page::columns(ui, grid, [1, 1], |[left, right]| {
-                self::flows(left, flows);
-                stock_news(right, cx, symbol, 4);
-            });
-        }
-        _ => stock_news(ui, cx, symbol, 8),
+    if let Some(flows) = flows.filter(|_| symbol.country() == Country::Kr) {
+        ui.add_space(SECTION);
+        self::flows(ui, flows);
     }
 }
 
@@ -574,7 +621,7 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
         "내 보유"
     };
     let currency = symbol.country().currency();
-    let fact = |name: &str, value: String| Fact {
+    let named = |name: &str, value: String| Fact {
         name: name.into(),
         value,
     };
@@ -582,20 +629,19 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     let profit = own::sum(currency, h.profit.abs());
     let rate = format::percent_fine(h.profit_rate.abs());
     page::columns(ui, grid, [1, 1], |[left, right]| {
-        let [first, second] = figures::halves(left);
-        let shares = fact(title, own::shares(h.quantity));
-        figures::fact(left, first, &shares, theme::text());
-        let average = fact("평균 단가", own::price(currency, h.average_price));
-        figures::fact(left, second, &average, theme::text());
-        let [first, second] = figures::halves(right);
-        let value = fact("평가금액", own::sum(currency, h.value));
-        figures::fact(right, first, &value, theme::text());
+        let [first, second] = halves(left);
+        fact(left, first, &named(title, own::shares(h.quantity)));
+        let average = named("평균 단가", own::price(currency, h.average_price));
+        fact(left, second, &average);
+        let [first, second] = halves(right);
+        let value = named("평가금액", own::sum(currency, h.value));
+        fact(right, first, &value);
         // The rate is enough as long as the sum is hidden.
         let profit = match own::is_hidden() {
             true => rate,
             false => format!("{profit} · {rate}"),
         };
-        figures::change(right, second, "수익", &profit, trend);
+        change(right, second, "수익", &profit, trend);
     });
     ui.add_space(SECTION - 18.0);
 }
@@ -617,37 +663,101 @@ fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     };
     let unknown = || format::UNKNOWN.to_owned();
     let price = |value: Option<Decimal>| value.map_or(unknown(), |v| format::money(currency, v));
-    let fact = |name: String, value: String| Fact { name, value };
+    let named = |name: String, value: String| Fact { name, value };
     let today = [
-        fact(
+        named(
             "오늘 거래량".into(),
             volume.map_or(unknown(), |v| format::count(v) + "주"),
         ),
-        fact(
+        named(
             "거래대금".into(),
             turnover.map_or(unknown(), |v| format::amount(currency, v)),
         ),
     ];
     let year = [
-        fact(format!("{time} 최저"), price(low)),
-        fact(format!("{time} 최고"), price(high)),
+        named(format!("{time} 최저"), price(low)),
+        named(format!("{time} 최고"), price(high)),
     ];
     page::columns(ui, grid, [1, 1], |sides| {
         for (ui, facts) in sides.into_iter().zip([today, year]) {
-            for (cell, fact) in figures::halves(ui).into_iter().zip(&facts) {
-                figures::fact(ui, cell, fact, theme::text());
+            for (cell, known) in halves(ui).into_iter().zip(&facts) {
+                fact(ui, cell, known);
             }
         }
     });
 }
 
+/// Something with its name above it.
+struct Fact {
+    name: String,
+    value: String,
+}
+
+/// Places for two of them next to each other.
+fn halves(ui: &mut Ui) -> [Rect; 2] {
+    const HEIGHT: f32 = 54.0;
+    const GAP: f32 = 32.0;
+    let size = vec2(ui.available_width(), HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let width = (rect.width() - GAP) / 2.0;
+    [0.0, width + GAP]
+        .map(|x| Rect::from_min_size(pos2(rect.left() + x, rect.top()), vec2(width, HEIGHT)))
+}
+
+fn fact(ui: &mut Ui, cell: Rect, fact: &Fact) {
+    let id = ui.id().with(("fact", &fact.name));
+    let response = ui.interact(cell, id, Sense::hover());
+    response.widget_info(|| {
+        let text = format!("{} {}", fact.name, fact.value);
+        WidgetInfo::labeled(WidgetType::Label, true, text)
+    });
+    paint_fact(ui, cell, &fact.name, &fact.value);
+}
+
+/// The same for what goes up and down.
+fn change(ui: &mut Ui, cell: Rect, name: &str, text: &str, trend: Trend) {
+    let response = ui.interact(cell, ui.id().with(("fact", name)), Sense::hover());
+    response.widget_info(|| {
+        let sign = match trend {
+            Trend::Up => "+",
+            Trend::Down => format::MINUS,
+            Trend::Flat => "",
+        };
+        WidgetInfo::labeled(WidgetType::Label, true, format!("{name} {sign}{text}"))
+    });
+    paint_fact(ui, cell, name, "");
+    let at = pos2(cell.left(), cell.top() + 31.0);
+    let left = Align2::LEFT_CENTER;
+    paint_fitted_change(ui, at, left, text, trend, [17.0, 10.0], cell.width());
+}
+
+/// The name is small above the value, whose unit is smaller than its digits.
+fn paint_fact(ui: &Ui, cell: Rect, name: &str, value: &str) {
+    let at = pos2(cell.left(), cell.top() + 9.0);
+    let font = theme::regular(13.5);
+    text::paint_elided(ui, at, cell.width(), name, font, theme::muted());
+    let at = pos2(cell.left(), cell.top() + 31.0);
+    text::paint_with_unit(ui, at, value, [20.0, 14.0], cell.width(), theme::text());
+}
+
 // --- What the company earns ---------------------------------------------------
 
+type Part = fn(&Figures) -> Option<Decimal>;
+
 fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
-    const HEIGHT: f32 = 168.0;
-    const LEAST: f32 = 180.0;
-    const SPACE: f32 = 48.0;
-    const BELOW: f32 = 30.0;
+    const SUMS: [(&str, Part); 6] = [
+        ("매출", |f| f.revenue),
+        ("영업이익", |f| f.operating_income),
+        ("EBITDA", |f| f.ebitda),
+        ("순이익", |f| f.net_income),
+        ("영업활동 현금흐름", |f| f.operating_cash_flow),
+        ("잉여현금흐름", |f| f.free_cash_flow),
+    ];
+    const MARGINS: [(&str, Part); 3] = [
+        ("매출총이익률", |f| f.margin(|f| f.gross_profit)),
+        ("영업이익률", |f| f.margin(|f| f.operating_income)),
+        ("순이익률", |f| f.margin(|f| f.net_income)),
+    ];
     let Some(Ok(f)) = cx.store.fundamentals.get(symbol) else {
         return;
     };
@@ -672,23 +782,30 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
         page::empty(ui, text, None);
         return;
     }
-    type Part = fn(&Figures) -> Option<Decimal>;
-    let mut figures: Vec<(&str, Part)> = vec![
-        ("매출", |f| f.revenue),
-        ("영업이익", |f| f.operating_income),
-        ("EBITDA", |f| f.ebitda),
-        ("순이익", |f| f.net_income),
-        ("영업활동 현금흐름", |f| f.operating_cash_flow),
-        ("잉여현금흐름", |f| f.free_cash_flow),
-    ];
+    let id = ui.id().with(("result", symbol, state.by == By::Years));
     // Banks don't tell all of them, and a chart without a value only takes room.
     let is_known = |(_, part): &(&str, Part)| list.iter().any(|f| part(f).is_some());
-    let missing: Vec<&str> = figures
-        .iter()
-        .filter(|f| !is_known(f))
-        .map(|f| f.0)
-        .collect();
-    figures.retain(is_known);
+    let (sums, missing): (Vec<_>, Vec<_>) = SUMS.into_iter().partition(is_known);
+    let margins: Vec<_> = MARGINS.into_iter().filter(is_known).collect();
+    charts(ui, id, list, &sums, Unit::Money(f.currency));
+    if !margins.is_empty() {
+        ui.add_space(30.0);
+        charts(ui, id, list, &margins, Unit::Share);
+    }
+    if !missing.is_empty() {
+        ui.add_space(14.0);
+        let names: Vec<&str> = missing.iter().map(|(name, _)| *name).collect();
+        let text = format!("공시 자료에 없는 항목: {}", names.join(", "));
+        text::paragraph(ui, &text, 13.0, theme::muted());
+    }
+}
+
+/// One chart for each of them, as many next to each other as there is room for.
+fn charts(ui: &mut Ui, id: Id, list: &[Figures], figures: &[(&str, Part)], unit: Unit) {
+    const HEIGHT: f32 = 168.0;
+    const LEAST: f32 = 180.0;
+    const SPACE: f32 = 48.0;
+    const BELOW: f32 = 30.0;
     let room = ui.available_width();
     let most = (((room + SPACE) / (LEAST + SPACE)).floor() as usize).clamp(1, 3);
     // No row is left half empty if that can be.
@@ -705,20 +822,12 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
         );
         let place = Rect::from_min_size(rect.min + at, vec2(width, HEIGHT));
         let values: Vec<_> = list.iter().map(|f| (f.period.clone(), part(f))).collect();
-        let id = ui
-            .id()
-            .with(("result", symbol, name, state.by == By::Years));
         let figure = Figure {
             name,
-            currency: f.currency,
+            unit,
             values: &values,
         };
-        bars::figure(ui, id, place, &figure);
-    }
-    if !missing.is_empty() {
-        ui.add_space(14.0);
-        let text = format!("공시 자료에 없는 항목: {}", missing.join(", "));
-        text::paragraph(ui, &text, 13.0, theme::muted());
+        bars::figure(ui, id.with(name), place, &figure);
     }
 }
 
@@ -727,7 +836,8 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
 /// Three kinds of investors over the last weeks, newest at the end.
 fn flows(ui: &mut Ui, flows: &[Flow]) {
     const DAYS: usize = 20;
-    const FLOW: f32 = 92.0;
+    const FLOW: f32 = 104.0;
+    const SPACE: f32 = 48.0;
     page::section_about(ui, "투자자별 순매수", "최근 20거래일", false, |_| {});
     let mut days: Vec<&Flow> = flows.iter().take(DAYS).collect();
     days.reverse();
@@ -737,9 +847,12 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
         ("기관", |f| f.institution),
         ("개인", |f| f.individual),
     ];
-    for (name, part) in kinds {
-        let size = vec2(ui.available_width(), FLOW);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let size = vec2(ui.available_width(), FLOW);
+    let (whole, _) = ui.allocate_exact_size(size, Sense::hover());
+    let width = (whole.width() - 2.0 * SPACE) / 3.0;
+    for (i, (name, part)) in kinds.into_iter().enumerate() {
+        let left = whole.left() + i as f32 * (width + SPACE);
+        let rect = Rect::from_min_size(pos2(left, whole.top()), vec2(width, FLOW));
         let values: Vec<_> = days.iter().map(|f| part(f)).collect();
         let plot = Rect::from_min_max(
             pos2(rect.left(), rect.top() + 26.0),
@@ -786,7 +899,7 @@ fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) {
     list.truncate(most);
     page::section(ui, "이 종목의 뉴스", |ui| {
         if more(ui, "전체 뉴스", "전체 뉴스 보기").clicked() {
-            cx.act(Act::Go(super::Page::News));
+            cx.act(Act::Go(Page::News));
         }
     });
     if list.is_empty() {

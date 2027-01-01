@@ -186,19 +186,28 @@ fn foot(plot: Rect) -> f32 {
     plot.bottom() + FOOT - 8.0
 }
 
-/// Names the months where they begin, as many as fit.
-fn months(ui: &Ui, plot: Rect, values: &Values, from: f32, x: &dyn Fn(usize) -> f32, end: f32) {
+/// Every how many months one has a name, if that much room belongs to each. They are always the
+/// same ones of a year.
+pub(super) fn every(width: f32) -> u32 {
     const BETWEEN: f32 = 52.0;
+    let wide = |every: &u32| width * *every as f32 >= BETWEEN;
+    [1, 2, 3, 6].into_iter().find(wide).unwrap_or(12)
+}
+
+/// Names the months where they begin, as many as fit.
+pub(super) fn months(
+    ui: &Ui,
+    plot: Rect,
+    values: &Values,
+    from: f32,
+    x: &dyn Fn(usize) -> f32,
+    end: f32,
+) {
     let first = from.ceil() as usize;
     let starts: Vec<usize> = (first.max(1)..values.len())
         .filter(|&i| month(values[i].0) != month(values[i - 1].0))
         .collect();
-    // Every second or third one where they are close, but always the same of a year.
-    let width = plot.width() / starts.len().max(1) as f32;
-    let every = [1, 2, 3, 6, 12]
-        .into_iter()
-        .find(|every| width * *every as f32 >= BETWEEN);
-    let every = every.unwrap_or(12);
+    let every = every(plot.width() / starts.len().max(1) as f32);
     for i in starts {
         let date = values[i].0;
         if !date.month0().is_multiple_of(every) {
@@ -253,7 +262,7 @@ fn reading(ui: &Ui, rect: Rect, plot: Rect, at: Pos2, [day, value]: &[String; 2]
 }
 
 /// A point that stands out from the lines that go through it.
-fn dot(painter: &Painter, at: Pos2) {
+pub(super) fn dot(painter: &Painter, at: Pos2) {
     painter.circle_filled(at, 6.5, theme::knob());
     painter.circle_filled(at, 4.0, theme::text());
 }
@@ -392,6 +401,12 @@ mod tests {
         let [low, high] = fitting([50.0, 150.0].into_iter());
         assert!(low < 50.0 && high > 150.0 && high - low < 120.0);
         assert_eq!(fitting(std::iter::empty()), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn as_many_months_have_names_as_there_is_room_for() {
+        let named = [100.0, 52.0, 30.0, 18.0, 9.0, 2.0].map(every);
+        assert_eq!(named, [1, 1, 2, 3, 6, 12]);
     }
 
     #[test]

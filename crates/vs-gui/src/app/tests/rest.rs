@@ -84,6 +84,15 @@ fn nothing_keeps_the_user_waiting() {
     check("another kind of money", &|hand| {
         hand.click("모의투자로 돌아가기")
     });
+    check("another topic", &|hand| hand.play("page 뉴스; click 경제"));
+    check("another order", &|hand| hand.click("최신순"));
+    check("another multiple", &|hand| {
+        hand.play("open NVDA; click PBR")
+    });
+    check("a longer past", &|hand| hand.click("3년, 종가"));
+    check("the way to an order", &|hand| {
+        hand.click("엔비디아 매매 화면 열기")
+    });
     check("a message", &|hand| {
         hand.play("say 주문했습니다/엔비디아 1주 매수");
         hand.steps(1);
@@ -146,6 +155,12 @@ fn without_animations_everything_is_there_at_once() {
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a form", &|hand| hand.play("page 매매; enter 규칙 만들기"));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("another topic", &|hand| hand.play("page 뉴스; click 경제"));
+    check("another order", &|hand| hand.click("최신순"));
+    check("another multiple", &|hand| {
+        hand.play("open NVDA; click PBR")
+    });
+    check("a longer past", &|hand| hand.click("3년, 종가"));
     check("the settings", &|hand| hand.click("설정"));
     check("the night", &|hand| hand.click("다크"));
     // The bar of the page is there for a while after it has moved.

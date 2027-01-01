@@ -104,8 +104,18 @@ pub fn choice(ui: &mut Ui, name: &str, note: &str, is_chosen: bool) -> Response 
     whole_on_hover(response, is_cut, name)
 }
 
-/// Explains what is under the pointer, or has the focus, on a small sheet next to it.
+/// Explains what is under the pointer, or has the focus, on a small sheet below it.
 pub fn explain(response: &Response, width: f32, add: impl FnOnce(&mut Ui)) {
+    explain_at(response, RectAlign::BOTTOM_START, width, add);
+}
+
+/// The same to the left of it, where it doesn't cover the lines that follow. For a column of
+/// figures that one reads from top to bottom.
+pub fn explain_beside(response: &Response, add: impl FnOnce(&mut Ui)) {
+    explain_at(response, RectAlign::LEFT_START, 320.0, add);
+}
+
+fn explain_at(response: &Response, place: RectAlign, width: f32, add: impl FnOnce(&mut Ui)) {
     let mut tooltip = Tooltip::for_enabled(response);
     let has_focus = response.has_focus()
         && response
@@ -116,7 +126,7 @@ pub fn explain(response: &Response, width: f32, add: impl FnOnce(&mut Ui)) {
     }
     let id = response.id.with("explain");
     let from = Rect::from_center_size(response.rect.center(), response.rect.size() * 0.6);
-    tooltip.popup = tooltip.popup.frame(Frame::NONE).gap(8.0);
+    tooltip.popup = tooltip.popup.align(place).frame(Frame::NONE).gap(8.0);
     tooltip.width(width).show(|ui| {
         let look = Look::MENU.radius(16.0);
         motion::emerge(ui, id, Some(from), look, |ui| {

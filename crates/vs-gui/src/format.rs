@@ -178,6 +178,13 @@ pub fn signed_percent(rate: Decimal) -> String {
     )
 }
 
+/// How much a company has grown: 0.123 is `+12.3%`.
+pub fn growth(rate: Decimal) -> String {
+    let percent = percent_of(rate);
+    let sign = plus(percent, percent_places(percent).min(1));
+    format!("{sign}{}", self::percent(rate.abs()))
+}
+
 /// 0.123 is `12.3%`.
 pub fn percent(rate: Decimal) -> String {
     let percent = percent_of(rate);
@@ -213,14 +220,14 @@ fn percent_places(percent: Decimal) -> u32 {
     }
 }
 
-/// How many times something is another: `12.3배`.
+/// How many times something is another: `12.34배`.
 pub fn times(value: Decimal) -> String {
     let places = if value.abs() >= Decimal::from(100) {
         0
     } else {
         2
     };
-    format!("{}{}배", sign(value, places), grouped(value, places, false))
+    format!("{}{}배", sign(value, places), grouped(value, places, true))
 }
 
 pub fn index(value: Decimal) -> String {
@@ -265,6 +272,20 @@ pub fn day(today: NaiveDate, date: NaiveDate) -> String {
             format!("{}월 {}일", date.month(), date.day())
         }
         _ => full_day(date),
+    }
+}
+
+/// How long something has lasted, in whole months: `4년 3개월`, `5년`, `11개월`.
+pub fn duration(from: NaiveDate, to: NaiveDate) -> String {
+    let months = |day: NaiveDate| day.year() * 12 + day.month0() as i32;
+    // Two weeks more make another month.
+    let days = to.day() as i32 - from.day() as i32;
+    let rest = i32::from(days > 15) - i32::from(days < -15);
+    let all = (months(to) - months(from) + rest).max(1);
+    match (all / 12, all % 12) {
+        (0, months) => format!("{months}개월"),
+        (years, 0) => format!("{years}년"),
+        (years, months) => format!("{years}년 {months}개월"),
     }
 }
 
@@ -366,6 +387,33 @@ mod tests {
         assert_eq!(change(Currency::Usd, dec!(-0.0012), dec!(0.31)), "$0.0012");
         assert_eq!(signed_percent(dec!(-0.01234)), "−1.23%");
         assert_eq!(signed_percent(dec!(-0.000001)), "0.00%");
+    }
+
+    #[test]
+    fn growth_has_a_sign_and_one_place() {
+        assert_eq!(growth(dec!(0.1234)), "+12.3%");
+        assert_eq!(growth(dec!(-0.25)), "−25.0%");
+        assert_eq!(growth(dec!(0.0001)), "0.0%");
+        assert_eq!(growth(dec!(123.456)), "+12,346%");
+    }
+
+    #[test]
+    fn multiples_stand_below_each_other() {
+        assert_eq!(times(dec!(32.567)), "32.57배");
+        assert_eq!(times(dec!(2.9)), "2.90배");
+        assert_eq!(times(dec!(-0.4)), "−0.40배");
+        assert_eq!(times(dec!(1234.5)), "1,234배");
+    }
+
+    #[test]
+    fn a_duration_is_told_in_years_and_months() {
+        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+        let of = |from, to| duration(day(from), day(to));
+        assert_eq!(of("2022-10-03", "2026-12-31"), "4년 3개월");
+        assert_eq!(of("2022-01-03", "2026-12-31"), "5년");
+        assert_eq!(of("2021-12-31", "2026-12-31"), "5년");
+        assert_eq!(of("2026-01-31", "2026-12-30"), "11개월");
+        assert_eq!(of("2026-12-30", "2026-12-31"), "1개월");
     }
 
     #[test]

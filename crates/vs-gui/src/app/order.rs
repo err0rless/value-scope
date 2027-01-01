@@ -21,8 +21,8 @@ use crate::ui::menus;
 use crate::ui::page::{self, Grid};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Emphasis, Field, Touch, Trend, focus_ring, icon_button, paint_change,
-    segmented, tinted_icon_button, words,
+    AROUND_WORD, Button, Choice, Emphasis, Field, Touch, Trend, focus_ring, icon_button,
+    paint_change, segmented, tinted_icon_button, words,
 };
 
 /// What is left for fees when everything is spent.
@@ -271,7 +271,7 @@ impl Sizes {
             top: size(10.0, 14.0),
             bottom: size(16.0, 24.0),
             sides: size(36.0, 42.0),
-            kinds: size(20.0, 24.0),
+            kinds: size(22.0, 24.0),
             slot: size(38.0, 44.0),
             quick: size(28.0, 30.0),
             line: size(20.0, 22.0),
@@ -290,7 +290,7 @@ impl Sizes {
 }
 
 /// The sheet lies on the last column of a page, and reaches beyond its edges.
-fn place(window: Rect, has_header: bool) -> Rect {
+fn place(window: Rect) -> Rect {
     let grid = Grid::of(window);
     let column = grid.span(2..3);
     let around = grid.around();
@@ -298,30 +298,27 @@ fn place(window: Rect, has_header: bool) -> Rect {
         column.min - around..=column.max + around,
         window.top() + around..=window.bottom() - chrome::COVERED + 4.0,
     );
-    rect.with_max_y(rect.bottom().min(rect.top() + tallest(has_header)))
+    rect.with_max_y(rect.bottom().min(rect.top() + tallest()))
 }
 
 /// More room than that would only take the form away from the book.
-fn tallest(has_header: bool) -> f32 {
+fn tallest() -> f32 {
     let sizes = Sizes::of(f32::INFINITY);
-    let header = if has_header { HEADER + 8.0 } else { 0.0 };
     let book = 2.0 * LEVELS as f32 * ROW + MIDDLE;
-    let above = sizes.top + chrome::MODE_LINE + 8.0 + header;
+    let above = sizes.top + chrome::MODE_LINE + 8.0 + HEADER + 8.0;
     above + book + sizes.apart + sizes.form() + sizes.bottom
 }
 
-/// The panel beside a page. `has_header` names the stock, where the page doesn't. What lies
-/// below it was captured before.
+/// The panel beside the page. What lies below it was captured before.
 pub(super) fn panel(
     ui: &mut Ui,
     cx: &mut Cx,
     state: &mut State,
     symbol: Option<&Symbol>,
     window: Rect,
-    has_header: bool,
 ) {
     let is_live = cx.store.mode == TradeMode::Live;
-    let rect = place(window, has_header);
+    let rect = place(window);
     let sizes = Sizes::of(rect.height());
     glass::panel(ui.painter(), rect, Look::PANEL);
     let inner = Rect::from_x_y_ranges(
@@ -345,10 +342,8 @@ pub(super) fn panel(
         let subject = Subject::new(cx.store, symbol);
         let end = Rect::from_min_size(top, vec2(inner.width(), chrome::MODE_LINE));
         whole_book(ui, state, &subject, end, is_live);
-        if has_header {
-            header(ui, cx, &subject);
-            ui.add_space(8.0);
-        }
+        header(ui, cx, &subject);
+        ui.add_space(8.0);
         let room = inner.bottom() - ui.cursor().top() - sizes.form() - sizes.apart;
         let size = vec2(ui.available_width(), room.max(0.0));
         let (place, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -606,6 +601,7 @@ fn form(ui: &mut Ui, cx: &mut Cx, state: &mut State, subject: &Subject, sizes: &
         kinds.push(Choice::new(Kind::Amount, "금액").named("금액으로 주문"));
     }
     let (line, _) = ui.allocate_exact_size(vec2(width, sizes.kinds), Sense::hover());
+    let line = line.with_min_x(line.left() + AROUND_WORD);
     if words(ui, "kind", (line, Align::Min), &mut kind, &kinds) {
         state.kind = kind;
     }

@@ -15,7 +15,9 @@ use crate::ui::inside;
 use crate::ui::page;
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
-use crate::ui::widgets::{Choice, Field, Touch, focus_ring, icon_button, words, words_width};
+use crate::ui::widgets::{
+    AROUND_WORD, Choice, Field, Touch, focus_ring, icon_button, words, words_width,
+};
 
 /// More of them are not worth a look.
 const MOST: usize = 7;
@@ -191,9 +193,10 @@ fn about(ui: &mut Ui, store: &Store, state: &mut State) {
             Choice::new(true, &name).named("이 종목에 대해"),
             Choice::new(false, "내 종목 전체").named("내 종목 전체에 대해"),
         ];
-        left += words_width(ui, &choices) + 24.0;
-        let place = (rect, Align::Min);
+        left += AROUND_WORD;
+        let place = (rect.with_min_x(left), Align::Min);
         words(ui, "about", place, &mut state.is_about_it, &choices);
+        left += words_width(ui, &choices) + AROUND_WORD + 16.0;
     }
     let text = "질문마다 따로 답하며, 앞의 질문은 기억하지 않습니다.";
     let galley = text::elided(ui, text, theme::regular(13.0), rect.right() - left);
