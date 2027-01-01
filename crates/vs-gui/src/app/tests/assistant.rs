@@ -85,9 +85,17 @@ fn a_point_without_a_source_says_so() {
         });
         names.collect::<Vec<_>>().join(" ")
     };
-    assert!(name(&hand, bare).contains("(근거 없음)"));
-    assert!(!name(&hand, backed).contains("(근거 없음)"));
-    assert!(hand.texts().iter().any(|text| text == "근거 없음"));
+    assert!(name(&hand, bare).contains("(AI 배경지식)"));
+    assert!(!name(&hand, backed).contains("(AI 배경지식)"));
+    let sees = |hand: &Hand, words: &str| hand.texts().iter().any(|text| text == words);
+    assert!(sees(&hand, "AI 배경지식"));
+    // What that means is explained at the pointer, and to screen readers.
+    let why = "앱이 넘긴 자료가 아니라 AI가 원래 알던 내용입니다. 최신이 아닐 수 있습니다.";
+    let is_told = |node: &AccessKitNode| node.description().as_deref() == Some(why);
+    assert_eq!(hand.harness.query_all_by(is_told).count(), 1);
+    assert!(!sees(&hand, why));
+    hand.play(&format!("hover {bare}; rest"));
+    assert!(sees(&hand, why));
 }
 
 #[test]

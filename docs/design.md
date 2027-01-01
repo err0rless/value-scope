@@ -27,7 +27,7 @@ Red and blue tell where a price goes, buying and selling, as everywhere in Korea
 | Averages in the chart | The longer the time, the paler and thicker the line |
 | A connection | A full dot, or a ring without it |
 | Something that failed | An icon, and a sentence that says what to do |
-| A point of the assistant without a source | A ring and `근거 없음` |
+| A point of the assistant without a source | `AI 배경지식` in small letters where the numbers of the sources would be. It may be right, but is not from what the app has sent, and may be old |
 | Made-up data | `예시` next to the title |
 | Something unknown | `–`, with the reason on hover. Screen readers say `알 수 없음` |
 | An own amount while it is hidden | Four dots of thinned ink, `••••`. Screen readers say `숨김` |

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    Align2, Context, CornerRadius, CursorIcon, Galley, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2,
+    Align2, Context, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rect, Sense, Ui, Vec2,
     WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{AiAnswer, AiJob, AiPoint, AiSection, AiState, AiTask, Command, Store, Time};
@@ -21,8 +21,7 @@ use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Note, note};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Emphasis, Touch, focus_ring, icon_button, more, put_tag, skeleton, tag_width,
-    whole_on_hover,
+    Button, Emphasis, Touch, focus_ring, icon_button, more, skeleton, whole_on_hover,
 };
 
 /// Without a tool nothing on the pages mentions any of this.
@@ -347,7 +346,10 @@ impl Cited {
     }
 }
 
-const BARE: &str = "근거 없음";
+/// What a point says that comes from no source, at the place where their numbers would be.
+const BARE: &str = "AI 배경지식";
+const WHY_BARE: &str =
+    "앱이 넘긴 자료가 아니라 AI가 원래 알던 내용입니다. 최신이 아닐 수 있습니다.";
 const SIZE: f32 = 15.0;
 /// Between two sections next to each other.
 const BETWEEN: f32 = 56.0;
@@ -356,7 +358,7 @@ const BETWEEN: f32 = 56.0;
 struct Said {
     galley: Arc<Galley>,
     marks: Vec<(usize, Rect)>,
-    /// Where it says that nothing backs it.
+    /// Where it says that it has none.
     bare: Option<Pos2>,
     height: f32,
 }
@@ -381,9 +383,10 @@ impl Said {
             rect.translate(vec2(Self::FRONT, 0.0))
         };
         let sources = cited.by(point);
-        let bare = sources
-            .is_empty()
-            .then(|| place(tag_width(ui, BARE)).left_center());
+        let bare = sources.is_empty().then(|| {
+            let width = text::line(ui, BARE, Self::small()).size().x;
+            place(width).left_center()
+        });
         let marks: Vec<(usize, Rect)> = sources
             .into_iter()
             .map(|source| {
@@ -401,6 +404,10 @@ impl Said {
             bare,
             height,
         }
+    }
+
+    fn small() -> FontId {
+        theme::regular(12.5)
     }
 
     fn show(
@@ -422,21 +429,17 @@ impl Said {
             WidgetInfo::labeled(WidgetType::Label, true, text)
         });
         let painter = ui.painter();
-        let dot = at + vec2(3.0, 9.0);
-        let color = if self.bare.is_some() {
-            // Hollow, as nothing is behind it.
-            painter.circle_stroke(dot, 2.6, Stroke::new(1.2, theme::muted()));
-            theme::muted()
-        } else {
-            painter.circle_filled(dot, 2.4, theme::data());
-            theme::text()
-        };
+        painter.circle_filled(at + vec2(3.0, 9.0), 2.4, theme::data());
         let text = at + vec2(Self::FRONT, 0.0);
-        painter.galley(text, self.galley.clone(), color);
+        painter.galley(text, self.galley.clone(), theme::text());
         if let Some(bare) = self.bare {
-            put_tag(ui, at + bare.to_vec2(), BARE);
-            let why = "어느 자료에서 나온 내용인지 밝히지 않았습니다. 사실인지 직접 확인해 주세요.";
-            response.on_hover_text(why);
+            // Smaller letters stand on the same line as the others a little further down.
+            let bare = at + bare.to_vec2() + vec2(0.0, 1.0);
+            let left = Align2::LEFT_CENTER;
+            text::paint(ui, bare, left, BARE, Self::small(), theme::muted());
+            let ctx = ui.ctx();
+            ctx.accesskit_node_builder(response.id, |node| node.set_description(WHY_BARE));
+            response.on_hover_text(WHY_BARE);
         }
         for (i, (source, rect)) in self.marks.iter().enumerate() {
             let rect = rect.translate(at.to_vec2());
