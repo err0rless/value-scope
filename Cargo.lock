@@ -3491,6 +3491,9 @@ dependencies = [
  "raw-window-handle",
  "rust_decimal",
  "vs-core",
+ "vs-data",
+ "vs-engine",
+ "vs-toss",
  "windows 0.62.2",
 ]
 

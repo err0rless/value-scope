@@ -48,11 +48,18 @@ pub fn run(engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static) -> efram
             Ok(Box::new(App::new(cc, service)))
         }),
     );
-    #[cfg(windows)]
     if let Err(e) = &result {
-        platform::show_error(APP_NAME, &format!("창을 열지 못했습니다.\n{e}"));
+        show_error(&format!("창을 열지 못했습니다.\n{e}"));
     }
     result
+}
+
+/// Tells why there is no window.
+pub fn show_error(text: &str) {
+    #[cfg(windows)]
+    platform::show_error(APP_NAME, text);
+    #[cfg(not(windows))]
+    eprintln!("{APP_NAME}: {text}");
 }
 
 /// Korean time, which everything on screen is in.

@@ -1,6 +1,82 @@
+//! Starts everything: the broker and the research on their threads, and the window.
+
 // Do not open a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() -> eframe::Result {
-    vs_gui::run(|_| Box::new(vs_core::sample::SampleService::new()))
+use std::fs::{File, TryLockError};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use vs_engine::Engine;
+use vs_toss::{Broker, vault};
+
+/// The name of the key for OpenDART in the credential store.
+const DART: &str = "dart";
+
+fn main() -> ExitCode {
+    let Some(dir) = folder() else {
+        return fail("사용자 폴더를 찾지 못했습니다.");
+    };
+    let lock = match lock(&dir) {
+        Ok(lock) => lock,
+        Err(why) => return fail(&why),
+    };
+    let settings = vs_data::Settings {
+        dir: dir.clone(),
+        dart_key: vault::get(DART),
+        keep_key: Box::new(|key| match key {
+            Some(key) => vault::set(DART, key),
+            None => vault::delete(DART),
+        }),
+    };
+    let result = vs_gui::run(move |ctx| {
+        let ctx = ctx.clone();
+        let broker = |emit| {
+            let broker = Broker::start(dir, emit);
+            Box::new(move |command| broker.send(command)) as vs_engine::Trade
+        };
+        Box::new(Engine::start(settings, broker, move || {
+            ctx.request_repaint()
+        }))
+    });
+    drop(lock);
+    // The window has told why.
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn fail(why: &str) -> ExitCode {
+    vs_gui::show_error(why);
+    ExitCode::FAILURE
+}
+
+/// Where the files of the app are, see `docs/architecture.md`.
+fn folder() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(dir) = var("VALUE_SCOPE_DATA") {
+        return Some(dir.into());
+    }
+    let parent = if cfg!(windows) {
+        PathBuf::from(var("LOCALAPPDATA")?)
+    } else {
+        match var("XDG_DATA_HOME") {
+            Some(dir) => dir.into(),
+            None => PathBuf::from(var("HOME")?).join(".local/share"),
+        }
+    };
+    Some(parent.join(vs_core::APP_ID))
+}
+
+/// Two copies would watch the same rules and take the connection to Toss from each other.
+fn lock(dir: &std::path::Path) -> Result<File, String> {
+    let trouble = |e| format!("{}에 저장할 수 없습니다.\n{e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(trouble)?;
+    let file = File::create(dir.join("running")).map_err(trouble)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err("ValueScope가 이미 실행 중입니다.".into()),
+        Err(TryLockError::Error(e)) => Err(trouble(e)),
+    }
 }
