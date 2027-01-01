@@ -432,7 +432,7 @@ fn book(ui: &mut Ui, state: &mut State, subject: &Subject, rect: Rect) {
     };
     let half = (rect.height() - MIDDLE) / 2.0;
     // The height that is easy to hit counts more than how many there are.
-    let count = ((half / (ROW - 2.0)).round() as usize).clamp(1, LEVELS);
+    let count = ((half / ROW).round() as usize).clamp(1, LEVELS);
     levels(ui, state, subject, book, rect, count);
 }
 

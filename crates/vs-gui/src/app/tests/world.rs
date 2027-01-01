@@ -452,8 +452,8 @@ pub fn long_answer() -> AiAnswer {
         ],
         sources: vec![
             source("재무제표 (SEC 10-Q, 2026-10-26 기준)", None),
-            source("Quarterly report 10-Q (2026-11-19)", Some("https://www.sec.gov/a")),
-            source("Current report: results of operations 8-K (2026-11-19)", Some("https://www.sec.gov/b")),
+            source("분기 보고서 10-Q (2026-11-19)", Some("https://www.sec.gov/a")),
+            source("실적 발표 8-K (2026-11-19)", Some("https://www.sec.gov/b")),
             source("Annual report 10-K (2026-02-25)", Some("https://www.sec.gov/c")),
             source("엔비디아, 중국 수출 규제 완화 기대에도 주문은 신중 (로이터)", Some("https://example.com/d")),
             source("빅테크 4사, 내년 설비투자 계획 발표 (블룸버그)", Some("https://example.com/e")),

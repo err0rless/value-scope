@@ -203,10 +203,11 @@ pub fn scroll<R>(
             });
         }
         // Little is left of it below the bar, whose glass would mix it with the names there.
-        let below = window.bottom() - chrome::COVERED - 8.0;
-        let heights = [below, window.bottom()];
+        let below = Rangef::new(window.bottom() - chrome::COVERED - 8.0, window.bottom());
+        let heights = [0.0, 0.2, 0.4, 0.6, 1.0].map(|way| lerp(below.min..=below.max, way));
         wash(painter, window, area, 8, &heights, |y| {
-            0.94 * (y - below) / (window.bottom() - below)
+            let way = (y - below.min) / below.span();
+            0.97 * (1.0 - (1.0 - way).powf(2.2))
         });
         scrolled.inner
     })

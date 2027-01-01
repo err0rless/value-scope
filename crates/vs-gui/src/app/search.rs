@@ -254,7 +254,9 @@ fn row(
         let font = theme::semibold(15.0);
         text::paint_elided(ui, at, width, name, font, theme::TEXT);
         let about = match stock {
-            Some(stock) if !stock.market.is_empty() => format!("{symbol} · {}", stock.market),
+            Some(stock) if !stock.market.is_empty() => {
+                format!("{symbol} · {}", format::exchange(&stock.market))
+            }
             _ => symbol.to_string(),
         };
         let at = pos2(rect.left(), second);

@@ -175,7 +175,7 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         // Nothing else is known yet.
         "" if title == symbol.as_str() => String::new(),
         "" => symbol.to_string(),
-        market => format!("{symbol} · {market}"),
+        market => format!("{symbol} · {}", format::exchange(market)),
     };
     let capsule = match ai::is_on(store) {
         true => chrome::capsule_width(ui, ASK),
@@ -525,25 +525,26 @@ fn answer(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, job: &AiJob) -> bool {
 }
 
 fn overview(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol) {
+    /// As many as there are rows of figures next to them.
+    const FILINGS: usize = 4;
     let store = cx.store;
     held(ui, store, grid, symbol);
-    let facts = facts(store, symbol);
     // They are computed from the price.
     let broken = Err("시세를 받지 못해 지표를 계산할 수 없습니다.".to_owned());
     let figures = store.fundamentals.get(symbol);
     let figures = figures.or(is_cut_off(store).then_some(&broken));
     page::columns(ui, grid, [1, 1], |[left, right]| {
-        if figures::overview(left, symbol, figures, &facts) {
+        if figures::overview(left, symbol, figures) {
             state.open(Whole::Figures);
         }
-        // As many as there are rows of figures next to them.
-        let most = 4 + facts.len().div_ceil(2);
-        match timeline::overview(right, cx, symbol, most) {
+        match timeline::overview(right, cx, symbol, FILINGS) {
             Some(timeline::Wanted::Summary(task)) => state.read(symbol.clone(), task),
             Some(_) => state.open(Whole::Filings),
             None => {}
         }
     });
+    ui.add_space(SECTION);
+    traded(ui, store, grid, symbol);
     results(ui, cx, state, symbol);
     ui.add_space(SECTION);
     // Only Korea tells who buys.
@@ -592,11 +593,11 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
         let profit = format!("{profit} · {rate}");
         figures::change(right, second, "수익", &profit, trend);
     });
-    ui.add_space(SECTION - 14.0);
+    ui.add_space(SECTION - 18.0);
 }
 
 /// How much is traded today, and the lowest and the highest price of the last year.
-fn facts(store: &Store, symbol: &Symbol) -> Vec<Fact> {
+fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     let currency = symbol.country().currency();
     let quote = store.quotes.get(symbol);
     let volume = quote.and_then(|q| q.volume);
@@ -612,19 +613,28 @@ fn facts(store: &Store, symbol: &Symbol) -> Vec<Fact> {
     };
     let unknown = || format::UNKNOWN.to_owned();
     let price = |value: Option<Decimal>| value.map_or(unknown(), |v| format::money(currency, v));
-    let facts = [
-        (
+    let fact = |name: String, value: String| Fact { name, value };
+    let today = [
+        fact(
             "오늘 거래량".into(),
             volume.map_or(unknown(), |v| format::count(v) + "주"),
         ),
-        (
+        fact(
             "거래대금".into(),
             turnover.map_or(unknown(), |v| format::amount(currency, v)),
         ),
-        (format!("{time} 최저"), price(low)),
-        (format!("{time} 최고"), price(high)),
     ];
-    facts.map(|(name, value)| Fact { name, value }).into()
+    let year = [
+        fact(format!("{time} 최저"), price(low)),
+        fact(format!("{time} 최고"), price(high)),
+    ];
+    page::columns(ui, grid, [1, 1], |sides| {
+        for (ui, facts) in sides.into_iter().zip([today, year]) {
+            for (cell, fact) in figures::halves(ui).into_iter().zip(&facts) {
+                figures::fact(ui, cell, fact, theme::TEXT);
+            }
+        }
+    });
 }
 
 // --- What the company earns ---------------------------------------------------

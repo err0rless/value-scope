@@ -81,6 +81,7 @@ pub(super) fn overview(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) -
         page::empty(ui, &text, None);
         return wanted;
     }
+    ui.add_space(-4.0);
     for filing in all.iter().take(most) {
         if row(ui, cx, filing, false) {
             wanted = Some(summary_of(filing));

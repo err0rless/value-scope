@@ -373,26 +373,25 @@ pub(super) struct Fact {
     pub value: String,
 }
 
-/// The most important ones in a column, and facts about the trade below them. Returns whether
-/// the user wants to see all of them.
+/// The most important ones in a column. Returns whether the user wants to see all of them.
 pub(super) fn overview(
     ui: &mut Ui,
     symbol: &Symbol,
     known: Option<&Result<Fundamentals, String>>,
-    facts: &[Fact],
 ) -> bool {
     let has_more = matches!(known, Some(Ok(_)));
     let mut is_wanted = false;
     page::section(ui, "주요 지표", |ui| {
         is_wanted = has_more && more(ui, "모두 보기", "모든 지표 보기").clicked();
     });
+    // The first line is as high as the one of the filings next to it.
+    ui.add_space(4.0);
     match known {
         Some(Ok(f)) => pairs(ui, FIRST.len(), |ui, i, cell| {
             figure(ui, symbol, f, FIRST[i], cell);
         }),
         Some(Err(why)) => {
             page::empty(ui, why, None);
-            ui.add_space(20.0);
         }
         None => pairs(ui, FIRST.len(), |ui, i, cell| {
             let width = 52.0 + ((i * 17) % 30) as f32;
@@ -400,9 +399,6 @@ pub(super) fn overview(
             skeleton(ui, pos2(cell.left(), cell.top() + 31.0), width + 24.0, 15.0);
         }),
     }
-    pairs(ui, facts.len(), |ui, i, cell| {
-        fact(ui, cell, &facts[i], theme::TEXT)
-    });
     is_wanted
 }
 

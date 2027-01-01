@@ -301,6 +301,20 @@ pub fn short_day(date: NaiveDate) -> String {
     format!("{}.{:02}.{:02}", date.year(), date.month(), date.day())
 }
 
+/// What people call the exchange that the broker names. One that is new stays as it is.
+pub fn exchange(market: &str) -> &str {
+    match market {
+        "KOSPI" => "코스피",
+        "KOSDAQ" => "코스닥",
+        "KR_ETC" => "국내 기타",
+        "NASDAQ" => "나스닥",
+        "NYSE" => "뉴욕증권거래소",
+        "AMEX" => "아멕스",
+        "US_ETC" => "미국 기타",
+        other => other,
+    }
+}
+
 pub fn side(side: Side) -> &'static str {
     match side {
         Side::Buy => "매수",
