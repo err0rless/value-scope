@@ -20,8 +20,8 @@ use super::market::{or_none, read_candles};
 use super::trade::{Shared, new_key, whole};
 use super::{Core, RULES, Task, Undone};
 use crate::auto::{
-    Listed, Remote, Run, action, bad_rule, is_over, met, met_daily, needed, read_conditional,
-    read_runs, read_strategy, registration, worth,
+    Listed, Remote, Run, action, bad_rule, bound, is_over, met, met_daily, needed,
+    read_conditional, read_runs, read_strategy, registration, worth,
 };
 use crate::check::over_limits;
 use crate::client::{Call, Client, encoded};
@@ -1179,9 +1179,10 @@ impl Core {
             let (Some(before), Some(now), true) = (kept.held, now, is_waiting) else {
                 continue;
             };
+            let end = bound(draft.side, before);
             let is_blocked = match draft.side {
-                Side::Buy => now > before,
-                Side::Sell => now < before,
+                Side::Buy => now > end,
+                Side::Sell => now < end,
             };
             if !is_blocked {
                 continue;

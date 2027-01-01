@@ -296,6 +296,16 @@ fn plain(value: Decimal) -> Value {
     json!(value.to_f64())
 }
 
+/// Up to how many shares a strategy buys, or from how many on it sells, if there were `held` at
+/// its start. Nothing says whether the broker counts parts of a share there. A sale is of whole
+/// ones, so leaving out the parts is right either way.
+pub fn bound(side: Side, held: Decimal) -> Decimal {
+    match side {
+        Side::Buy => held,
+        Side::Sell => held.floor(),
+    }
+}
+
 fn strategy(draft: &RuleDraft, key: &str, held: Decimal, is_large: bool) -> Value {
     let symbol = draft.symbol.as_str();
     let constant = |value| json!({"type": "CONST", "value": plain(value)});
@@ -319,7 +329,7 @@ fn strategy(draft: &RuleDraft, key: &str, held: Decimal, is_large: bool) -> Valu
         Side::Sell => "GTE",
     };
     let position = json!({"type": "POSITION_QUANTITY", "symbol": symbol});
-    let guard = compare(guard, position, constant(held));
+    let guard = compare(guard, position, constant(bound(draft.side, held)));
     let mut order = json!({"type": "ORDER", "side": side_name(draft.side), "symbol": symbol,
         "orderType": order_type(draft.price), "quantity": constant(draft.quantity)});
     if let OrderPrice::Limit(price) = draft.price {
@@ -735,7 +745,8 @@ mod tests {
             value: dec!(70),
         };
         let rule = draft("005930", trigger, Side::Sell, OrderPrice::Market);
-        let body = strategy(&rule, "k", dec!(20), false);
+        // Parts of a share may not be counted, so they aren't waited for.
+        let body = strategy(&rule, "k", dec!(20.5), false);
         assert_eq!(body["baseMarket"], "KR");
         let node = &body["tradingRules"]["rules"][0];
         let children = &node["condition"]["children"];

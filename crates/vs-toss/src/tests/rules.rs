@@ -881,11 +881,23 @@ fn a_daily_rule_stops_if_other_trades_have_changed_the_shares() {
     let screen = Screen::live();
     let dead = Trigger::DeadCross { short: 2, long: 3 };
     create(&screen, cross("줄어도 됨"));
+    // Of 10.5 shares only the whole ones count, as it isn't known whether the broker counts more.
+    create(&screen, rule("조금 줄어도 됨", "AAPL", dead, Side::Sell, 1));
+    screen.hear("다른 거래로 이 종목의 보유 수량이 줄면 주문하지 않습니다");
     create(&screen, rule("늘면 안 됨", "NVDA", GOLDEN, Side::Buy, 1));
     create(&screen, rule("줄면 안 됨", "005930", dead, Side::Sell, 5));
-    screen.hear("다른 거래로 이 종목의 보유 수량이 줄면 주문하지 않습니다");
+    let guard =
+        &sent(&screen, STRATEGIES)[1].body["tradingRules"]["rules"][0]["condition"]["children"][1];
+    assert_eq!(
+        (&guard["op"], &guard["right"]["value"]),
+        (&json!("GTE"), &json!(10))
+    );
     let mut world = screen.server.world();
-    for (symbol, shares) in [("AAPL", dec!(9)), ("NVDA", dec!(1)), ("005930", dec!(15))] {
+    for (symbol, shares) in [
+        ("AAPL", dec!(10.2)),
+        ("NVDA", dec!(1)),
+        ("005930", dec!(15)),
+    ] {
         world.holdings.insert(symbol.into(), (shares, dec!(100)));
     }
     drop(world);
@@ -894,7 +906,9 @@ fn a_daily_rule_stops_if_other_trades_have_changed_the_shares() {
     for name in ["늘면 안 됨", "줄면 안 됨"] {
         screen.wait_rule(name, RuleState::Paused);
     }
-    screen.wait_rule("줄어도 됨", RuleState::Watching);
+    for name in ["줄어도 됨", "조금 줄어도 됨"] {
+        screen.wait_rule(name, RuleState::Watching);
+    }
     assert_eq!(deleted(&screen, STRATEGIES), 2);
 }
 
