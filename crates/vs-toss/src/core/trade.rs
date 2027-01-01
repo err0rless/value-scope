@@ -1001,36 +1001,38 @@ impl Core {
             let Some(draft) = entry.order() else { continue };
             let text = self.text_of(&entry);
             let free = all.iter().filter(|o| self.journal.of(&o.id).is_none());
-            let found: Vec<&Placed> = free.filter(|o| is_it(o, &entry, draft)).collect();
-            match found.as_slice() {
-                [order] => {
-                    let id = order.id.clone();
-                    self.journal.change(&entry.key, asked, |e| {
-                        e.fate = Fate::Accepted(id);
-                        e.note = None;
-                    });
-                    let text = format!("{text}: 접수된 것을 확인했습니다.");
-                    self.inform("주문 확인", &text);
-                }
-                [] if is_whole && self.is_late(&entry.key, asked) => {
-                    let note = "토스증권에 접수되지 않은 것을 확인했습니다.";
-                    self.journal.change(&entry.key, asked, |e| {
-                        e.fate = Fate::Unsent;
-                        e.counted = Decimal::ZERO;
-                        e.is_over = true;
-                        e.note = Some(note.into());
-                    });
-                    self.inform("주문 확인", &format!("{text}: {note}"));
-                }
-                [] => {}
-                _ => {
-                    let note = "비슷한 주문이 여러 건이어서 어느 것인지 알 수 없습니다. 토스증권 \
-                                앱에서 확인해 주세요.";
-                    let note = |e: &mut Entry| e.note = Some(note.into());
-                    self.journal.change(&entry.key, asked, note);
-                }
+            let found = free.filter(|o| is_it(o, &entry, draft));
+            let count = found.clone().count();
+            // Whoever has ordered the same again elsewhere did so after this one.
+            if let Some(first) = found.min_by_key(|o| o.at) {
+                let id = first.id.clone();
+                self.journal
+                    .change(&entry.key, asked, |e| e.fate = Fate::Accepted(id));
+                let text = format!("{text}: 접수된 것을 확인했습니다.");
+                self.tell_found("주문", &text, count);
+            } else if is_whole && self.is_late(&entry.key, asked) {
+                let note = "토스증권에 접수되지 않은 것을 확인했습니다.";
+                self.journal.change(&entry.key, asked, |e| {
+                    e.fate = Fate::Unsent;
+                    e.counted = Decimal::ZERO;
+                    e.is_over = true;
+                    e.note = Some(note.into());
+                });
+                self.inform("주문 확인", &format!("{text}: {note}"));
             }
         }
+    }
+
+    /// That something without an answer is there after all, and maybe more than once.
+    pub(super) fn tell_found(&self, what: &str, text: &str, count: usize) {
+        if count < 2 {
+            return self.inform(&format!("{what} 확인"), text);
+        }
+        let text = format!(
+            "{text} 그런데 내용이 같은 {what}이 모두 {count}건입니다. 필요하지 않은 것은 취소해 \
+             주세요."
+        );
+        self.problem(&format!("같은 {what}이 여러 건 있음"), &text);
     }
 
     /// Whether a list from this moment has to have everything that was sent with this key.

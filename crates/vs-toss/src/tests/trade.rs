@@ -22,6 +22,12 @@ fn key(seen: &Seen) -> String {
     seen.body["clientOrderId"].as_str().unwrap().to_owned()
 }
 
+/// One share of Apple for at most 190 dollars.
+fn one_apple() -> Value {
+    json!({"symbol": "AAPL", "side": "BUY", "orderType": "LIMIT", "price": "190",
+        "quantity": "1"})
+}
+
 #[test]
 fn an_american_order_is_checked_sent_and_followed_to_its_end() {
     let screen = Screen::live();
@@ -157,9 +163,48 @@ fn an_order_that_may_exist_isnt_sent_again_but_looked_for() {
 }
 
 #[test]
+fn the_first_of_several_equal_orders_is_the_lost_one() {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let mut world = screen.server.world();
+    world.trouble("POST", ORDERS, Act::DoAndHangUp, times);
+    // Somebody does the same again elsewhere before that is clear.
+    let later = world.now() + chrono::Duration::seconds(20);
+    world.place("again", one_apple()).at = later;
+    drop(world);
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.hear(
+        "같은 주문이 여러 건 있음: 종목 AAPL 매수 1주, 지정가 $190.00: 접수된 것을 확인했습니다. \
+         그런데 내용이 같은 주문이 모두 2건입니다",
+    );
+    // It is clear, so there can be others for this stock again.
+    let ticket = screen.check(buy("AAPL", dec!(190), 1));
+    assert_eq!(ticket.blocks, [""; 0]);
+    // Only the one of this app is its business.
+    screen.send(Command::StopAll);
+    screen
+        .server
+        .wait("the cancellation", |w| w.orders[1].status == "CANCELED");
+    screen.rest();
+    let world = screen.server.world();
+    assert_eq!(
+        (world.orders.len(), world.orders[0].id.as_str()),
+        (2, "again")
+    );
+    assert_eq!(world.orders[0].status, "PENDING");
+}
+
+#[test]
 fn an_order_that_surely_never_arrived_is_given_up() {
     let screen = Screen::live();
     let times = 1 + screen.pace.resend.len();
+    // The same from an hour ago is another one, and so is one that has arrived.
+    let mut world = screen.server.world();
+    let earlier = world.now() - chrono::Duration::hours(1);
+    world.place("earlier", one_apple()).at = earlier;
+    drop(world);
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.hear("주문 접수:");
     screen
         .server
         .world()
@@ -168,13 +213,12 @@ fn an_order_that_surely_never_arrived_is_given_up() {
     screen.wait_live(OrderState::Unknown);
     screen.hear("토스증권에 접수되지 않은 것을 확인했습니다");
     screen.wait_live(OrderState::Rejected);
-    assert_eq!(sent(&screen).len(), times);
-    assert!(screen.server.world().orders.is_empty());
+    assert_eq!(sent(&screen).len(), 1 + times);
     // The same order is possible again, as a new one.
     screen.order(buy("AAPL", dec!(190), 1));
-    screen.hear("주문 접수:");
+    screen.server.wait("the new order", |w| w.orders.len() == 3);
     let all = sent(&screen);
-    assert_ne!(key(&all[0]), key(&all[times]));
+    assert_ne!(key(&all[1]), key(&all[1 + times]));
 }
 
 #[test]
@@ -419,6 +463,54 @@ fn only_an_amount_that_was_warned_of_is_confirmed_as_large() {
 }
 
 #[test]
+fn an_order_that_has_become_large_since_needs_a_new_ticket() {
+    let screen = Screen::connected();
+    screen.server.world().cash.1 = dec!(1_000_000);
+    screen.go_live(200_000_000, 500_000_000, 50);
+    let ticket = screen.check(buy("AAPL", dec!(200), 355));
+    assert_eq!(ticket.blocks, [""; 0]);
+    let is_large = |w: &String| w.contains("1억 원 이상");
+    assert!(!ticket.warnings.iter().any(is_large), "{ticket:?}");
+    screen.server.world().rate = Some(dec!(1_450));
+    screen.send(Command::Refresh);
+    screen.wait("the dearer dollar", |s| {
+        let real = s.store.account_portfolio.as_ref();
+        real.is_some_and(|p| p.usd_krw == Some(dec!(1_450)))
+    });
+    screen.send(Command::ConfirmOrder(ticket.id));
+    screen.hear("그사이 주문 금액이 1억 원을 넘었습니다");
+    assert!(sent(&screen).is_empty());
+}
+
+#[test]
+fn an_order_that_cant_be_written_down_isnt_sent() {
+    let screen = Screen::live();
+    // A folder in place of the file, as a full disk is hard to have.
+    std::fs::create_dir_all(screen.dir.join("orders.json.new")).unwrap();
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.hear("주문을 보내지 않음: 주문 기록을 저장하지 못해 보내지 않았습니다");
+    screen.rest();
+    assert!(sent(&screen).is_empty());
+    assert!(screen.seen().newest(TradeMode::Live).is_none());
+}
+
+#[test]
+fn what_wasnt_bought_doesnt_count_for_the_day() {
+    let screen = Screen::connected();
+    screen.go_live(300_000, 300_000, 9);
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.hear("주문 접수");
+    let id = screen.server.world().orders[0].id.clone();
+    screen.wait("the id of the broker", |s| s.order(&id).is_some());
+    let ticket = screen.check(buy("NVDA", dec!(140), 1));
+    assert!(ticket.blocks[0].contains("하루 매수 한도"), "{ticket:?}");
+    screen.send(Command::CancelOrder(id));
+    screen.wait_live(OrderState::Canceled);
+    let ticket = screen.check(buy("NVDA", dec!(140), 1));
+    assert_eq!(ticket.blocks, [""; 0]);
+}
+
+#[test]
 fn an_open_order_of_the_other_side_has_to_go_first() {
     let screen = Screen::live();
     screen.order(buy("AAPL", dec!(190), 1));
@@ -595,6 +687,25 @@ fn an_order_on_its_way_is_taken_back_when_everything_stops() {
 }
 
 #[test]
+fn a_stop_ends_the_wait_for_a_lost_answer_as_well() {
+    let mut screen = Screen::off();
+    screen.pace.resend = vec![Duration::from_millis(400)];
+    screen.connect();
+    screen.go_live(50_000_000, 50_000_000, 9);
+    let lost = Act::DoAndHangUp;
+    screen.server.world().trouble("POST", ORDERS, lost, 1);
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.server.wait("the order", |w| w.orders.len() == 1);
+    screen.send(Command::StopAll);
+    screen
+        .server
+        .wait("the cancellation", |w| w.orders[0].status == "CANCELED");
+    std::thread::sleep(Duration::from_millis(500));
+    // Not even the same request leaves after that.
+    assert_eq!(sent(&screen).len(), 1);
+}
+
+#[test]
 fn an_unknown_order_is_canceled_as_soon_as_it_turns_up_after_a_stop() {
     let screen = Screen::live();
     let times = 1 + screen.pace.resend.len();
@@ -660,18 +771,7 @@ fn after_a_crash_orders_are_looked_for_and_not_sent_again() {
     }
     drop(journal);
     let mut world = screen.server.world();
-    let order = super::server::Order {
-        id: "order-9".into(),
-        account: ACCOUNT,
-        client: Some("vs-there".into()),
-        body: json!({"symbol": "AAPL", "side": "BUY", "orderType": "LIMIT", "price": "190",
-            "quantity": "1"}),
-        status: "PENDING".into(),
-        filled: dec!(0),
-        average: None,
-        at: world.now(),
-    };
-    world.orders.push(order);
+    world.place("order-9", one_apple()).client = Some("vs-there".into());
     drop(world);
     screen.connect();
     // Both may exist, so both count until it is clear.
@@ -845,18 +945,10 @@ fn orders_from_elsewhere_are_shown_but_not_counted() {
     let mut world = screen.server.world();
     world.page = 2;
     for i in 0..5 {
-        let order = super::server::Order {
-            id: format!("other-{i}"),
-            account: ACCOUNT,
-            client: None,
-            body: json!({"symbol": "TSLA", "side": "BUY", "orderType": "LIMIT",
-                "price": "300", "quantity": "10"}),
-            status: if i == 0 { "PENDING" } else { "FILLED" }.into(),
-            filled: dec!(0),
-            average: None,
-            at: world.now(),
-        };
-        world.orders.push(order);
+        let body = json!({"symbol": "TSLA", "side": "BUY", "orderType": "LIMIT",
+            "price": "300", "quantity": "10"});
+        let order = world.place(&format!("other-{i}"), body);
+        order.status = if i == 0 { "PENDING" } else { "FILLED" }.into();
     }
     drop(world);
     screen.connect();

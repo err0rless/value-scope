@@ -195,6 +195,22 @@ impl World {
         self.seen.iter().filter(wanted).cloned().collect()
     }
 
+    /// An order that wasn't made by a request: elsewhere, or by a rule.
+    pub fn place(&mut self, id: &str, body: Value) -> &mut Order {
+        let at = self.now();
+        self.orders.push(Order {
+            id: id.into(),
+            account: ACCOUNT,
+            client: None,
+            body,
+            status: "PENDING".into(),
+            filled: dec!(0),
+            average: None,
+            at,
+        });
+        self.orders.last_mut().unwrap()
+    }
+
     /// Somebody takes all of an order.
     pub fn fill(&mut self, id: &str, price: Decimal) {
         let order = self.orders.iter_mut().find(|o| o.id == id).unwrap();

@@ -1,6 +1,7 @@
 //! An order exists once, whatever happens to its answer.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -118,6 +119,21 @@ fn stopping_ends_the_repetition() {
         Outcome::Unknown
     );
     assert_eq!(server.world().calls("POST", ORDERS).len(), 1);
+}
+
+#[test]
+fn an_order_that_is_on_its_way_when_the_app_closes_may_exist() {
+    let server = Server::start();
+    let slow = Act::Wait(Duration::from_millis(300));
+    server.world().trouble("POST", ORDERS, slow, 1);
+    let client = Client::new(server.addresses.clone(), keys(), hurry()).unwrap();
+    let outcome = std::thread::scope(|scope| {
+        let sent = scope.spawn(|| deliver(&client, &order(), "orderId", &|| true));
+        server.wait("the order", |w| !w.calls("POST", ORDERS).is_empty());
+        client.close();
+        sent.join().unwrap()
+    });
+    assert_eq!(outcome, Outcome::Unknown);
 }
 
 #[test]

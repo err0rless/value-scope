@@ -1,11 +1,15 @@
 //! Rules, judged by what the server has registered and by what they do on paper.
 
+use std::time::Duration;
+
 use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
-use vs_core::{Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, TradeMode, Trigger};
+use vs_core::{
+    Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, Time, TradeMode, Trigger,
+};
 
 use super::screen::{Screen, buy, rule, sell, won};
-use super::server::{ACCOUNT, Act, MORNING, Seen, World, refusal};
+use super::server::{ACCOUNT, Act, MORNING, Seen, refusal};
 
 const CONDITIONALS: &str = "/api/v1/conditional-orders";
 const STRATEGIES: &str = "/api/v1/strategies";
@@ -52,18 +56,18 @@ fn deleted(screen: &Screen, path: &str) -> usize {
         .count()
 }
 
-/// What an order of the rule at the server looks like.
-fn order(world: &World, id: &str, body: Value) -> super::server::Order {
-    super::server::Order {
-        id: id.into(),
-        account: ACCOUNT,
-        client: None,
-        body,
-        status: "PENDING".into(),
-        filled: dec!(0),
-        average: None,
-        at: world.now(),
-    }
+/// What `dip` and `cross` order.
+fn two_apples() -> Value {
+    json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"})
+}
+
+/// The same as `dip` at 190 dollars, but made elsewhere.
+fn twin(id: &str, created: Time) -> Value {
+    json!({"conditionalOrderId": id, "type": "SINGLE", "status": "WATCHING", "symbol": "AAPL",
+        "market": "US", "quantity": "2", "orderType": "MARKET", "expireDate": "2026-09-10",
+        "first": {"type": "STOP", "status": "WATCHING", "orderSide": "BUY",
+            "triggerPrice": "190", "orderPrice": null, "triggeredOrderId": null},
+        "second": null, "createdAt": created.to_rfc3339()})
 }
 
 fn has_history(screen: &Screen, name: &str, text: &str) -> bool {
@@ -245,6 +249,17 @@ fn a_refused_registration_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_rule_that_cant_be_written_down_isnt_registered() {
+    let screen = Screen::live();
+    std::fs::create_dir_all(screen.dir.join("orders.json.new")).unwrap();
+    screen.send(Command::CreateRule(dip("기록 없음", dec!(190))));
+    screen.hear("규칙을 만들지 않음: 주문 기록을 저장하지 못해 보내지 않았습니다");
+    screen.rest();
+    assert!(sent(&screen, CONDITIONALS).is_empty());
+    assert!(screen.seen().store.rules.is_empty());
+}
+
+#[test]
 fn a_lost_answer_doesnt_make_two_rules() {
     for (draft, path) in [
         (dip("하나", dec!(190)), CONDITIONALS),
@@ -301,20 +316,75 @@ fn a_rule_without_an_answer_is_found_in_the_list() {
 }
 
 #[test]
+fn the_first_of_several_equal_rules_is_the_lost_one() {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let mut world = screen.server.world();
+    world.trouble("POST", CONDITIONALS, Act::DoAndHangUp, times);
+    let later = world.now() + chrono::Duration::seconds(20);
+    world.conditionals.push(twin("again", later));
+    drop(world);
+    screen.send(Command::CreateRule(dip("첫째", dec!(190))));
+    screen.hear(
+        "같은 규칙이 여러 건 있음: '첫째': 등록된 것을 확인했습니다. 그런데 내용이 같은 규칙이 \
+         모두 2건입니다",
+    );
+    let id = screen.wait_rule("첫째", RuleState::Watching).id;
+    screen.send(Command::SetRuleActive(id, false));
+    screen.wait_rule("첫째", RuleState::Paused);
+    let world = screen.server.world();
+    let left = world.conditionals.iter().map(|c| &c["conditionalOrderId"]);
+    assert!(left.eq([&json!("again")]), "{:?}", world.conditionals);
+}
+
+#[test]
 fn a_rule_that_surely_never_arrived_is_given_up() {
     let screen = Screen::live();
     let times = 1 + screen.pace.resend.len();
-    screen
-        .server
-        .world()
-        .trouble("POST", CONDITIONALS, Act::HangUp, times);
+    // The same from an hour ago is another one, and so is one that has arrived.
+    create(&screen, dip("도착", dec!(190)));
+    let mut world = screen.server.world();
+    world.trouble("POST", CONDITIONALS, Act::HangUp, times);
+    let earlier = world.now() - chrono::Duration::hours(1);
+    world.conditionals.push(twin("earlier", earlier));
+    drop(world);
     screen.send(Command::CreateRule(dip("유실", dec!(190))));
     screen.hear("규칙 등록을 확인하지 못함");
     // Until then it takes its part of the limits.
     screen.wait_rule("유실", RuleState::Watching);
     screen.hear("규칙을 등록하지 못함: '유실': 토스증권에 등록되지 않은 것을 확인했습니다");
-    screen.wait("no rule", |s| s.store.rules.is_empty());
-    assert_eq!(sent(&screen, CONDITIONALS).len(), times);
+    screen.wait("only the other rules", |s| {
+        s.rule("유실").is_none() && s.store.rules.len() == 2
+    });
+    assert_eq!(sent(&screen, CONDITIONALS).len(), 1 + times);
+}
+
+#[test]
+fn a_new_rule_may_be_missing_in_a_list_for_a_moment() {
+    let mut screen = Screen::off();
+    // So that the moment is longer than this test.
+    screen.pace.second = Duration::from_secs(1);
+    screen.connect();
+    screen.go_live(50_000_000, 50_000_000, 9);
+    create(&screen, dip("새것", dec!(190)));
+    let none = json!({"conditionalOrders": [], "nextCursor": null, "hasNext": false});
+    let mut world = screen.server.world();
+    let before = world.calls("GET", CONDITIONALS).len();
+    // Neither among the open ones nor among those that are over.
+    world.trouble(
+        "GET",
+        CONDITIONALS,
+        Act::Say(200, json!({"result": none})),
+        2,
+    );
+    drop(world);
+    screen.send(Command::Refresh);
+    screen.server.wait("both lists", |w| {
+        w.calls("GET", CONDITIONALS).len() >= before + 2
+    });
+    screen.rest();
+    screen.wait_rule("새것", RuleState::Watching);
+    assert!(!has_history(&screen, "새것", "삭제되어"));
 }
 
 #[test]
@@ -349,6 +419,28 @@ fn a_paused_rule_isnt_at_the_broker_any_more() {
     screen.send(Command::DeleteRule(id));
     screen.wait("no rule", |s| s.store.rules.is_empty());
     assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
+fn a_paused_rule_that_cant_go_on_is_kept() {
+    let screen = Screen::live();
+    let id = create(&screen, dip("다시", dec!(190)));
+    screen.send(Command::SetRuleActive(id.clone(), false));
+    screen.wait_rule("다시", RuleState::Paused);
+    let why = refusal("insufficient-buying-power");
+    screen
+        .server
+        .world()
+        .trouble("POST", CONDITIONALS, Act::Say(422, why), 1);
+    screen.send(Command::SetRuleActive(id.clone(), true));
+    screen.hear("규칙을 등록하지 못함: '다시'");
+    assert_eq!(screen.wait_rule("다시", RuleState::Paused).id, id);
+    // The next time it works.
+    screen.send(Command::SetRuleActive(id, true));
+    screen
+        .server
+        .wait("the rule", |w| w.conditionals.len() == 1);
+    screen.wait_rule("다시", RuleState::Watching);
 }
 
 #[test]
@@ -394,9 +486,7 @@ fn an_order_of_a_rule_is_followed_and_counted() {
     screen.go_live(600_000, 600_000, 9);
     create(&screen, dip("실행", dec!(190)));
     let mut world = screen.server.world();
-    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
-    let made = order(&world, "by-rule", body);
-    world.orders.push(made);
+    world.place("by-rule", two_apples());
     world.conditionals[0]["status"] = json!("COMPLETED");
     world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
     drop(world);
@@ -440,9 +530,7 @@ fn a_strategy_is_deleted_after_its_order() {
         rule.history[0].text == "6월 30일 확인 실패: 일봉이 부족합니다."
     });
     let mut world = screen.server.world();
-    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
-    let made = order(&world, "by-strategy", body);
-    world.orders.push(made);
+    world.place("by-strategy", two_apples());
     let second = json!({"runDate": "2026-07-01", "status": "TRIGGERED", "reason": null,
         "orders": [{"orderId": "by-strategy", "symbol": "AAPL", "orderSide": "BUY",
             "status": "ORDERED", "reason": null}]});
@@ -499,9 +587,7 @@ fn a_strategy_that_is_still_ordering_isnt_over() {
     // Without the strategy the order might never have been made.
     assert_eq!(deleted(&screen, STRATEGIES), 0);
     let mut world = screen.server.world();
-    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
-    let made = order(&world, "at-last", body);
-    world.orders.push(made);
+    world.place("at-last", two_apples());
     let orders = of(json!("at-last"), "ORDERED");
     world.runs.insert(id, vec![run(orders)]);
     drop(world);
@@ -666,9 +752,7 @@ fn an_order_of_a_rule_that_was_just_too_fast_is_canceled() {
     let screen = Screen::live();
     create(&screen, dip("찰나", dec!(190)));
     let mut world = screen.server.world();
-    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "MARKET", "quantity": "2"});
-    let made = order(&world, "too-fast", body);
-    world.orders.push(made);
+    world.place("too-fast", two_apples());
     world.conditionals[0]["status"] = json!("COMPLETED");
     world.conditionals[0]["first"]["triggeredOrderId"] = json!("too-fast");
     let gone = refusal("conditional-order-not-found");
@@ -708,18 +792,16 @@ fn rules_are_known_after_the_file_of_them_is_lost() {
 #[test]
 fn a_change_of_mode_ends_a_rule_that_is_being_checked() {
     let screen = Screen::live();
-    let slow = Act::Wait(std::time::Duration::from_millis(80));
+    let slow = Act::Wait(Duration::from_millis(80));
     screen
         .server
         .world()
         .trouble("GET", "/api/v1/stocks/AAPL/warnings", slow, 1);
     screen.send(Command::CreateRule(dip("늦음", dec!(190))));
     screen.send(Command::SetMode(TradeMode::Paper));
-    screen.wait("an answer", |s| {
-        s.messages()
-            .iter()
-            .any(|m| m.starts_with("규칙을 만들지 않음"))
-    });
+    // Coming back doesn't make it valid again.
+    screen.send(Command::SetMode(TradeMode::Live));
+    screen.hear("규칙을 만들지 않음: 그사이 거래 모드나 계좌, 연결이 바뀌었습니다");
     assert!(screen.server.world().conditionals.is_empty());
     assert!(screen.seen().store.rules.is_empty());
 }

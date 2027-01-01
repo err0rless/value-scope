@@ -874,16 +874,16 @@ impl Core {
         );
     }
 
+    fn is_mine(&self, listed: &Listed) -> bool {
+        let mut kept = self.kept.iter();
+        kept.any(|k| k.remote.as_ref() == Some(&listed.remote))
+    }
+
     /// Rules that wait at the broker and weren't made in this app.
     fn foreign(&self, listed: Vec<Listed>) -> Vec<Listed> {
-        let is_mine = |l: &Listed| {
-            self.kept
-                .iter()
-                .any(|k| k.remote.as_ref() == Some(&l.remote))
-        };
         let is_open = |l: &Listed| matches!(l.state, RuleState::Watching | RuleState::Paused);
         let all = listed.into_iter();
-        all.filter(|l| is_open(l) && !is_mine(l)).collect()
+        all.filter(|l| is_open(l) && !self.is_mine(l)).collect()
     }
 
     fn tell_odd(&mut self) {
@@ -1121,37 +1121,22 @@ impl Core {
             return;
         };
         let (id, draft) = (kept.rule.id.as_str(), &kept.rule.draft);
-        let found = self.foreign_or_over(listed);
-        let found: Vec<&Listed> = found
-            .into_iter()
-            .filter(|l| is_it(l, &entry, draft))
-            .collect();
-        match found.as_slice() {
-            [one] => {
-                let (Remote::Conditional(remote) | Remote::Strategy(remote)) = &one.remote;
-                self.rule_arrived(id, &entry.key, remote);
-                let text = format!("{}: 등록된 것을 확인했습니다.", title(draft));
-                self.inform("규칙 확인", &text);
-                if entry.is_unwanted || kept.is_unwanted {
-                    self.pause_rule(id);
-                }
+        let found = listed.iter().filter(|l| !self.is_mine(l));
+        let found = found.filter(|l| is_it(l, &entry, draft));
+        let count = found.clone().count();
+        // Whoever has made the same again elsewhere did so after this one.
+        if let Some(first) = found.min_by_key(|l| l.created) {
+            let (Remote::Conditional(remote) | Remote::Strategy(remote)) = &first.remote;
+            self.rule_arrived(id, &entry.key, remote);
+            let text = format!("{}: 등록된 것을 확인했습니다.", title(draft));
+            self.tell_found("규칙", &text, count);
+            if entry.is_unwanted || kept.is_unwanted {
+                self.pause_rule(id);
             }
-            [] if is_whole && self.is_late(&entry.key, asked) => {
-                let why = "토스증권에 등록되지 않은 것을 확인했습니다.";
-                self.rule_failed(id, &entry.key, why);
-            }
-            _ => {}
+        } else if is_whole && self.is_late(&entry.key, asked) {
+            let why = "토스증권에 등록되지 않은 것을 확인했습니다.";
+            self.rule_failed(id, &entry.key, why);
         }
-    }
-
-    /// Those that don't belong to another rule of this app.
-    fn foreign_or_over<'a>(&self, listed: &'a [Listed]) -> Vec<&'a Listed> {
-        let is_mine = |l: &Listed| {
-            self.kept
-                .iter()
-                .any(|k| k.remote.as_ref() == Some(&l.remote))
-        };
-        listed.iter().filter(|l| !is_mine(l)).collect()
     }
 
     /// Takes all rules of this app back from the broker.
