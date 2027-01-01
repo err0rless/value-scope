@@ -211,15 +211,14 @@ pub fn title(draft: &RuleDraft) -> String {
     format!("'{}'", draft.name.trim())
 }
 
-/// Whether a rule in the list can be this one. Its own id isn't in there, and neither is the
+/// Whether a rule in the list does the same. Its own id isn't in there, and neither is the
 /// direction in which the price has to move.
-fn is_it(listed: &Listed, entry: &Entry, draft: &RuleDraft) -> bool {
+fn is_same(listed: &Listed, draft: &RuleDraft) -> bool {
     let Some(other) = &listed.draft else {
         return false;
     };
     let is_named = !draft.trigger.is_daily() || other.name == draft.name.trim();
-    is_then(listed, entry)
-        && is_named
+    is_named
         && (&other.symbol, other.side) == (&draft.symbol, draft.side)
         && (other.quantity, other.price) == (draft.quantity, draft.price)
         && other.profit_price() == draft.profit_price()
@@ -227,17 +226,21 @@ fn is_it(listed: &Listed, entry: &Entry, draft: &RuleDraft) -> bool {
         && levels(other.trigger) == levels(draft.trigger)
 }
 
-/// Whether a strategy can be this rule although its own rules look different from what was sent.
-fn is_odd(listed: &Listed, entry: &Entry, draft: &RuleDraft) -> bool {
-    let label = (draft.name.trim().to_owned(), draft.until);
-    listed.draft.is_none() && is_then(listed, entry) && listed.label == Some(label)
-}
-
-/// Whether it was made when this was sent.
-fn is_then(listed: &Listed, entry: &Entry) -> bool {
-    let early = entry.at - chrono::Duration::minutes(1);
-    let late = entry.at + chrono::Duration::minutes(10);
-    (early..=late).contains(&listed.created)
+/// Whether a rule in the list can be this one although it looks different from what was sent. One
+/// that can't be read is only known by its name.
+fn is_alike(listed: &Listed, draft: &RuleDraft) -> bool {
+    let name = listed
+        .label
+        .as_ref()
+        .map(|(name, _)| name == draft.name.trim());
+    let is_alike = |other: &RuleDraft| {
+        let what = (&draft.symbol, draft.side, draft.quantity);
+        (&other.symbol, other.side, other.quantity) == what
+    };
+    match &listed.draft {
+        Some(other) => name != Some(false) && is_alike(other),
+        None => name == Some(true),
+    }
 }
 
 fn levels(trigger: Trigger) -> Trigger {
@@ -975,6 +978,7 @@ impl Core {
             fate: Fate::Sending,
             is_over: false,
             is_unwanted: false,
+            given_up: None,
             note: None,
         };
         if let Err(why) = self.journal.add(entry) {
@@ -1060,8 +1064,10 @@ impl Core {
                 self.rule_failed(id, key, &failure.text());
             }
             Outcome::Unknown => {
-                self.doubts.insert(key.into(), now);
-                self.journal.change(key, now, |e| e.fate = Fate::Unknown);
+                self.journal.change(key, now, |e| {
+                    e.fate = Fate::Unknown;
+                    e.given_up.get_or_insert(now);
+                });
                 if let Some(kept) = self.kept_rule(id) {
                     note(&mut kept.rule, now, "등록되었는지 확인하고 있습니다.");
                 }
@@ -1780,34 +1786,102 @@ impl Core {
         };
         let (id, draft) = (kept.rule.id.as_str(), &kept.rule.draft);
         let others: Vec<&Listed> = listed.iter().filter(|l| !self.is_mine(l)).collect();
-        let found = others.iter().filter(|l| is_it(l, &entry, draft));
+        let same = others.iter().filter(|l| is_same(l, draft));
+        let is_later = same.clone().any(|l| l.created > entry.at);
+        let found = same.filter(|l| entry.can_be_from(l.created));
         let count = found.clone().count();
         // Whoever has made the same again elsewhere did so after this one.
         let first = found.min_by_key(|l| l.created);
-        let odd = others.iter().filter(|l| is_odd(l, &entry, draft));
+        let near = others.iter().filter(|l| entry.can_be_from(l.created));
+        let odd = near.clone().filter(|l| is_alike(l, draft));
         let odd = odd.min_by_key(|l| l.created);
-        let is_late = self.is_late(&entry.key, asked);
+        let is_near = |l: &&&Listed| l.draft.as_ref().is_none_or(|d| d.symbol == draft.symbol);
+        let is_near = near.clone().any(|l| is_near(&l));
+        let is_late = self.is_late(&entry, asked);
         if let Some(first) = first {
             self.rule_arrived(id, &entry.key, first.remote.id());
             let text = format!("{}: 등록된 것을 확인했습니다.", title(draft));
             self.tell_found("규칙", &text, count);
         } else if let Some(odd) = odd {
-            let remote = odd.remote.id();
-            // It may only be that nobody has asked for its rules yet.
-            if !self.registry.trees.contains_key(remote) && !is_late {
-                return;
+            // The right one may still come, or it may only be that nobody has asked for the rules
+            // of a strategy yet.
+            let is_read = self.registry.trees.contains_key(odd.remote.id());
+            if is_late || is_read && odd.draft.is_none() {
+                self.take_odd(kept, &entry.key, odd);
             }
-            self.rule_arrived(id, &entry.key, remote);
-            let text = format!(
-                "{}: 이름과 기한, 등록 시각이 같은 전략이 토스증권에 있어 이 규칙으로 봅니다. \
-                 내용은 읽지 못했으니 토스증권 앱에서 확인해 주세요.",
-                title(draft)
-            );
-            self.problem("규칙 확인", &text);
         } else if is_whole && is_late {
-            let why = "토스증권에 등록되지 않은 것을 확인했습니다.";
+            let why = match (is_near, is_later) {
+                (true, _) => {
+                    "토스증권에 내용이 같은 규칙이 없습니다. 비슷한 시각에 등록된 다른 규칙이 있으니, \
+                     다시 만들기 전에 토스증권 앱에서 확인해 주세요."
+                }
+                (false, true) => {
+                    "토스증권에 등록되지 않은 것을 확인했습니다. 내용이 같은 규칙이 그 뒤에 다른 \
+                     곳에서 등록되어 그대로 두었습니다."
+                }
+                (false, false) => "토스증권에 등록되지 않은 것을 확인했습니다.",
+            };
             self.rule_failed(id, &entry.key, why);
         }
+    }
+
+    /// Takes over what is most likely this rule, as nobody else would stop it. It is shown as it is
+    /// registered, and the user has to have a look at it.
+    fn take_odd(&mut self, kept: &Kept, key: &str, odd: &Listed) {
+        let (id, now) = (kept.rule.id.as_str(), self.now());
+        let name = title(&kept.rule.draft);
+        let (what, why) = match &odd.draft {
+            Some(_) => (
+                "종목과 방향, 수량, 등록 시각",
+                "나머지는 요청한 것과 달라 등록된 대로 표시하니",
+            ),
+            None => ("이름과 등록 시각", "내용은 읽지 못했으니"),
+        };
+        let kind = match odd.remote {
+            Remote::Conditional(_) => "조건주문",
+            Remote::Strategy(_) => "전략",
+        };
+        let text = format!(
+            "{what}이 같은 {kind}이 토스증권에 있어 이 규칙으로 봅니다. {why} 토스증권 앱에서 확인해 \
+             주세요."
+        );
+        let mut draft = kept.rule.draft.clone();
+        if let Some((_, until)) = odd.label {
+            draft.until = until;
+        }
+        if let Some(other) = &odd.draft {
+            let is_same = levels(other.trigger) == levels(draft.trigger);
+            draft = RuleDraft {
+                name: draft.name,
+                trigger: if is_same {
+                    draft.trigger
+                } else {
+                    other.trigger
+                },
+                ..other.clone()
+            };
+        }
+        let price = self.market.quotes.get(&draft.symbol).map(|q| q.price);
+        let rate = self.journal.get(key).map_or(Decimal::ZERO, |e| e.rate);
+        let won = worth(&draft, price).map_or(Decimal::ZERO, |sum| sum.saturating_mul(rate).ceil());
+        let what = What::Rule(id.into(), draft.clone());
+        self.journal.change(key, now, |e| e.what = what);
+        if let Some(kept) = self.kept_rule(id) {
+            if draft.side == Side::Buy {
+                kept.worth = kept.worth.max(won);
+            }
+            if odd.draft.is_some() {
+                // What it checks is read from what is there, too.
+                kept.guard = None;
+            }
+            kept.rule.draft = draft;
+        }
+        self.rule_arrived(id, key, odd.remote.id());
+        if let Some(kept) = self.kept_rule(id) {
+            note(&mut kept.rule, now, text.clone());
+        }
+        self.keep_rules();
+        self.problem("규칙 확인", &format!("{name}: {text}"));
     }
 
     // --- On paper -------------------------------------------------------------

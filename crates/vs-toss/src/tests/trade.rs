@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rust_decimal::dec;
 use serde_json::{Value, json};
-use vs_core::{Command, Event, OrderPrice, OrderSize, OrderState, Side, Symbol, TradeMode};
+use vs_core::{Command, Event, Limits, OrderPrice, OrderSize, OrderState, Side, Symbol, TradeMode};
 
 use super::screen::{Screen, buy, draft, sell, symbol, won};
 use super::server::{ACCOUNT, Act, MORNING, Seen, refusal};
@@ -252,6 +252,64 @@ fn an_order_that_surely_never_arrived_is_given_up() {
     screen.server.wait("the new order", |w| w.orders.len() == 3);
     let all = sent(&screen);
     assert_ne!(key(&all[1]), key(&all[1 + times]));
+}
+
+#[test]
+fn the_same_order_made_elsewhere_after_a_stop_stays() {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let mut world = screen.server.world();
+    world.trouble("POST", ORDERS, Act::HangUp, times);
+    world.trouble("GET", ORDERS, Act::Page(502), usize::MAX);
+    drop(world);
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.wait_live(OrderState::Unknown);
+    screen.send(Command::StopAll);
+    screen.hear("확인하지 못한 주문 1건은 접수된 것으로 확인되면 바로 취소합니다");
+    // The user wants it after all, but makes it in another app.
+    let mut world = screen.server.world();
+    let later = world.now() + chrono::Duration::seconds(45);
+    world.place("by-hand", one_apple()).at = later;
+    world.calm();
+    drop(world);
+    screen.hear(
+        "주문 확인: 종목 AAPL 매수 1주, 지정가 $190.00: 토스증권에 접수되지 않은 것을 \
+         확인했습니다. 내용이 같은 주문이 그 뒤에 다른 곳에서 접수되어 그대로 두었습니다",
+    );
+    screen.rest();
+    assert_eq!(screen.server.world().orders[0].status, "PENDING");
+}
+
+#[test]
+fn a_lost_order_isnt_declared_missing_beside_one_that_looks_like_it() {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let mut world = screen.server.world();
+    world.trouble("POST", ORDERS, Act::DoAndHangUp, times);
+    world.trouble("GET", ORDERS, Act::Page(502), usize::MAX);
+    drop(world);
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.wait_live(OrderState::Unknown);
+    let mut world = screen.server.world();
+    world.orders[0].body["price"] = json!("189.99");
+    world.calm();
+    drop(world);
+    screen.hear(
+        "토스증권에 내용이 같은 주문이 없습니다. 비슷한 시각에 접수된 같은 종목의 다른 주문이 \
+         있으니, 다시 주문하기 전에 토스증권 앱에서 확인해 주세요",
+    );
+    assert!(!screen.seen().has_told("접수되지 않은 것을 확인"));
+    // Until the day is over it goes on counting for the limits.
+    screen.send(Command::SetLimits(Limits {
+        per_order: won(50_000_000),
+        per_day: won(50_000_000),
+        orders_per_day: 1,
+    }));
+    let ticket = screen.check(buy("NVDA", dec!(140), 1));
+    assert!(
+        ticket.blocks.iter().any(|b| b.contains("하루 주문")),
+        "{ticket:?}"
+    );
 }
 
 #[test]
@@ -883,6 +941,7 @@ fn unfinished(screen: &Screen, key: &str, symbol: &str) -> Entry {
         fate: Fate::Sending,
         is_over: false,
         is_unwanted: false,
+        given_up: None,
         note: None,
     }
 }

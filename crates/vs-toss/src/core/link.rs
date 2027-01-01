@@ -196,6 +196,7 @@ impl Core {
             self.enter_live();
         }
         self.journal.date_gap(self.now());
+        self.journal.give_up(self.now());
         let was_up = self.phase == Phase::Up;
         self.phase = Phase::Up;
         self.set_link(Link::Connected);

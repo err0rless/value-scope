@@ -18,6 +18,9 @@ use crate::hours::limit_day;
 const FILES: [&str; 2] = ["orders.json", "orders-copy.json"];
 /// Limits need a day and the list of orders a week.
 const KEEP_DAYS: i64 = 30;
+/// Seconds that a request may still take to have its effect once nobody waits for it any more. In
+/// less nobody can do the same by hand.
+const TRAVEL: i64 = 30;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum What {
@@ -62,6 +65,10 @@ pub struct Entry {
     /// as soon as it turns up.
     #[serde(default)]
     pub is_unwanted: bool,
+    /// Since when it isn't sent any more, if its answer was lost. What the broker has made later
+    /// is something else.
+    #[serde(default)]
+    pub given_up: Option<Time>,
     pub note: Option<String>,
 }
 
@@ -76,6 +83,14 @@ impl Entry {
             What::Order(draft) => Some(draft),
             What::Rule(..) => None,
         }
+    }
+
+    /// Whether something that the broker has made at this time can be what was sent here.
+    pub fn can_be_from(&self, made: Time) -> bool {
+        let latest = self.at + Duration::minutes(10);
+        let end = self.given_up.map(|at| at + Duration::seconds(TRAVEL));
+        let latest = end.map_or(latest, |end| end.min(latest));
+        (self.at - Duration::minutes(1)..=latest).contains(&made)
     }
 
     /// The id of the broker.
@@ -204,9 +219,24 @@ impl Journal {
         let mut is_any = false;
         for entry in open {
             entry.is_unwanted = true;
+            if entry.is_unknown() {
+                // Nothing leaves after this.
+                entry.given_up.get_or_insert(now);
+            }
             is_any = true;
         }
         !is_any || self.write(now).is_ok()
+    }
+
+    /// After a start nobody knows when the app has sent something for the last time, but surely
+    /// before this moment.
+    pub fn give_up(&mut self, now: Time) {
+        let lost = self.entries.iter_mut();
+        let lost = lost.filter(|e| e.fate == Fate::Unknown && e.given_up.is_none());
+        let count = lost.map(|e| e.given_up = Some(now)).count();
+        if count > 0 {
+            let _ = self.write(now);
+        }
     }
 
     fn write(&mut self, now: Time) -> io::Result<()> {
@@ -309,6 +339,7 @@ pub mod tests {
             fate: Fate::Sending,
             is_over: false,
             is_unwanted: false,
+            given_up: None,
             note: None,
         }
     }
@@ -331,6 +362,36 @@ pub mod tests {
         assert_eq!(journal.get("a").unwrap().fate, Fate::Unknown);
         assert_eq!(journal.of("7").unwrap().key, "b");
         assert_eq!(journal.usage(at(NOON)).orders, 2);
+    }
+
+    #[test]
+    fn what_is_made_after_the_last_try_is_something_else() {
+        let dir = scratch();
+        let (mut journal, _) = open(&dir);
+        for key in ["stopped", "crashed", "given up"] {
+            journal.add(entry(key, NOON, dec!(5))).unwrap();
+        }
+        let later = |seconds| at(NOON) + Duration::seconds(seconds);
+        let can_be = |journal: &Journal, key: &str, seconds| {
+            journal.get(key).unwrap().can_be_from(later(seconds))
+        };
+        // As long as it is being sent, and the broker takes it for the same.
+        assert!(can_be(&journal, "stopped", -50) && can_be(&journal, "stopped", 590));
+        assert!(!can_be(&journal, "stopped", -70) && !can_be(&journal, "stopped", 610));
+        journal.change("given up", later(20), |e| {
+            e.fate = Fate::Unknown;
+            e.given_up = Some(later(20));
+        });
+        journal.change("crashed", later(20), |e| e.is_over = true);
+        journal.stop(later(60));
+        journal.change("crashed", later(60), |e| e.is_over = false);
+        let (mut journal, _) = open(&dir);
+        journal.give_up(later(200));
+        // By the time of the last try, of the stop and of the next start.
+        for (key, last) in [("given up", 20), ("stopped", 60), ("crashed", 200)] {
+            assert!(can_be(&journal, key, last + 25), "{key}");
+            assert!(!can_be(&journal, key, last + 35), "{key}");
+        }
     }
 
     #[test]

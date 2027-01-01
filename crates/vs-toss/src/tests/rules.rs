@@ -12,7 +12,7 @@ use vs_core::{
 };
 
 use super::screen::{Screen, buy, rule, sell, symbol, won};
-use super::server::{ACCOUNT, Act, MORNING, Seen, refusal};
+use super::server::{ACCOUNT, Act, MORNING, Seen, World, refusal};
 use crate::wire::number;
 
 const CONDITIONALS: &str = "/api/v1/conditional-orders";
@@ -869,7 +869,7 @@ fn lost_and_odd(name: &str, change: impl Fn(&mut Value)) -> Screen {
 #[test]
 fn a_lost_strategy_is_found_by_its_name_if_its_rules_cant_be_read() {
     let screen = lost_and_odd("유실", |_| {});
-    screen.hear("규칙 확인: '유실': 이름과 기한, 등록 시각이 같은 전략이 토스증권에 있어");
+    screen.hear("규칙 확인: '유실': 이름과 등록 시각이 같은 전략이 토스증권에 있어");
     let rule = screen.seen().rule("유실").cloned().unwrap();
     assert!(rule.is_registered && rule.state == RuleState::Watching);
     for _ in 0..3 {
@@ -884,10 +884,128 @@ fn a_lost_strategy_is_found_by_its_name_if_its_rules_cant_be_read() {
 
 #[test]
 fn a_strategy_with_another_name_isnt_taken_for_a_lost_one() {
-    for (key, other) in [("name", json!("다른 것")), ("endDate", json!("2026-09-11"))] {
-        let screen = lost_and_odd("유실", |strategy| strategy[key] = other.clone());
-        screen.hear("규칙을 등록하지 못함: '유실': 토스증권에 등록되지 않은 것을 확인했습니다");
-        assert_eq!(screen.server.world().strategies[0]["status"], "ACTIVE");
+    let screen = lost_and_odd("유실", |strategy| strategy["name"] = json!("다른 것"));
+    // But nobody can say that it isn't the one.
+    screen.hear(
+        "규칙을 등록하지 못함: '유실': 토스증권에 내용이 같은 규칙이 없습니다. 비슷한 시각에 \
+         등록된 다른 규칙이 있으니, 다시 만들기 전에 토스증권 앱에서 확인해 주세요",
+    );
+    assert!(!screen.seen().has_told("등록되지 않은 것을 확인했습니다"));
+    assert_eq!(screen.server.world().strategies[0]["status"], "ACTIVE");
+}
+
+/// A rule whose registration got no answer and that is a little different at the broker.
+fn lost_and_changed(draft: RuleDraft, change: impl Fn(&mut World)) -> Screen {
+    let screen = Screen::live();
+    let times = 1 + screen.pace.resend.len();
+    let path = match draft.trigger.is_daily() {
+        true => STRATEGIES,
+        false => CONDITIONALS,
+    };
+    let mut world = screen.server.world();
+    world.trouble("POST", path, Act::DoAndHangUp, times);
+    world.trouble("GET", path, Act::Page(502), usize::MAX);
+    drop(world);
+    screen.send(Command::CreateRule(draft));
+    screen.hear("규칙 등록을 확인하지 못함");
+    let mut world = screen.server.world();
+    change(&mut world);
+    world.calm();
+    drop(world);
+    screen
+}
+
+#[test]
+fn a_lost_rule_that_comes_back_a_little_different_has_to_be_checked() {
+    let day = json!("2026-09-09");
+    for draft in [dip("달라짐", dec!(190)), cross("달라짐")] {
+        let screen = lost_and_changed(draft.clone(), |world| {
+            for rule in &mut world.conditionals {
+                rule["expireDate"] = day.clone();
+                rule["first"]["triggerPrice"] = json!("189.5");
+            }
+            for rule in &mut world.strategies {
+                rule["endDate"] = day.clone();
+            }
+        });
+        screen.hear("규칙 확인: '달라짐': 종목과 방향, 수량, 등록 시각이 같은");
+        screen.hear("나머지는 요청한 것과 달라 등록된 대로 표시하니 토스증권 앱에서 확인해 주세요");
+        // It is shown as it is there, not as it was wanted.
+        let rule = screen.wait_rule("달라짐", RuleState::Watching);
+        let trigger = match draft.trigger {
+            Trigger::PriceAtMost(_) => Trigger::PriceAtMost(dec!(189.5)),
+            other => other,
+        };
+        let until = "2026-09-09".parse().unwrap();
+        let there = RuleDraft {
+            trigger,
+            until,
+            ..draft
+        };
+        assert!(rule.is_registered, "{rule:?}");
+        assert_eq!(rule.draft, there);
+        assert!(has_history(
+            &screen,
+            "달라짐",
+            "토스증권 앱에서 확인해 주세요"
+        ));
+        assert!(!screen.seen().has_told("등록되지 않은 것을 확인"));
+        // And it goes with everything else.
+        screen.send(Command::StopAll);
+        screen.wait_rule("달라짐", RuleState::Paused);
+        let world = screen.server.world();
+        let is_over = |s: &Value| s["status"] == "DELETED";
+        assert!(world.conditionals.is_empty() && world.strategies.iter().all(is_over));
+    }
+}
+
+#[test]
+fn a_lost_rule_isnt_declared_missing_beside_another_one_for_its_stock() {
+    let screen = lost_and_changed(dip("어느 것", dec!(190)), |world| {
+        world.conditionals[0]["quantity"] = json!("1");
+    });
+    screen.hear("규칙을 등록하지 못함: '어느 것': 토스증권에 내용이 같은 규칙이 없습니다");
+    assert!(!screen.seen().has_told("등록되지 않은 것을 확인"));
+    assert_eq!(screen.server.world().conditionals.len(), 1);
+}
+
+#[test]
+fn the_same_rule_made_elsewhere_after_a_stop_stays() {
+    for (draft, path) in [
+        (dip("둘", dec!(190)), CONDITIONALS),
+        (cross("둘"), STRATEGIES),
+    ] {
+        let screen = Screen::live();
+        let times = 1 + screen.pace.resend.len();
+        let mut world = screen.server.world();
+        world.trouble("POST", path, Act::HangUp, times);
+        world.trouble("GET", path, Act::Page(502), usize::MAX);
+        drop(world);
+        screen.send(Command::CreateRule(draft));
+        screen.hear("규칙 등록을 확인하지 못함");
+        screen.send(Command::StopAll);
+        screen.hear("규칙 '둘'은(는) 등록된 것으로 확인되면 바로 해제합니다");
+        // The user wants it after all, but makes it in another app.
+        let body = sent(&screen, path)[0].body.clone();
+        let mut world = screen.server.world();
+        let later = world.now() + chrono::Duration::seconds(45);
+        match path {
+            CONDITIONALS => world.conditionals.push(twin("by-hand", later)),
+            _ => world
+                .strategies
+                .push(json!({"strategyId": "by-hand", "status": "ACTIVE",
+                "name": body["name"], "baseMarket": body["baseMarket"],
+                "endDate": body["endDate"], "tradingRules": body["tradingRules"],
+                "createdAt": later.to_rfc3339()})),
+        }
+        world.calm();
+        drop(world);
+        screen.hear(
+            "규칙을 등록하지 못함: '둘': 토스증권에 등록되지 않은 것을 확인했습니다. 내용이 같은 \
+             규칙이 그 뒤에 다른 곳에서 등록되어 그대로 두었습니다",
+        );
+        screen.rest();
+        assert_eq!(deleted(&screen, path), 0);
     }
 }
 

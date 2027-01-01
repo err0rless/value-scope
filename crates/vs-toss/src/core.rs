@@ -316,8 +316,6 @@ pub struct Core {
     knows_stop: bool,
     /// Orders, rules and cancellations on their way to the broker.
     sending: usize,
-    /// By their key, since when nobody tries any more to get an answer about them.
-    doubts: HashMap<String, Time>,
     stale: Stale,
     /// Messages that wait for their turn.
     words: RefCell<Vec<Event>>,
@@ -370,7 +368,6 @@ impl Core {
             late: Vec::new(),
             knows_stop: false,
             sending: 0,
-            doubts: HashMap::new(),
             stale: Stale::default(),
             words: RefCell::default(),
             shown: Shown::default(),

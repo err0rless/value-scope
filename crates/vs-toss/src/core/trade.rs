@@ -222,14 +222,11 @@ fn read_lists(
     })
 }
 
-/// Whether an order in the list can be this one. Its own id isn't in there.
-fn is_it(order: &Placed, entry: &Entry, draft: &OrderDraft) -> bool {
-    let early = entry.at - chrono::Duration::minutes(1);
-    let late = entry.at + chrono::Duration::minutes(10);
+/// Whether an order in the list is made for the same. Its own id isn't in there.
+fn is_same(order: &Placed, draft: &OrderDraft) -> bool {
     !order.is_refused_change
         && (&order.symbol, order.side) == (&draft.symbol, draft.side)
         && (order.price, order.size) == (draft.price, draft.size)
-        && (early..=late).contains(&order.at)
 }
 
 /// What was paid, in won.
@@ -530,6 +527,7 @@ impl Core {
             fate: Fate::Sending,
             is_over: false,
             is_unwanted: false,
+            given_up: None,
             note: None,
         };
         // Without this the order isn't sent: nobody would know of it after a crash.
@@ -558,11 +556,11 @@ impl Core {
             Outcome::Accepted(id) => e.fate = Fate::Accepted(id.clone()),
             Outcome::Refused(failure) => over(e, Fate::Refused, failure),
             Outcome::Unsent(failure) => over(e, Fate::Unsent, failure),
-            Outcome::Unknown => e.fate = Fate::Unknown,
+            Outcome::Unknown => {
+                e.fate = Fate::Unknown;
+                e.given_up.get_or_insert(now);
+            }
         });
-        if outcome == Outcome::Unknown {
-            self.doubts.insert(key.into(), now);
-        }
         match outcome {
             // Everything was stopped while it was on its way.
             Outcome::Accepted(_) if entry.is_unwanted => self.cancel_unwanted(key, None),
@@ -886,7 +884,14 @@ impl Core {
             let Some(draft) = entry.order() else { continue };
             let text = self.text_of(&entry);
             let free = all.iter().filter(|o| self.journal.of(&o.id).is_none());
-            let found = free.filter(|o| is_it(o, &entry, draft));
+            let is_near = |o: &Placed| {
+                let is_alike = (&o.symbol, o.side) == (&draft.symbol, draft.side);
+                is_alike && !o.is_refused_change && entry.can_be_from(o.at)
+            };
+            let is_near = free.clone().any(is_near);
+            let same = free.filter(|o| is_same(o, draft));
+            let is_later = same.clone().any(|o| o.at > entry.at);
+            let found = same.filter(|o| entry.can_be_from(o.at));
             let count = found.clone().count();
             // Whoever has ordered the same again elsewhere did so after this one.
             if let Some(first) = found.min_by_key(|o| o.at) {
@@ -898,15 +903,35 @@ impl Core {
                     text += " 전체 중지 전에 보낸 주문이라 바로 취소합니다.";
                 }
                 self.tell_found("주문", &text, count);
-            } else if is_whole && self.is_late(&entry.key, asked) {
-                let note = "토스증권에 접수되지 않은 것을 확인했습니다.";
+            } else if is_whole && self.is_late(&entry, asked) {
+                let (note, more) = match (is_near, is_later) {
+                    (true, _) => (
+                        "토스증권에 내용이 같은 주문이 없습니다.",
+                        " 비슷한 시각에 접수된 같은 종목의 다른 주문이 있으니, 다시 주문하기 전에 \
+                         토스증권 앱에서 확인해 주세요.",
+                    ),
+                    (false, true) => (
+                        "토스증권에 접수되지 않은 것을 확인했습니다.",
+                        " 내용이 같은 주문이 그 뒤에 다른 곳에서 접수되어 그대로 두었습니다.",
+                    ),
+                    (false, false) => ("토스증권에 접수되지 않은 것을 확인했습니다.", ""),
+                };
                 self.journal.change(&entry.key, asked, |e| {
-                    e.fate = Fate::Unsent;
-                    e.counted = Decimal::ZERO;
+                    if is_near {
+                        // That may be this one after all, so it goes on counting for the day.
+                        e.fate = Fate::Refused;
+                    } else {
+                        e.fate = Fate::Unsent;
+                        e.counted = Decimal::ZERO;
+                    }
                     e.is_over = true;
                     e.note = Some(note.into());
                 });
-                self.inform("주문 확인", &format!("{text}: {note}"));
+                let text = format!("{text}: {note}{more}");
+                match is_near {
+                    true => self.problem("주문 확인", &text),
+                    false => self.inform("주문 확인", &text),
+                }
             }
         }
     }
@@ -923,12 +948,11 @@ impl Core {
         self.problem(&format!("같은 {what}이 여러 건 있음"), &text);
     }
 
-    /// Whether a list from this moment has to have everything that was sent with this key.
-    /// Requests can take a while, and after a start nobody knows when the last one left.
-    pub(super) fn is_late(&mut self, key: &str, asked: Time) -> bool {
-        let now = self.now();
-        let since = *self.doubts.entry(key.into()).or_insert(now);
-        asked - since > self.span(ARRIVAL)
+    /// Whether a list from this moment has to have everything that was sent for this. Requests can
+    /// take a while.
+    pub(super) fn is_late(&self, entry: &Entry, asked: Time) -> bool {
+        let limit = self.span(ARRIVAL);
+        entry.given_up.is_some_and(|at| asked - at > limit)
     }
 
     /// Learns what became of the orders that had arrived.
@@ -1022,6 +1046,7 @@ impl Core {
             fate: Fate::Accepted(id.into()),
             is_over: false,
             is_unwanted,
+            given_up: None,
             note: None,
         };
         if !self.journal.keep(entry) {
