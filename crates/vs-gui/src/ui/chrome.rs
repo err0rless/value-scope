@@ -121,6 +121,8 @@ pub struct Mode<'a> {
     pub state: &'a str,
     /// Something keeps it from working.
     pub is_broken: bool,
+    /// There is something with real money to stop. Orders and rules outlive its mode.
+    pub can_stop: bool,
 }
 
 /// What happened in the left end.
@@ -133,7 +135,7 @@ pub struct Pressed {
     pub stop_place: Option<Rect>,
 }
 
-/// Ends live trading. There is one at the left end, and one above every sheet.
+/// Ends everything that is live. There is one at the left end, and one above every sheet.
 fn stop_button<'a>() -> Button<'a> {
     Button::new("모두 중지").icon(Icon::Stop)
 }
@@ -166,9 +168,9 @@ fn paint_mark(painter: &Painter, center: Pos2, size: f32, live: f32) {
     }
 }
 
-/// Its sign and its name have the color of real money while that is used, and the button
-/// that ends everything stands next to them. It is as wide as its contents, but never wider
-/// than `most`.
+/// Its sign and its name have the color of real money while that is used. The button that
+/// ends everything stands next to them as long as there is something to end. It is as wide as
+/// its contents, but never wider than `most`.
 pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
     const ICON: f32 = 36.0;
     /// Around the icon.
@@ -177,7 +179,7 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
     let radius = HEIGHT / 2.0;
     let edge = (HEIGHT - theme::CONTROL_HEIGHT) / 2.0;
     let stop = stop_button();
-    let control = if mode.is_live {
+    let control = if mode.can_stop {
         stop.wanted(ui) + edge + 14.0
     } else {
         24.0
@@ -232,18 +234,21 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
         is_mode: response.clicked(),
         ..Default::default()
     };
-    if mode.is_live {
+    let shown = motion::on(ui.ctx(), id.with("stop"), mode.can_stop, Spring::SMOOTH);
+    if mode.can_stop {
         let size = vec2(stop.wanted(ui), theme::CONTROL_HEIGHT);
         let at = rect.right_center() - vec2(edge, 0.0);
         let place = Align2::RIGHT_CENTER.anchor_size(at, size);
         inside(ui, "stop", place, Layout::default(), |ui| {
-            ui.multiply_opacity(live);
+            ui.multiply_opacity(shown.clamp(0.0, 1.0));
             let button = stop.show(ui);
             pressed.stop = button.clicked();
             pressed.stop_place = Some(button.rect);
-            button.on_hover_text(
-                "모의투자로 돌아가고, 규칙을 모두 멈추고, 미체결 실주문을 취소합니다.",
-            );
+            button.on_hover_text(if mode.is_live {
+                "모의투자로 돌아가고, 규칙을 모두 멈추고, 미체결 실주문을 취소합니다."
+            } else {
+                "규칙을 모두 멈추고, 미체결 실주문을 취소합니다."
+            });
         });
     }
     let response = response.on_hover_cursor(CursorIcon::PointingHand);

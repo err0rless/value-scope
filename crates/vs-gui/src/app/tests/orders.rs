@@ -317,6 +317,16 @@ fn without_an_account_there_is_no_real_money() {
     assert!(!hand.has_traded());
 }
 
+fn stop_with_the_mouse(hand: &mut Hand) {
+    // The one above a sheet is the last one.
+    let place = *hand.places("모두 중지").last().expect("a button");
+    hand.click_at(place.center());
+}
+
+fn stop_with_keys(hand: &mut Hand) {
+    hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+}
+
 #[test]
 fn everything_can_be_stopped_from_everywhere() {
     for script in [
@@ -332,14 +342,7 @@ fn everything_can_be_stopped_from_everywhere() {
         "page 매매; enter 규칙 만들기; rest",
         "page 매매; enter 애플 손절·익절 삭제; rest",
     ] {
-        let with_the_mouse: fn(&mut Hand) = |hand| {
-            // The one above a sheet is the last one.
-            let place = *hand.places("모두 중지").last().expect("a button");
-            hand.click_at(place.center());
-        };
-        let with_keys: fn(&mut Hand) =
-            |hand| hand.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
-        for stop in [with_the_mouse, with_keys] {
+        for stop in [stop_with_the_mouse, stop_with_keys] {
             let mut hand = Hand::new(World::Live);
             hand.play(script);
             stop(&mut hand);
@@ -351,6 +354,45 @@ fn everything_can_be_stopped_from_everywhere() {
             assert_eq!(hand.app().store.mode, TradeMode::Paper, "{script}");
             assert!(hand.app().stop_place.is_none(), "{script}");
         }
+    }
+}
+
+/// The app starts in paper mode every time, and what was made with real money goes on.
+#[test]
+fn what_is_live_can_be_stopped_in_paper_mode_as_well() {
+    let on_paper = |has_rules: bool, has_orders: bool, script: &str| {
+        let mut hand = Hand::new(World::Live);
+        let store = &hand.app().store;
+        let (mut rules, mut orders) = (store.rules.clone(), store.orders.clone());
+        rules.retain(|r| has_rules || r.mode == TradeMode::Paper);
+        orders.retain(|o| has_orders || o.mode == TradeMode::Paper);
+        hand.engine.push(vs_core::Event::Rules(rules));
+        hand.engine.push(vs_core::Event::Orders(orders));
+        hand.engine.push(vs_core::Event::Mode(TradeMode::Paper));
+        hand.rest();
+        hand.play(script);
+        hand
+    };
+    for script in [
+        "page 홈",
+        "page 매매",
+        "page 홈; key ctrl+K; rest",
+        "page 홈; click 거래 방식: 모의투자; rest",
+    ] {
+        for (has_rules, has_orders) in [(true, false), (false, true)] {
+            for stop in [stop_with_the_mouse, stop_with_keys] {
+                let mut hand = on_paper(has_rules, has_orders, script);
+                stop(&mut hand);
+                assert!(hand.sent().contains(&Command::StopAll), "{script}");
+                // It goes as soon as there is nothing left.
+                hand.rest();
+                assert!(!hand.has_control("모두 중지"), "{script}");
+            }
+        }
+        let mut hand = on_paper(false, false, script);
+        assert!(!hand.has_control("모두 중지"), "{script}");
+        stop_with_keys(&mut hand);
+        assert!(!hand.sent().contains(&Command::StopAll), "{script}");
     }
 }
 

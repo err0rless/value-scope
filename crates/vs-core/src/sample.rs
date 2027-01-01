@@ -878,6 +878,7 @@ pub fn rules() -> Vec<Rule> {
             until,
         },
         state,
+        is_registered: false,
         created: now() - Duration::days(9),
         history: history
             .iter()
@@ -1182,6 +1183,7 @@ impl Service for SampleService {
                         mode: TradeMode::Paper,
                         draft,
                         state: RuleState::Watching,
+                        is_registered: false,
                         created: now(),
                         history: Vec::new(),
                     },

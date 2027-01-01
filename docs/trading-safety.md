@@ -9,7 +9,7 @@ The app can spend real money. These rules come before convenience, speed and loo
 3. **Limits hold for every live order,** also those of rules: per order, per day and number per day. They are checked when the ticket is made and again right before sending. Without an exchange rate, an order in dollars is blocked. Selling doesn't count toward the daily amount, but it counts toward the number.
 4. **No order is sent twice.** Each carries a `clientOrderId`, saved before sending. If the answer is lost, the same request is repeated with the same id within ten minutes, or the state becomes `Unknown` and the user is told to look. An order that may exist is never replaced by a new one.
 5. **Only reading is retried automatically.** Orders are never retried after an error that the server answered.
-6. **`StopAll` always works:** paper mode, all rules paused, open live orders of this app canceled. It says what it couldn't do.
+6. **`StopAll` always works:** paper mode, all rules paused, open live orders of this app canceled. It says what it couldn't do. It is in reach as long as live orders or rules are open or on their way, in paper mode as well.
 7. **Paper and live never mix.** Orders, rules and holdings of the two are kept apart, and the mode is visible wherever an order can be made.
 8. **Live rules are registered at the broker** as conditional orders or strategies, so they work without this app. The user confirms them like orders and is told that they go on after the app is closed.
 

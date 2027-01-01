@@ -105,6 +105,7 @@ fn a_rule_about_the_price_is_a_conditional_order() {
         (TradeMode::Live, id.as_str())
     );
     assert_eq!(rule.history[0].text, "토스증권에 등록했습니다.");
+    assert!(rule.is_registered);
     // It is shown once, not also as one from elsewhere.
     drop(seen);
     screen.rest();
@@ -396,7 +397,8 @@ fn a_paused_rule_isnt_at_the_broker_any_more() {
     let mut screen = Screen::live();
     let id = create(&screen, dip("잠시", dec!(190)));
     screen.send(Command::SetRuleActive(id.clone(), false));
-    screen.wait_rule("잠시", RuleState::Paused);
+    let rule = screen.wait_rule("잠시", RuleState::Paused);
+    assert!(!rule.is_registered);
     assert!(screen.server.world().conditionals.is_empty());
     assert!(has_history(&screen, "잠시", "등록을 해제해 멈췄습니다"));
     // It stays, and doesn't take any of the limits.

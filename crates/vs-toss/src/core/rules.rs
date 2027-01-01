@@ -255,6 +255,7 @@ impl Core {
                     mode: TradeMode::Live,
                     draft: draft.clone(),
                     state: RuleState::Watching,
+                    is_registered: false,
                     created: entry.at,
                     history: Vec::new(),
                 },
@@ -401,6 +402,7 @@ impl Core {
                     mode: TradeMode::Paper,
                     draft,
                     state: RuleState::Watching,
+                    is_registered: false,
                     created: now,
                     history: Vec::new(),
                 };
@@ -684,6 +686,7 @@ impl Core {
                     mode: TradeMode::Live,
                     draft: draft.clone(),
                     state: RuleState::Watching,
+                    is_registered: false,
                     created: now,
                     history: Vec::new(),
                 },
@@ -1533,7 +1536,10 @@ impl Core {
         let mut all = self.ledger().rules.clone();
         if !self.is_sample {
             let is_mine = |k: &&Kept| self.account.is_none_or(|account| k.account == account);
-            all.extend(self.kept.iter().filter(is_mine).map(|k| k.rule.clone()));
+            all.extend(self.kept.iter().filter(is_mine).map(|k| Rule {
+                is_registered: k.remote.is_some(),
+                ..k.rule.clone()
+            }));
             let others = self.registry.conditionals.iter();
             let others = others.chain(&self.registry.strategies);
             all.extend(others.filter_map(|l| {
@@ -1542,6 +1548,7 @@ impl Core {
                     mode: TradeMode::Live,
                     draft: l.draft.clone()?,
                     state: l.state,
+                    is_registered: false,
                     created: l.created,
                     history: Vec::new(),
                 })

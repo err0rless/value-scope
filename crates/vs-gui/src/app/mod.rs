@@ -444,9 +444,7 @@ impl App {
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if self.store.mode == TradeMode::Live
-            && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X)
-        {
+        if self.store.has_live() && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
             self.stop_all();
         }
         if self.dialog.is_some() {
@@ -631,6 +629,7 @@ impl App {
             is_live,
             state: &state,
             is_broken,
+            can_stop: self.store.has_live(),
         };
         let (pressed, response) = chrome::mode_end(ui, place, &mode);
         self.stop_place = pressed.stop_place;

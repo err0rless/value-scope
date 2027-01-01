@@ -765,6 +765,9 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
             );
             point(ui, Icon::Info, &text);
             point(ui, Icon::Refresh, "앱을 다시 켜면 언제나 모의투자로 시작합니다.");
+            if store.has_live() {
+                point(ui, Icon::Stop, "남아 있는 실주문과 실거래 규칙은 지금도 계속됩니다. '모두 중지'로 멈출 수 있습니다.");
+            }
         }
     });
     if is_live {

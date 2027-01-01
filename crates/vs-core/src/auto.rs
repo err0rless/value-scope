@@ -86,6 +86,10 @@ pub struct Rule {
     pub mode: TradeMode,
     pub draft: RuleDraft,
     pub state: RuleState,
+    /// This app has registered it at the broker, and it is still there. One that has ordered
+    /// or was paused there can be so as well, and might order again.
+    #[serde(default)]
+    pub is_registered: bool,
     pub created: Time,
     /// What it did, newest first.
     pub history: Vec<RuleEntry>,

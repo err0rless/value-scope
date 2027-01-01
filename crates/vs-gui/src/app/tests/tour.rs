@@ -103,6 +103,11 @@ pub const TOUR: &[Stop] = &[
         "page 홈; click 거래 방식: 실거래; rest",
     ),
     (
+        "paper mode while something with real money goes on",
+        World::Live,
+        "page 홈; click 거래 방식: 실거래; rest; click 모의투자로 돌아가기; rest",
+    ),
+    (
         "a ticket",
         World::Sample,
         "open NVDA; click 주문 가능 금액의 10%; rest; click 주문 확인; rest",

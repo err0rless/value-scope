@@ -33,6 +33,7 @@ struct State {
     sent: RefCell<Vec<Command>>,
     tickets: RefCell<u64>,
     change: Cell<Option<fn(&mut Ticket)>>,
+    is_live: Cell<bool>,
     /// The assistant is still thinking.
     is_thinking: Cell<bool>,
     /// Those of [`World::Live`].
@@ -48,6 +49,7 @@ impl Engine {
             sent: RefCell::default(),
             tickets: RefCell::new(1000),
             change: Cell::default(),
+            is_live: Cell::new(world == World::Live),
             is_thinking: Cell::default(),
             rules: RefCell::new(rules()),
         }));
@@ -140,13 +142,28 @@ impl Service for Engine {
                 self.0.sample.send(command);
                 extreme().into_iter().for_each(|event| self.push(event));
             }
-            (World::Live, Command::SetMode(mode)) => self.push(Event::Mode(*mode)),
+            (World::Live, Command::SetMode(mode)) => {
+                self.0.is_live.set(*mode == TradeMode::Live);
+                self.push(Event::Mode(*mode));
+            }
+            (World::Live, Command::StopAll) => {
+                self.0.is_live.set(false);
+                self.push(Event::Mode(TradeMode::Paper));
+                self.change_rules(|rules| {
+                    for rule in rules {
+                        rule.state = RuleState::Paused;
+                        rule.is_registered = false;
+                    }
+                });
+                self.push(Event::Orders(sample::orders()));
+            }
             (World::Live, Command::CreateRule(draft)) => self.change_rules(|rules| {
                 let rule = Rule {
                     id: format!("l-{}", rules.len()),
                     mode: TradeMode::Live,
                     draft: draft.clone(),
                     state: RuleState::Watching,
+                    is_registered: true,
                     created: sample::now(),
                     history: Vec::new(),
                 };
@@ -164,8 +181,7 @@ impl Service for Engine {
                 self.change_rules(|rules| rules.retain(|r| r.id != *id));
             }
             (World::Live, Command::CheckOrder(draft)) => {
-                let is_live = !self.0.sent.borrow().contains(&Command::StopAll);
-                if is_live {
+                if self.0.is_live.get() {
                     self.push(Event::Ticket(Box::new(self.live_ticket(draft))));
                 } else {
                     self.0.sample.send(command);
@@ -224,6 +240,7 @@ fn rules() -> Vec<Rule> {
             until: sample::now().date_naive() + Duration::days(80),
         },
         state: RuleState::Watching,
+        is_registered: true,
         created: sample::now() - Duration::days(2),
         history: Vec::new(),
     });

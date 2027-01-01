@@ -54,7 +54,7 @@ Glass limits how bright what shines through can get, so text stays readable over
 
 ## Layout
 
-- The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is, and has `모두 중지` while real money is used. The corner on the right opens the search, with the question to the assistant next to it.
+- The pages are in a floating bar at the bottom center. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar, so nothing stays hidden behind it.
 - The stock page has the price, the chart, the key figures and the filings above the fold, and the order panel always at the right. In very wide windows the panel stays next to the page, not at the far edge.
 - The rule form has what to wait for on the left, and the values, the whole rule as a sentence and the button on the right.
@@ -90,7 +90,7 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 
 - Everything that can make an order says whose money it uses. The order panel starts with a line for it, titles and buttons say `실제 매수` or `모의 매수`, and the corner always shows the mode. That can be told apart without seeing any color.
 - **Real money only moves by sliding.** Sending a live order, turning live trading on, and starting a live rule need a knob to be pulled to the other end. No click, double click or Enter key does it. With the keyboard it takes five presses of the right arrow key.
-- `모두 중지` and `Ctrl+Shift+X` work at any time, above every sheet too.
+- `모두 중지` and `Ctrl+Shift+X` work whenever there is something with real money to stop, whatever the mode is, and above every sheet too.
 - The second click of a double click is ignored where something new has appeared under the pointer.
 
 ## The assistant
@@ -112,7 +112,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
 | `F5`, `Ctrl+R` | Get everything again |
-| `Ctrl+Shift+X` | Stop everything, while real money is used |
+| `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |
 | Arrows, `+`, `-` | Move and zoom the chart, move a slider |
 
 `Tab` reaches every control and scrolls to it, and passes over what only scrolls. Each control has a name for screen readers, which the tests use as well. No button that orders has the focus by default.

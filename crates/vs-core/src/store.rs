@@ -142,4 +142,69 @@ impl Store {
     pub fn is_watched(&self, symbol: &Symbol) -> bool {
         self.watched.contains(symbol)
     }
+
+    /// Whether there is something with real money to stop. Its orders and rules go on in paper
+    /// mode as well, and after every start.
+    pub fn has_live(&self) -> bool {
+        let is_open = |o: &Order| o.mode == TradeMode::Live && o.state.is_open();
+        let is_active = |r: &Rule| r.state == RuleState::Watching || r.is_registered;
+        let is_on = |r: &Rule| r.mode == TradeMode::Live && is_active(r);
+        self.mode == TradeMode::Live
+            || self.orders.iter().any(is_open)
+            || self.rules.iter().any(is_on)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whatever_trades_with_real_money_can_be_stopped() {
+        let rule = |mode, state, is_registered| Rule {
+            mode,
+            state,
+            is_registered,
+            ..sample::rules().remove(0)
+        };
+        let order = |mode, state| Order {
+            mode,
+            state,
+            ..sample::orders().remove(0)
+        };
+        let has_live = |rules, orders| {
+            let store = Store {
+                rules,
+                orders,
+                ..Store::default()
+            };
+            store.has_live()
+        };
+        use TradeMode::{Live, Paper};
+        for state in [
+            OrderState::Pending,
+            OrderState::Canceling,
+            OrderState::Unknown,
+        ] {
+            assert!(has_live(vec![], vec![order(Live, state)]), "{state:?}");
+            assert!(!has_live(vec![], vec![order(Paper, state)]), "{state:?}");
+        }
+        assert!(!has_live(vec![], vec![order(Live, OrderState::Filled)]));
+        assert!(has_live(
+            vec![rule(Live, RuleState::Watching, false)],
+            vec![]
+        ));
+        assert!(!has_live(
+            vec![rule(Paper, RuleState::Watching, false)],
+            vec![]
+        ));
+        // It has ordered, and its strategy is still there.
+        assert!(has_live(vec![rule(Live, RuleState::Done, true)], vec![]));
+        assert!(!has_live(vec![rule(Live, RuleState::Done, false)], vec![]));
+        let store = Store {
+            mode: Live,
+            ..Store::default()
+        };
+        assert!(store.has_live());
+    }
 }
