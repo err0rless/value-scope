@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    Fundamentals, Interval, Multiples, News, OrderPrice, Past, RuleDraft, Side, Store, Symbol,
-    Topic, Trigger,
+    Fundamentals, Interval, Multiples, News, OrderPrice, Past, RuleDraft, Scope, Side, Store,
+    Symbol, Topic, Trigger,
 };
 
 const RULES: &str = "\
@@ -384,7 +384,7 @@ fn briefing(material: &mut Material, store: &Store) {
         None,
         &format!("보유: {}\n관심: {}", held.join(" / "), watched.join(" / ")),
     );
-    // News about the own stocks first, then the economy.
+    // News about the own stocks first, then the economy and the fields of business.
     let is_own = |n: &&News| {
         n.topics
             .iter()
@@ -394,7 +394,7 @@ fn briefing(material: &mut Material, store: &Store) {
     let economy = store
         .news
         .iter()
-        .filter(|n| !is_own(n) && n.topics.contains(&Topic::Economy));
+        .filter(|n| !is_own(n) && n.scope != Scope::Company);
     for news in own.chain(economy.take(20)) {
         material.news(news);
     }

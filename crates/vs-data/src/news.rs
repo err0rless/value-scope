@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, FixedOffset};
 use quick_xml::events::Event;
-use vs_core::{News, Origin, Symbol, Time, Topic};
+use vs_core::{News, Origin, Scope, Sector, Symbol, Theme, Time, Topic};
 
 use crate::http::encoded;
+use crate::subject;
 
 /// A feed about the whole economy.
 pub struct Feed {
@@ -58,7 +59,16 @@ pub const FEEDS: &[Feed] = &[
 
 /// The newest articles that name a stock. Sends its name to Google.
 pub fn search(name: &str) -> String {
-    let query = encoded(&format!("\"{name}\" when:2d"));
+    searched(&format!("\"{name}\" when:2d"))
+}
+
+/// The newest articles about a field that somebody who owns stocks wants to know of.
+pub fn search_sector(sector: Sector) -> String {
+    searched(&subject::query(sector))
+}
+
+fn searched(query: &str) -> String {
+    let query = encoded(query);
     format!("https://news.google.com/rss/search?q={query}&hl=ko&gl=KR&ceid=KR:ko")
 }
 
@@ -162,6 +172,10 @@ const NOISE: &[&str] = &[
     "이 시각 헤드라인",
     "[표]",
     "[인사]",
+    "신년사",
+    "[기고]",
+    "[사설]",
+    "[칼럼]",
     "[부고]",
     "[포토]",
     "[사진]",
@@ -444,18 +458,85 @@ fn pairs(title: &str) -> HashSet<(char, char)> {
     letters.windows(2).map(|w| (w[0], w[1])).collect()
 }
 
-fn is_same_story(a: &HashSet<(char, char)>, b: &HashSet<(char, char)>) -> bool {
-    let shorter = a.len().min(b.len());
-    shorter >= 6 && a.intersection(b).count() * 2 > shorter
+/// Amounts and rates in a title, such as `170만`, `9조` and `258.5%`. Two titles with the same one
+/// are seldom about different things. Dates and small counts say nothing.
+fn amounts(title: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut rest = title;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','));
+        let (number, after) = rest.split_at(end.unwrap_or(rest.len()));
+        let number = number.trim_end_matches(['.', ',']);
+        let unit = after.chars().next().unwrap_or(' ');
+        let is_large = matches!(unit, '조' | '억' | '만') || (unit == '%' && number.len() > 1);
+        if is_large {
+            found.insert(format!("{}{unit}", number.replace(',', "")));
+        }
+        rest = after;
+    }
+    found
 }
 
-const MOST: usize = 200;
+/// The exchange whose day a title sums up.
+fn summed_up(title: &str) -> Option<&'static str> {
+    let way = ["마감", "하락", "상승", "출발", "혼조", "반등"];
+    let is_sum = way.iter().any(|word| title.contains(word));
+    let exchanges = ["뉴욕증시", "코스피"];
+    exchanges
+        .into_iter()
+        .find(|name| is_sum && title.contains(name))
+}
+
+/// What a title is compared by.
+struct Gist {
+    pairs: HashSet<(char, char)>,
+    amounts: HashSet<String>,
+    summed_up: Option<&'static str>,
+    at: Option<Time>,
+}
+
+impl Gist {
+    fn of(article: &Article) -> Self {
+        Self {
+            pairs: pairs(&article.title),
+            amounts: amounts(&article.title),
+            summed_up: summed_up(&article.title),
+            at: article.at,
+        }
+    }
+
+    fn is_same_story(&self, other: &Self) -> bool {
+        let shorter = self.pairs.len().min(other.pairs.len());
+        if shorter < 6 {
+            return false;
+        }
+        // Everybody sums up the same day.
+        let hours = self
+            .at
+            .zip(other.at)
+            .map(|(a, b)| (a - b).num_hours().abs());
+        if self.summed_up.is_some()
+            && self.summed_up == other.summed_up
+            && hours.is_some_and(|hours| hours < 10)
+        {
+            return true;
+        }
+        let common = self.pairs.intersection(&other.pairs).count();
+        let has_amount = self.amounts.intersection(&other.amounts).next().is_some();
+        // A half of the letters, or a quarter with the same amount.
+        common * if has_amount { 4 } else { 2 } > shorter
+    }
+}
+
+/// Of each scope, so that one of them doesn't leave the others without any.
+const MOST: usize = 100;
 
 /// Joins articles about the same story, and sorts them by how much they matter now.
 pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News> {
     struct Story<'a> {
         first: &'a Article,
-        pairs: HashSet<(char, char)>,
+        gist: Gist,
         publishers: HashSet<&'a str>,
     }
     let recent = |a: &&Article| {
@@ -471,14 +552,14 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
     sorted.sort_by_key(|a| (!a.is_official, std::cmp::Reverse(a.at)));
     let mut stories: Vec<Story> = Vec::new();
     for article in sorted {
-        let pairs = pairs(&article.title);
-        match stories.iter_mut().find(|s| is_same_story(&s.pairs, &pairs)) {
+        let gist = Gist::of(article);
+        match stories.iter_mut().find(|s| s.gist.is_same_story(&gist)) {
             Some(story) => {
                 story.publishers.insert(&article.publisher);
             }
             None => stories.push(Story {
                 first: article,
-                pairs,
+                gist,
                 publishers: HashSet::from([article.publisher.as_str()]),
             }),
         }
@@ -493,9 +574,28 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
         let economy = found(&article.title, ECONOMY);
         let company = found(&article.title, COMPANY);
         let is_economy = article.is_official || !economy.is_empty();
-        if !is_economy && named.is_empty() {
+        let sectors = subject::sectors(&article.title);
+        // About a field there is a lot that moves no price.
+        let moves = !company.is_empty() || story.publishers.len() > 2;
+        if !is_economy && named.is_empty() && (sectors.is_empty() || !moves) {
             return None;
         }
+        let names: Vec<&str> = named.iter().map(|i| i.name.as_str()).collect();
+        let scope = match article.is_official {
+            true => Scope::Market,
+            false => subject::scope(&article.title, &economy, &sectors, &names),
+        };
+        let official_theme = || match article.publisher.contains("경제분석국") {
+            true => Theme::Growth,
+            false => Theme::Rates,
+        };
+        let mut themes = economy
+            .iter()
+            .filter_map(|(_, reason)| subject::theme(reason));
+        let theme = match scope {
+            Scope::Market => themes.next().or(article.is_official.then(official_theme)),
+            _ => None,
+        };
         let mut topics: Vec<Topic> = Vec::new();
         for topic in named.iter().filter_map(|i| i.topic) {
             if !topics.contains(&topic) {
@@ -510,7 +610,7 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
             topics.push(Topic::Economy);
         }
         let mut words = economy;
-        if !named.is_empty() {
+        if scope != Scope::Market {
             words.extend(company);
             words.sort_by_key(|(points, _)| -points);
         }
@@ -554,6 +654,9 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
             summary: article.summary.clone(),
             at: article.at,
             topics,
+            scope,
+            theme,
+            sectors,
             symbols: named.iter().map(|i| i.symbol.clone()).collect(),
             importance: importance.clamp(0, 100) as u8,
             reasons,
@@ -562,7 +665,12 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
     });
     let mut ranked: Vec<News> = ranked.collect();
     ranked.sort_by_key(|n| std::cmp::Reverse((n.importance, n.at)));
-    ranked.truncate(MOST);
+    let mut counts: HashMap<Scope, usize> = HashMap::new();
+    ranked.retain(|news| {
+        let count = counts.entry(news.scope).or_default();
+        *count += 1;
+        *count <= MOST
+    });
     ranked
 }
 
@@ -701,11 +809,27 @@ mod tests {
             interest("005930", "삼성전자", Topic::Holding),
             interest("TSLA", "테슬라", Topic::Watched),
         ];
-        for news in rank(&articles, &interests, now()).iter().take(45) {
+        for news in rank(&articles, &interests, crate::newsroom::now())
+            .iter()
+            .take(45)
+        {
             println!(
                 "{:3} {:?} {} [{}] {:?}",
                 news.importance, news.topics, news.title, news.publisher, news.reasons
             );
+        }
+        let all = rank(&articles, &interests, crate::newsroom::now());
+        for scope in [Scope::Market, Scope::Sector, Scope::Company] {
+            let list = all.iter().filter(|news| news.scope == scope);
+            println!("\n{scope:?}: {}", list.clone().count());
+            for news in list.take(40) {
+                let theme = news.theme.map_or("", Theme::name);
+                let sectors: Vec<&str> = news.sectors.iter().map(|s| s.name()).collect();
+                println!(
+                    "{:3} {theme} {sectors:?} {} {:?}",
+                    news.importance, news.title, news.reasons
+                );
+            }
         }
     }
 }

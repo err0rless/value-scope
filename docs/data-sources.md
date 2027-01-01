@@ -12,7 +12,7 @@
 | VIX | [Cboe](https://www.cboe.com/tradable_products/vix/vix_historical_data/) | None |
 | American inflation and unemployment | [Bureau of Labor Statistics](https://www.bls.gov/developers/) | None |
 | Economic news | RSS of Yonhap News, Hankyung, Maeil Business Newspaper, the Bank of Korea, the Federal Reserve and the Bureau of Economic Analysis | None |
-| News about a stock | RSS search of Google News | None |
+| News about a stock or a field of business | RSS search of Google News | None |
 
 `docs/toss/` is a local copy of the API documents and isn't in the repository. If it is there, the tests compare every order and rule that they send with the schemas in it. Otherwise they say so and go on. Get it with:
 
@@ -53,6 +53,9 @@ done
 ## News
 
 - Feeds are read every 5 minutes. Google News is searched for the stock on screen every 5 minutes, for holdings every 10, for watched stocks every 15 and for notable ones every 30, with at least 1.5 seconds between two searches. If it refuses, searches stop for 30 minutes.
+- Each field of business (`Sector`) is searched every 30 minutes, when no stock is due. An article that only such a search has found stays only if it has a word that matters or more than two publishers.
+- `subject.rs` decides what an article is about: the market, a field or a company (`Scope`). A title that starts with a company is about it; one about an index, interest rates or a crisis is about the market. Each list keeps at most 100 articles.
+- The same story from several publishers becomes one article. Titles count as the same if they share enough pairs of letters, or the same amounts and some letters.
 - Searches contain the names of stocks, so Google can tell which ones the user follows. They contain nothing else about the user.
 - The importance follows fixed rules in `news.rs`: words, number of publishers, age, and whether the stock is held. Each article shows the reasons.
 

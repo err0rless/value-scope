@@ -4,14 +4,16 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use vs_core::{Command, Event, Link, Source, Stock, Symbol, Time, Topic, TradeMode};
+use vs_core::{Command, Event, Link, Sector, Source, Stock, Symbol, Time, Topic, TradeMode};
 
 use crate::http::{Failure, Http, agent};
-use crate::news::{Article, FEEDS, Interest, company, rank, read, search};
+use crate::news::{Article, FEEDS, Interest, company, rank, read, search, search_sector};
 use crate::{Emit, Input};
 
 const FEEDS_EVERY: Duration = Duration::from_secs(5 * 60);
 const BETWEEN_SEARCHES: Duration = Duration::from_millis(1500);
+/// Every field is searched for that often.
+const SECTORS_EVERY: Duration = Duration::from_secs(30 * 60);
 /// After Google refuses.
 const REST: Duration = Duration::from_secs(30 * 60);
 /// So that a busy market doesn't become a flood of requests.
@@ -122,6 +124,20 @@ impl Room {
         interests
     }
 
+    /// The field to search for when no company is waiting: the longest overdue.
+    fn due_sector(&self) -> Option<Sector> {
+        let overdue = Sector::ALL.into_iter().filter_map(|sector| {
+            let late = match self.searched.get(sector.name()) {
+                Some(at) => at.elapsed().checked_sub(SECTORS_EVERY)?,
+                None => Duration::MAX,
+            };
+            Some((late, sector))
+        });
+        // The first of equals.
+        let next = overdue.rev().max_by_key(|(late, _)| *late);
+        next.map(|(_, sector)| sector)
+    }
+
     /// The company to search for now: the one on screen first, then the longest overdue.
     fn due(&self, interests: &[Interest]) -> Option<String> {
         let waits = |interest: &Interest| {
@@ -194,10 +210,15 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
 
         let interests = room.interests();
         let may_search = resting.is_none_or(|since| since.elapsed() > REST);
-        if may_search && let Some(name) = room.due(&interests) {
+        let company = room.due(&interests).map(|name| (search(&name), name));
+        let sector = || {
+            let sector = room.due_sector()?;
+            Some((search_sector(sector), sector.name().to_owned()))
+        };
+        if may_search && let Some((url, name)) = company.or_else(sector) {
             resting = None;
             room.searched.insert(name.clone(), Instant::now());
-            match http.get(&search(&name), &agent) {
+            match http.get(&url, &agent) {
                 Ok(bytes) => {
                     let articles = read(&bytes, "Google 뉴스", false);
                     room.articles.insert(name, articles);
@@ -212,7 +233,9 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             room.has_changed = false;
             // What nobody is interested in any more goes.
             room.articles.retain(|place, _| {
-                place.starts_with("https://") || interests.iter().any(|i| i.name == *place)
+                place.starts_with("https://")
+                    || Sector::ALL.iter().any(|sector| sector.name() == place)
+                    || interests.iter().any(|i| i.name == *place)
             });
             let articles: Vec<Article> = room.articles.values().flatten().cloned().collect();
             if !articles.is_empty() {

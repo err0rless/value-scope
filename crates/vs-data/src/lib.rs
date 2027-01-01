@@ -13,6 +13,7 @@ mod news;
 mod newsroom;
 pub mod sec;
 pub mod statements;
+mod subject;
 mod xbrl;
 
 use std::path::PathBuf;

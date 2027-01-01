@@ -17,6 +17,103 @@ pub enum Topic {
     Notable,
 }
 
+/// How much an article is about. Each one is about exactly one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Scope {
+    /// All stocks: rates, prices, currencies, trade, the day of an exchange.
+    Market,
+    /// A field of business.
+    Sector,
+    /// One company or a few.
+    Company,
+}
+
+/// What news about the whole market are about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Theme {
+    America,
+    Korea,
+    Rates,
+    Growth,
+    Currency,
+    Trade,
+    Materials,
+}
+
+impl Theme {
+    /// In the order of the screen.
+    pub const ALL: [Self; 7] = [
+        Self::America,
+        Self::Korea,
+        Self::Rates,
+        Self::Growth,
+        Self::Currency,
+        Self::Trade,
+        Self::Materials,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::America => "미국 증시",
+            Self::Korea => "국내 증시",
+            Self::Rates => "금리",
+            Self::Growth => "물가·경기",
+            Self::Currency => "환율",
+            Self::Trade => "무역",
+            Self::Materials => "원자재",
+        }
+    }
+}
+
+/// A field of business.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Sector {
+    Chips,
+    Software,
+    Cars,
+    Batteries,
+    Energy,
+    Health,
+    Finance,
+    Defense,
+    Crypto,
+    Consumer,
+    Property,
+}
+
+impl Sector {
+    /// In the order of the screen.
+    pub const ALL: [Self; 11] = [
+        Self::Chips,
+        Self::Software,
+        Self::Cars,
+        Self::Batteries,
+        Self::Energy,
+        Self::Health,
+        Self::Finance,
+        Self::Defense,
+        Self::Crypto,
+        Self::Consumer,
+        Self::Property,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Chips => "반도체",
+            Self::Software => "AI·소프트웨어",
+            Self::Cars => "자동차",
+            Self::Batteries => "2차전지",
+            Self::Energy => "에너지",
+            Self::Health => "제약·바이오",
+            Self::Finance => "금융",
+            Self::Defense => "방산·조선",
+            Self::Crypto => "가상자산",
+            Self::Consumer => "소비·유통",
+            Self::Property => "건설·부동산",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct News {
     /// The address. Two articles with the same one are the same article.
@@ -27,6 +124,12 @@ pub struct News {
     pub summary: Option<String>,
     pub at: Option<Time>,
     pub topics: Vec<Topic>,
+    pub scope: Scope,
+    /// The most important one, for [`Scope::Market`] alone. Not every article has one.
+    pub theme: Option<Theme>,
+    /// The fields that the title names, whatever the scope is. At least one with
+    /// [`Scope::Sector`].
+    pub sectors: Vec<Sector>,
     pub symbols: Vec<Symbol>,
     /// 0 to 100, by fixed rules (words, number of publishers, age).
     pub importance: u8,

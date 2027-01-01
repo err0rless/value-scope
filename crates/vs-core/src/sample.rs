@@ -585,12 +585,19 @@ pub fn filings(symbol: &Symbol) -> Vec<Filing> {
 
 pub fn news() -> Vec<News> {
     use Topic::*;
+    /// The scope with what belongs to it.
+    enum About {
+        Market(Theme),
+        Sector(Sector),
+        Company(&'static [Sector]),
+    }
     #[allow(clippy::type_complexity)]
-    let rows: &[(&str, &str, i64, &[Topic], &[&str], u8, &[&str])] = &[
+    let rows: &[(&str, &str, i64, About, &[Topic], &[&str], u8, &[&str])] = &[
         (
             "[예시] 한국은행, 기준금리 동결… 물가 흐름 지켜보기로",
             "예시경제",
             22,
+            About::Market(Theme::Rates),
             &[Economy],
             &[],
             94,
@@ -600,6 +607,7 @@ pub fn news() -> Vec<News> {
             "[예시] 미국 소비자물가 예상치 부합, 달러 약세",
             "예시뉴스",
             48,
+            About::Market(Theme::Growth),
             &[Economy],
             &[],
             88,
@@ -609,6 +617,7 @@ pub fn news() -> Vec<News> {
             "[예시] 반도체 수출 석 달 연속 증가",
             "예시경제",
             75,
+            About::Sector(Sector::Chips),
             &[Economy, Holding],
             &["005930", "000660"],
             81,
@@ -618,6 +627,7 @@ pub fn news() -> Vec<News> {
             "[예시] 삼성전자, 차세대 메모리 양산 일정 공개",
             "예시일보",
             96,
+            About::Company(&[Sector::Chips]),
             &[Holding],
             &["005930"],
             73,
@@ -627,6 +637,7 @@ pub fn news() -> Vec<News> {
             "[예시] 애플, 서비스 매출 비중 확대",
             "예시뉴스",
             130,
+            About::Company(&[]),
             &[Holding],
             &["AAPL"],
             62,
@@ -636,6 +647,7 @@ pub fn news() -> Vec<News> {
             "[예시] NAVER, 검색 서비스 개편",
             "예시테크",
             155,
+            About::Company(&[]),
             &[Watched],
             &["035420"],
             58,
@@ -645,6 +657,7 @@ pub fn news() -> Vec<News> {
             "[예시] 엔비디아 공급망에 쏠린 눈… 거래대금 급증",
             "예시경제",
             190,
+            About::Company(&[Sector::Chips]),
             &[Watched, Notable],
             &["NVDA"],
             67,
@@ -654,6 +667,7 @@ pub fn news() -> Vec<News> {
             "[예시] 에코프로비엠, 공급 계약 공시 후 거래 급증",
             "예시일보",
             240,
+            About::Company(&[Sector::Batteries]),
             &[Notable],
             &["247540"],
             55,
@@ -663,6 +677,7 @@ pub fn news() -> Vec<News> {
             "[예시] 현대차, 미국 판매 실적 발표",
             "예시뉴스",
             310,
+            About::Company(&[Sector::Cars]),
             &[Holding],
             &["005380"],
             52,
@@ -672,6 +687,7 @@ pub fn news() -> Vec<News> {
             "[예시] 국고채 금리 하락… 3년물 2.61%",
             "예시경제",
             400,
+            About::Market(Theme::Rates),
             &[Economy],
             &[],
             64,
@@ -681,7 +697,7 @@ pub fn news() -> Vec<News> {
     rows.iter()
         .enumerate()
         .map(
-            |(i, (title, publisher, minutes, topics, symbols, importance, reasons))| News {
+            |(i, (title, publisher, minutes, about, topics, symbols, importance, reasons))| News {
                 id: format!("sample-{i}"),
                 title: (*title).into(),
                 publisher: (*publisher).into(),
@@ -689,6 +705,20 @@ pub fn news() -> Vec<News> {
                 summary: Some("화면 확인용 예시 기사입니다. 실제 뉴스가 아닙니다.".into()),
                 at: Some(now() - Duration::minutes(*minutes)),
                 topics: topics.to_vec(),
+                scope: match about {
+                    About::Market(_) => Scope::Market,
+                    About::Sector(_) => Scope::Sector,
+                    About::Company(_) => Scope::Company,
+                },
+                theme: match about {
+                    About::Market(theme) => Some(*theme),
+                    _ => None,
+                },
+                sectors: match about {
+                    About::Market(_) => Vec::new(),
+                    About::Sector(sector) => vec![*sector],
+                    About::Company(sectors) => sectors.to_vec(),
+                },
                 symbols: symbols.iter().map(|s| Symbol::new(*s)).collect(),
                 importance: *importance,
                 reasons: reasons.iter().map(|r| (*r).into()).collect(),
