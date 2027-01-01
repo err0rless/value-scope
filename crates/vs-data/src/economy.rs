@@ -1,5 +1,6 @@
 //! Exchange rates, yields and statistics from the offices that publish them. None of them
-//! needs a key. They are daily or monthly; what is live comes from the broker.
+//! needs a key. They are daily or monthly, except for currencies. Other live values come from
+//! the broker.
 
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
@@ -7,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use rust_decimal::{Decimal, dec};
-use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
+use vs_core::chrono::{Datelike, Days, Months, NaiveDate, Weekday};
 use vs_core::{Command, Event, Indicator, Origin};
 
 use crate::http::{Failure, Http, agent};
@@ -20,6 +21,11 @@ const DAILY: Duration = Duration::from_secs(60 * 60);
 /// Without a key the statistics office answers 25 questions a day.
 const MONTHLY: Duration = Duration::from_secs(12 * 60 * 60);
 
+const DAILY_CURRENCIES: &str = "유럽중앙은행";
+const LIVE_CURRENCIES: &str = "Coinbase";
+/// Without an answer for so long a live rate isn't one any more, and the daily one is shown.
+const LIVE_LASTS: Duration = Duration::from_secs(10 * 60);
+
 /// Values by day with the newest last, by indicator.
 type Found = Vec<(&'static str, Vec<(NaiveDate, Decimal)>)>;
 type Ask = fn(&Http, NaiveDate) -> Result<Found, Failure>;
@@ -30,11 +36,16 @@ struct Office {
     every: Duration,
 }
 
-const OFFICES: [Office; 5] = [
+const OFFICES: [Office; 6] = [
     Office {
-        name: "유럽중앙은행",
+        name: DAILY_CURRENCIES,
         ask: currencies,
         every: DAILY,
+    },
+    Office {
+        name: LIVE_CURRENCIES,
+        ask: live_currencies,
+        every: MINUTE,
     },
     Office {
         name: "미국 재무부",
@@ -60,30 +71,35 @@ const OFFICES: [Office; 5] = [
 
 pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
     let http = Http::new();
-    let mut known: HashMap<&str, Vec<Indicator>> = HashMap::new();
+    let mut known: HashMap<&str, Found> = HashMap::new();
+    let mut shown = Vec::new();
     let mut next = [Instant::now(); OFFICES.len()];
     let mut asked: [Option<Instant>; OFFICES.len()] = [None; OFFICES.len()];
+    let mut live_at = Instant::now();
     loop {
         for (i, office) in OFFICES.iter().enumerate() {
             if Instant::now() < next[i] {
                 continue;
             }
             let found = (office.ask)(&http, now().date_naive());
+            let is_live = office.name == LIVE_CURRENCIES;
             asked[i] = Some(Instant::now());
             next[i] = Instant::now() + office.every;
-            let Ok(found) = found else {
+            if let Ok(found) = found {
+                known.insert(office.name, found);
+                if is_live {
+                    live_at = Instant::now();
+                }
+            } else {
                 // What was known before stays, and it says of which day it is.
                 next[i] = Instant::now() + office.every.min(10 * MINUTE);
-                continue;
-            };
-            let found = found.iter().filter_map(|(id, values)| {
-                Indicator::of(id, values, None, office.name, Origin::Live)
-            });
-            let found: Vec<Indicator> = found.collect();
-            if known.get(office.name) != Some(&found) {
-                known.insert(office.name, found);
-                let mut all: Vec<Indicator> = known.values().flatten().cloned().collect();
-                all.sort_by_key(Indicator::rank);
+                if is_live && live_at.elapsed() > LIVE_LASTS {
+                    known.remove(office.name);
+                }
+            }
+            let all = indicators(&known);
+            if all != shown {
+                shown.clone_from(&all);
                 emit(Event::Indicators(all));
             }
         }
@@ -100,6 +116,35 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Everything that is known. A live rate follows the daily ones of the days before.
+fn indicators(known: &HashMap<&str, Found>) -> Vec<Indicator> {
+    let live = known.get(LIVE_CURRENCIES);
+    let mut all: HashMap<&str, Indicator> = HashMap::new();
+    for (name, found) in known.iter().filter(|(name, _)| **name != LIVE_CURRENCIES) {
+        let found = found.iter().filter_map(|(id, values)| {
+            let indicator = Indicator::of(id, values, None, name, Origin::Live)?;
+            Some((*id, indicator))
+        });
+        all.extend(found);
+    }
+    for (id, newest) in live.into_iter().flatten() {
+        let Some((today, _)) = newest.first() else {
+            continue;
+        };
+        let daily = known.get(DAILY_CURRENCIES).into_iter().flatten();
+        let daily = daily.filter(|(other, _)| other == id);
+        let before = daily.flat_map(|(_, values)| values);
+        let before = before.filter(|(day, _)| day < today);
+        let values: Vec<_> = before.chain(newest).copied().collect();
+        if let Some(indicator) = Indicator::of(id, &values, None, LIVE_CURRENCIES, Origin::Live) {
+            all.insert(id, indicator);
+        }
+    }
+    let mut all: Vec<Indicator> = all.into_values().collect();
+    all.sort_by_key(Indicator::rank);
+    all
 }
 
 fn text(http: &Http, url: &str) -> Result<String, Failure> {
@@ -125,7 +170,31 @@ fn currencies(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
     some(read_currencies(&text(http, &url)?))
 }
 
-/// All rates are for one euro, so those between others are a division away.
+/// The rates of this minute, without a key.
+fn live_currencies(http: &Http, today: NaiveDate) -> Result<Found, Failure> {
+    let url = "https://api.coinbase.com/v2/exchange-rates?currency=EUR";
+    some(read_live_currencies(&text(http, url)?, today))
+}
+
+fn read_live_currencies(text: &str, today: NaiveDate) -> Found {
+    let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let rates = ["USD", "KRW", "JPY", "CNY", "GBP"].into_iter();
+    let rates = rates.filter_map(|currency| {
+        let rate = Decimal::from_str(answer["data"]["rates"][currency].as_str()?).ok()?;
+        (rate > Decimal::ZERO).then_some((currency, rate))
+    });
+    // Nobody trades on a weekend, so the rate is still that of Friday.
+    let closed = match today.weekday() {
+        Weekday::Sat => 1,
+        Weekday::Sun => 2,
+        _ => 0,
+    };
+    pairs(&BTreeMap::from([(
+        today - Days::new(closed),
+        rates.collect(),
+    )]))
+}
+
 fn read_currencies(text: &str) -> Found {
     let mut days: BTreeMap<NaiveDate, HashMap<&str, Decimal>> = BTreeMap::new();
     for line in text.lines() {
@@ -137,6 +206,11 @@ fn read_currencies(text: &str) -> Found {
             days.entry(day).or_default().insert(currency, rate);
         }
     }
+    pairs(&days)
+}
+
+/// All rates are for one euro, so those between others are a division away.
+fn pairs(days: &BTreeMap<NaiveDate, HashMap<&str, Decimal>>) -> Found {
     let pair = |base: &str, other: &str, units: Decimal, places: u32| {
         let of = |rates: &HashMap<&str, Decimal>, currency: &str| match currency {
             "EUR" => Some(Decimal::ONE),
@@ -317,6 +391,33 @@ mod tests {
     }
 
     #[test]
+    fn a_live_rate_follows_the_daily_ones() {
+        let text = r#"{"data":{"currency":"EUR","rates":{"USD":"1.25","KRW":"1620","JPY":"160"}}}"#;
+        // A Saturday.
+        let live = read_live_currencies(text, day("2027-01-02"));
+        let friday = day("2027-01-01");
+        assert_eq!(of(&live, "JPYKRW"), [(friday, dec!(1012.5))]);
+        assert!(of(&live, "CNYKRW").is_empty());
+
+        let (before, last) = (day("2026-12-31"), dec!(1000));
+        // The daily one of the same day is older than the live one.
+        let yen = vec![(before, last), (friday, dec!(1005))];
+        let yuan = vec![(before, dec!(200))];
+        let daily: Found = vec![("JPYKRW", yen), ("CNYKRW", yuan)];
+        let mut known = HashMap::from([(DAILY_CURRENCIES, daily), (LIVE_CURRENCIES, live)]);
+        let find = |all: &[Indicator], id: &str| all.iter().find(|i| i.id == id).unwrap().clone();
+        let all = indicators(&known);
+        let yen = find(&all, "JPYKRW");
+        assert_eq!((yen.value, yen.change), (dec!(1012.5), Some(dec!(12.5))));
+        assert_eq!((yen.date, yen.history.len()), (Some(friday), 2));
+        assert_eq!(yen.source, LIVE_CURRENCIES);
+        assert_eq!(find(&all, "CNYKRW").source, DAILY_CURRENCIES);
+
+        known.remove(LIVE_CURRENCIES);
+        assert_eq!(find(&indicators(&known), "JPYKRW").value, dec!(1005));
+    }
+
+    #[test]
     fn yields_are_read_and_subtracted() {
         let text = r#"<feed><entry><d:NEW_DATE m:type="Edm.DateTime">2026-12-31T00:00:00</d:NEW_DATE>
             <d:BC_2YEAR m:type="Edm.Double">4.98</d:BC_2YEAR><d:BC_10YEAR m:type="Edm.Double">5.21</d:BC_10YEAR>
@@ -340,6 +441,8 @@ mod tests {
     #[test]
     fn nonsense_is_no_value() {
         assert!(read_currencies("<html>").iter().all(|(_, v)| v.is_empty()));
+        let live = read_live_currencies("<html>", day("2026-01-01"));
+        assert!(live.iter().all(|(_, v)| v.is_empty()));
         assert!(of(&read_policy_rate("{}"), "US_RATE").is_empty());
         assert!(of(&read_volatility("DATE,OPEN\nx,y", day("2026-01-01")), "VIX").is_empty());
     }

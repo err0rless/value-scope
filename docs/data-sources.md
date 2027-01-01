@@ -5,7 +5,8 @@
 | Quotes, charts, order book, rankings, indices, holdings, orders | [Toss Securities Open API](https://developers.tossinvest.com) | Client id and secret of the user, and their public IP address on the list of allowed ones |
 | Korean filings and financial statements | [OpenDART](https://opendart.fss.or.kr) | Free key of the user |
 | American filings and financial statements | [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | None |
-| Exchange rates | [European Central Bank](https://data.ecb.europa.eu) | None |
+| Exchange rates by day | [European Central Bank](https://data.ecb.europa.eu) | None |
+| Exchange rates by the minute | [Coinbase](https://docs.cdp.coinbase.com/coinbase-app/track-apis/exchange-rates) | None |
 | American yields | [US Treasury](https://home.treasury.gov) | None |
 | American policy rate | [New York Fed](https://markets.newyorkfed.org) | None |
 | VIX | [Cboe](https://www.cboe.com/tradable_products/vix/vix_historical_data/) | None |
@@ -43,7 +44,8 @@ done
 
 - `INDICATORS` in `vs-core` lists all of them. Each one names its source and the day or month it is about.
 - Live ones come from Toss: KOSPI, KOSDAQ, Korean government bonds, the dollar in won, and American funds. Toss has no American index and there is no free live source, so funds such as SPY and QQQ stand in for them, and for gold, oil and the like.
-- The others are published once a day or month. Rates between two currencies are worked out from their rates for one euro.
+- The others are published once a day or month, except for currencies. Rates between two currencies are worked out from their rates for one euro.
+- Toss only knows the dollar in won. Every minute the app asks Coinbase for the other currencies, and their change counts from the last daily rate of the European Central Bank before. On a weekend the rate is that of Friday. After ten minutes without an answer the daily rate is shown, with its day.
 - Where both sides know a value, the live one of Toss is shown, and the history is lengthened with the published one.
 - Without a key, the Bureau of Labor Statistics answers 25 questions a day. The app asks three, twice a day.
 - At the start of January the Treasury has nothing about the new year and answers 404. That is no failure.
