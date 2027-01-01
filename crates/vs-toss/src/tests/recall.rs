@@ -7,7 +7,7 @@ use rust_decimal::dec;
 use serde_json::{Value, json};
 use vs_core::{Command, OrderPrice, OrderState, RuleDraft, RuleState, Side, Trigger};
 
-use super::screen::{Screen, buy, rule};
+use super::screen::{Screen, Seen, buy, rule};
 use super::server::{Act, World, refusal};
 
 const ORDERS: &str = "/api/v1/orders";
@@ -692,6 +692,44 @@ fn a_strategy_that_cant_be_deleted_after_its_order_is_told_and_tried_again() {
     screen.server.world().calm();
     screen.server.wait("the deletion", is_gone);
     screen.hear("규칙 해제: '남은 전략'");
+}
+
+/// If nobody has taken the first order, the strategy may make another one until it is gone.
+#[test]
+fn what_a_strategy_orders_after_its_rule_is_over_is_known_and_stopped() {
+    for is_seen in [true, false] {
+        let (screen, _) = stuck("남은 전략");
+        let strategy = id_of(&screen.server.world().strategies[0], "strategyId");
+        after_a_look(&screen, &format!("{STRATEGIES}/{strategy}/runs"));
+        let mut world = screen.server.world();
+        world.place("again", at_market());
+        let runs = ["again", "by-rule"].map(|id| run("TRIGGERED", made(Some(id), "ORDERED")));
+        world.runs.insert(strategy, runs.into());
+        if !is_seen {
+            // It only comes to light when the strategy is deleted.
+            world.calm();
+        }
+        drop(world);
+        let is_known = |s: &Seen| {
+            let again = s.order("again");
+            again.is_some_and(|o| o.rule.as_deref() == Some("남은 전략"))
+        };
+        if is_seen {
+            screen.wait("the second order", is_known);
+        }
+        screen.send(Command::StopAll);
+        wait_canceled(&screen, "again");
+        screen.wait("the second order", is_known);
+        let told = "'남은 전략': 전략이 삭제되기 전에 다시 주문했습니다";
+        screen.hear(told);
+        for _ in 0..3 {
+            screen.rest();
+        }
+        assert_eq!(count(&screen, told), 1);
+        screen.server.world().calm();
+        screen.server.wait("the deletion", is_gone);
+        screen.wait_rule("남은 전략", RuleState::Done);
+    }
 }
 
 #[test]

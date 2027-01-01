@@ -265,6 +265,14 @@ fn read_pages(client: &Client, call: &Call, key: &str) -> Result<(Vec<Value>, bo
     Ok((all, false))
 }
 
+/// The days of the last week on which a strategy has ordered, the newest first. It is more than
+/// one if nobody has taken the first order.
+fn busy_days(runs: &[Run], today: NaiveDate) -> Vec<&Run> {
+    let week = chrono::Duration::days(7);
+    let busy = runs.iter().filter(|r| r.has_ordered());
+    busy.filter(|r| today - r.date <= week).collect()
+}
+
 fn has(all: &[Value], key: &str, id: &str) -> bool {
     all.iter().any(|v| v.text(key) == Some(id))
 }
@@ -1447,6 +1455,30 @@ impl Core {
         self.done("규칙 실행", &text);
     }
 
+    /// A strategy that has ordered goes on until it is deleted, and orders again if nobody has
+    /// taken the first order. That one has to be known, too.
+    pub(super) fn take_more(&mut self, kept: &Kept, runs: &[Run]) {
+        let now = self.now();
+        let days = busy_days(runs, now.date_naive()).into_iter();
+        let orders = days.flat_map(|run| &run.orders);
+        let new = orders.filter(|id| self.journal.of(id).is_none());
+        let new: Vec<String> = new.cloned().collect();
+        if new.is_empty() {
+            return;
+        }
+        self.adopt_orders(kept, kept.rule.draft.price, &new);
+        let text = "전략이 삭제되기 전에 다시 주문했습니다.";
+        if let Some(kept) = self.kept_rule(&kept.rule.id) {
+            note(&mut kept.rule, now, text);
+        }
+        self.keep_rules();
+        let text = format!(
+            "{}: {text} 주문 내역을 확인해 주세요.",
+            title(&kept.rule.draft)
+        );
+        self.problem("규칙 실행", &text);
+    }
+
     /// What strategies did. They would go on every day, but a rule of this app is for one
     /// order, so it is deleted after that. Whether there is more to come in a moment.
     fn follow_runs(
@@ -1467,6 +1499,9 @@ impl Core {
             let id = kept.rule.id.as_str();
             if !kept.is_waiting() {
                 // It has ordered, but couldn't be deleted then.
+                if let Some(runs) = runs.get(remote.id()) {
+                    self.take_more(&kept, runs);
+                }
                 self.retire(id);
                 continue;
             }
@@ -1511,55 +1546,61 @@ impl Core {
     /// What the runs of a strategy say. If it is gone, nothing new comes, and what it has ordered
     /// may be missing.
     pub(super) fn take_runs(&mut self, kept: &Kept, runs: &[Run], is_gone: bool) -> Work {
-        let Some(run) = runs.iter().find(|r| r.is_triggered || r.is_ordering) else {
-            return Work::Nothing;
-        };
-        // Without its id the order would neither count for the limits nor be canceled when
-        // everything stops. And without the strategy it might never be made.
         let now = self.now();
-        let is_new = now.date_naive() - run.date <= chrono::Duration::days(2);
+        let today = now.date_naive();
         let limit = self.span(ARRIVAL);
         let is_late = kept.trace.is_some_and(|t| now - t.since > limit);
-        if run.is_ordering && is_new {
+        // Without its id the order would neither count for the limits nor be canceled when
+        // everything stops. And without the strategy it might never be made.
+        let latest = runs.iter().find(|r| r.is_triggered || r.is_ordering);
+        if let Some(run) = latest.filter(|r| r.is_ordering && r.is_new(today)) {
             let is_empty = run.is_triggered && run.orders.is_empty();
             return match is_gone && (is_empty || is_late) {
                 true => Work::Unnamed(run.date, run.is_triggered),
                 false => Work::Going,
             };
         }
-        if !run.is_triggered {
+        let Some(last) = runs.iter().find(|r| r.is_triggered) else {
             return Work::Nothing;
+        };
+        let day = |run: &Run| run.date.format("%-m월 %-d일").to_string();
+        let mut days = busy_days(runs, today);
+        if days.is_empty() {
+            // The app was off for longer.
+            days.extend(runs.iter().find(|r| r.has_ordered()));
         }
-        let day = run.date.format("%-m월 %-d일");
-        let (state, text) = if run.orders.is_empty() {
-            let why = run.trouble.as_deref();
+        let (state, notes) = if days.is_empty() {
+            let why = last.trouble.as_deref();
             let why = why.unwrap_or("토스증권 앱에서 주문 내역을 확인해 주세요.");
-            (
-                RuleState::Failed,
-                format!("{day}에 조건을 충족했지만 주문하지 못했습니다: {why}"),
-            )
+            let text = format!(
+                "{}에 조건을 충족했지만 주문하지 못했습니다: {why}",
+                day(last)
+            );
+            (RuleState::Failed, vec![text])
         } else {
-            (
-                RuleState::Done,
-                format!("{day}에 조건을 충족해 주문을 보냈습니다."),
-            )
+            let notes = days.iter().rev();
+            let notes = notes.map(|r| format!("{}에 조건을 충족해 주문을 보냈습니다.", day(r)));
+            (RuleState::Done, notes.collect())
         };
         if let Some(kept) = self.kept_rule(&kept.rule.id) {
             kept.rule.state = state;
             kept.is_ordering = false;
             kept.is_stuck = false;
-            note(&mut kept.rule, now, text.clone());
+            for text in &notes {
+                note(&mut kept.rule, now, text);
+            }
         }
         match is_gone {
             true => self.forget_rule(&kept.rule.id),
             false => self.keep_rules(),
         }
         if state == RuleState::Failed {
-            let text = format!("{}: {text}", title(&kept.rule.draft));
+            let text = format!("{}: {}", title(&kept.rule.draft), notes.concat());
             self.problem("규칙 실행 실패", &text);
         } else {
-            self.adopt_orders(kept, kept.rule.draft.price, &run.orders);
-            self.tell_ordered(kept, run.orders.len());
+            let orders: Vec<String> = days.iter().flat_map(|r| r.orders.clone()).collect();
+            self.adopt_orders(kept, kept.rule.draft.price, &orders);
+            self.tell_ordered(kept, orders.len());
         }
         Work::Over
     }

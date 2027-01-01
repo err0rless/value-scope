@@ -393,7 +393,20 @@ impl Core {
         let is_new = kept.since.is_some_and(|since| now - since < grace);
         let kept = kept.clone();
         if !kept.is_waiting() {
-            // What it has ordered is known already, and only the strategy had to go.
+            // It is over, and only the strategy had to go. But that went on until now.
+            let today = now.date_naive();
+            let is_gone = !matches!(undone, Undone::Failed(_));
+            if let Sight::Runs(runs) = &sight {
+                self.take_more(&kept, runs);
+                if is_gone && runs.iter().any(|r| r.is_ordering && r.is_new(today)) {
+                    let text = format!(
+                        "{}: 전략을 삭제하기 직전에 다시 주문했을 수 있습니다. 토스증권 앱에서 주문 \
+                         내역을 확인해 주세요.",
+                        title(&kept.rule.draft)
+                    );
+                    self.problem("규칙 확인", &text);
+                }
+            }
             return match undone {
                 Undone::Failed(failure) => Left::Failed(failure),
                 Undone::Done | Undone::Over(_) => Left::Gone,

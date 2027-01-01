@@ -1233,6 +1233,55 @@ fn a_strategy_is_deleted_after_its_order() {
     assert_eq!(deleted(&screen, STRATEGIES), 1);
 }
 
+/// An order that nobody takes leaves the shares as they are, so there may be another one on the
+/// next day as long as the app is off.
+#[test]
+fn every_order_of_a_strategy_is_known_as_one_of_its_rule() {
+    let mut screen = Screen::live();
+    let price = OrderPrice::Limit(dec!(188));
+    create(
+        &screen,
+        RuleDraft {
+            price,
+            ..cross("이틀째")
+        },
+    );
+    screen.stop();
+    let body = json!({"symbol": "AAPL", "side": "BUY", "orderType": "LIMIT", "price": "188",
+        "quantity": "2"});
+    let mut world = screen.server.world();
+    let id = world.strategies[0]["strategyId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let yesterday = world.now() - chrono::Duration::days(1);
+    let first = world.place("first", body.clone());
+    (first.at, first.status) = (yesterday, "CANCELED".into());
+    world.place("second", body);
+    let run = |day: &str, order: &str| {
+        json!({"runDate": day, "status": "TRIGGERED", "reason": null,
+            "orders": [{"orderId": order, "symbol": "AAPL", "orderSide": "BUY",
+                "status": "ORDERED", "reason": null}]})
+    };
+    let runs = [run("2026-07-02", "second"), run("2026-07-01", "first")];
+    world.runs.insert(id, runs.into());
+    drop(world);
+    screen.connect();
+    screen.wait_rule("이틀째", RuleState::Done);
+    screen.wait("both orders", |s| {
+        let is_known = |id| {
+            s.order(id)
+                .is_some_and(|o| o.rule.as_deref() == Some("이틀째") && o.note.is_none())
+        };
+        is_known("first") && is_known("second")
+    });
+    screen.hear("규칙 실행: '이틀째': 매수 2주 주문을 2건 보냈습니다");
+    for day in ["7월 1일", "7월 2일"] {
+        let text = format!("{day}에 조건을 충족해 주문을 보냈습니다");
+        assert!(has_history(&screen, "이틀째", &text), "{day}");
+    }
+}
+
 #[test]
 fn a_strategy_that_is_still_ordering_isnt_over() {
     let mut screen = Screen::off();

@@ -755,6 +755,17 @@ pub struct Run {
     pub trouble: Option<String>,
 }
 
+impl Run {
+    pub fn has_ordered(&self) -> bool {
+        self.is_triggered && !self.orders.is_empty()
+    }
+
+    /// Whether what isn't known of it yet may still come.
+    pub fn is_new(&self, today: NaiveDate) -> bool {
+        today - self.date <= chrono::Duration::days(2)
+    }
+}
+
 /// Newest first, without days on which nothing happened.
 pub fn read_runs(result: &Value) -> Vec<Run> {
     let read = |v: &Value| {
