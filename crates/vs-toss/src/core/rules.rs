@@ -102,7 +102,7 @@ pub struct Kept {
     /// The last day whose trouble is in the history.
     #[serde(default)]
     noted: Option<NaiveDate>,
-    /// It has ordered but couldn't be deleted, and the user knows that.
+    /// It should be gone but couldn't be deleted, and the user knows that.
     #[serde(skip)]
     is_stuck: bool,
 }
@@ -1122,12 +1122,14 @@ impl Core {
                 return;
             };
             let name = title(&kept.rule.draft);
+            let was_told = std::mem::replace(&mut kept.is_stuck, matches!(left, Left::Failed(_)));
             match left {
                 Left::Gone => core.let_go(&key, &why),
                 Left::Unclear => note(&mut kept.rule, now, why.clone()),
                 // It has ordered in the meantime, and the user hears of that. Or it will be found
                 // again once its run is over.
                 Left::Ended | Left::Ordering => return,
+                Left::Failed(_) if was_told => return,
                 Left::Failed(failure) => {
                     let text = format!(
                         "{name}: {} 이 규칙은 의도대로 작동하지 않을 수 있으니 토스증권 앱에서 \
@@ -1527,6 +1529,7 @@ impl Core {
         if let Some(kept) = self.kept_rule(&kept.rule.id) {
             kept.rule.state = state;
             kept.is_ordering = false;
+            kept.is_stuck = false;
             note(&mut kept.rule, now, text.clone());
         }
         match is_gone {

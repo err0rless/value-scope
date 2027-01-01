@@ -1647,6 +1647,31 @@ fn a_daily_rule_stops_if_other_trades_have_changed_the_shares() {
 }
 
 #[test]
+fn a_rule_that_cant_be_taken_back_is_told_once_and_tried_again() {
+    let mut screen = Screen::off();
+    // Two minutes are over after 600 milliseconds.
+    screen.pace.second = Duration::from_millis(5);
+    screen.connect();
+    screen.go_live(50_000_000, 200_000_000, 50);
+    create(&screen, cross("막힘"));
+    let mut world = screen.server.world();
+    world.trouble("DELETE", STRATEGIES, Act::HangUp, usize::MAX);
+    world.holdings.insert("AAPL".into(), (dec!(3), dec!(150)));
+    drop(world);
+    let told = "규칙을 해제하지 못함: '막힘'";
+    screen.hear(told);
+    let before = deleted(&screen, STRATEGIES);
+    screen.server.wait("more tries", |w| {
+        w.seen.iter().filter(|s| s.method == "DELETE").count() > before + 6
+    });
+    let messages = screen.seen().messages();
+    assert_eq!(messages.iter().filter(|m| m.contains(told)).count(), 1);
+    screen.server.world().calm();
+    screen.hear("규칙이 멈춤: '막힘': 이 종목의 보유 수량이 10.5주에서 3주로 바뀌어");
+    screen.wait_rule("막힘", RuleState::Paused);
+}
+
+#[test]
 fn a_change_of_the_shares_may_be_the_order_of_the_rule_itself() {
     let mut screen = Screen::off();
     // So that the time for its order to be listed is longer than this test.
