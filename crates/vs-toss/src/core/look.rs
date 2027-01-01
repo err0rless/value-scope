@@ -226,7 +226,7 @@ impl Question {
 }
 
 /// How many shares of a stock the list of holdings has.
-fn held(holdings: &Value, symbol: &Symbol) -> Decimal {
+pub fn held(holdings: &Value, symbol: &Symbol) -> Decimal {
     let items = holdings.list("items").iter();
     let items = items.filter(|i| i.text("symbol") == Some(symbol.as_str()));
     items.filter_map(|i| i.number("quantity")).sum()

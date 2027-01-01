@@ -13,7 +13,7 @@ use vs_core::{
     OrderState, Origin, Portfolio, Side, Symbol, Ticket, TicketId, Time, TradeMode, sample,
 };
 
-use super::look::{Look, Purpose};
+use super::look::{Look, Purpose, held};
 use super::{Core, Known, Phase, Task, Undone};
 use crate::check::{Facts, Trading, Verdict, judge, over_limits};
 use crate::client::{Call, Client, encoded, random};
@@ -89,6 +89,12 @@ pub struct Real {
 impl Real {
     pub fn held(&self) -> impl Iterator<Item = &Symbol> {
         self.held.iter()
+    }
+
+    /// How many shares of a stock there are, as far as that is known.
+    pub fn shares(&self, symbol: &Symbol) -> Option<Decimal> {
+        let (holdings, _) = self.holdings.as_ref()?;
+        Some(held(holdings, symbol))
     }
 
     /// All stocks that something depends on here.

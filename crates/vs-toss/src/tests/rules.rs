@@ -1,6 +1,8 @@
 //! Rules, judged by what the server has registered and by what they do on paper.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
@@ -563,7 +565,11 @@ fn a_strategy_is_deleted_after_its_order() {
 
 #[test]
 fn a_strategy_that_is_still_ordering_isnt_over() {
-    let screen = Screen::live();
+    let mut screen = Screen::off();
+    // Two minutes are over after 600 milliseconds.
+    screen.pace.second = Duration::from_millis(5);
+    screen.connect();
+    screen.go_live(50_000_000, 50_000_000, 9);
     create(&screen, cross("접수 중"));
     let run = |orders: Value| {
         json!({"runDate": "2026-07-02", "status": "TRIGGERED", "reason": null,
@@ -576,6 +582,10 @@ fn a_strategy_that_is_still_ordering_isnt_over() {
     let id = screen.server.world().strategies[0]["strategyId"].clone();
     let id = id.as_str().unwrap().to_owned();
     let path = format!("{STRATEGIES}/{id}/runs");
+    // What it has bought already is no reason to give it up.
+    let shares = (dec!(12.5), dec!(150));
+    screen.server.world().holdings.insert("AAPL".into(), shares);
+    let start = Instant::now();
     for orders in [json!([]), of(Value::Null, "ORDERING")] {
         let mut world = screen.server.world();
         world.runs.insert(id.clone(), vec![run(orders)]);
@@ -586,6 +596,8 @@ fn a_strategy_that_is_still_ordering_isnt_over() {
         });
         screen.wait_rule("접수 중", RuleState::Watching);
     }
+    std::thread::sleep(Duration::from_millis(1_400).saturating_sub(start.elapsed()));
+    screen.wait_rule("접수 중", RuleState::Watching);
     // Without the strategy the order might never have been made.
     assert_eq!(deleted(&screen, STRATEGIES), 0);
     let mut world = screen.server.world();
@@ -837,6 +849,82 @@ fn rules_are_known_after_the_file_of_them_is_lost() {
     screen.send(Command::SetRuleActive(rule.id, false));
     screen.wait_rule("기억", RuleState::Paused);
     assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
+fn a_rule_that_the_price_has_passed_on_the_way_is_taken_back() {
+    let screen = Screen::live();
+    let gate = Arc::new(AtomicBool::new(false));
+    let late = Act::Late(gate.clone());
+    screen.server.world().trouble("POST", CONDITIONALS, late, 1);
+    screen.send(Command::CreateRule(dip("지나침", dec!(190))));
+    screen
+        .server
+        .wait("the rule", |w| w.conditionals.len() == 1);
+    // The broker would now wait until the price is back at 190 dollars.
+    screen
+        .server
+        .world()
+        .prices
+        .insert("AAPL".into(), dec!(189));
+    gate.store(true, Ordering::Relaxed);
+    screen.hear(
+        "규칙이 멈춤: '지나침': 등록하는 사이에 가격이 조건을 지나 해제했습니다 (현재가 $189.00, \
+         기준 $190.00 이하)",
+    );
+    screen.wait_rule("지나침", RuleState::Paused);
+    assert!(screen.server.world().conditionals.is_empty());
+}
+
+#[test]
+fn a_daily_rule_stops_if_other_trades_have_changed_the_shares() {
+    let screen = Screen::live();
+    let dead = Trigger::DeadCross { short: 2, long: 3 };
+    create(&screen, cross("줄어도 됨"));
+    create(&screen, rule("늘면 안 됨", "NVDA", GOLDEN, Side::Buy, 1));
+    create(&screen, rule("줄면 안 됨", "005930", dead, Side::Sell, 5));
+    screen.hear("다른 거래로 이 종목의 보유 수량이 줄면 주문하지 않습니다");
+    let mut world = screen.server.world();
+    for (symbol, shares) in [("AAPL", dec!(9)), ("NVDA", dec!(1)), ("005930", dec!(15))] {
+        world.holdings.insert(symbol.into(), (shares, dec!(100)));
+    }
+    drop(world);
+    screen.hear("규칙이 멈춤: '늘면 안 됨': 이 종목의 보유 수량이 0주에서 1주로 바뀌어");
+    screen.hear("규칙이 멈춤: '줄면 안 됨': 이 종목의 보유 수량이 20주에서 15주로 바뀌어");
+    for name in ["늘면 안 됨", "줄면 안 됨"] {
+        screen.wait_rule(name, RuleState::Paused);
+    }
+    screen.wait_rule("줄어도 됨", RuleState::Watching);
+    assert_eq!(deleted(&screen, STRATEGIES), 2);
+}
+
+#[test]
+fn a_change_of_the_shares_may_be_the_order_of_the_rule_itself() {
+    let mut screen = Screen::off();
+    // So that the time for its order to be listed is longer than this test.
+    screen.pace.second = Duration::from_millis(200);
+    screen.connect();
+    screen.go_live(50_000_000, 50_000_000, 9);
+    create(&screen, cross("먼저 체결"));
+    let mut world = screen.server.world();
+    let shares = (dec!(12.5), dec!(150));
+    world.holdings.insert("AAPL".into(), shares);
+    drop(world);
+    screen.send(Command::Refresh);
+    screen.wait("the shares", |s| {
+        let real = s.store.account_portfolio.as_ref().unwrap();
+        real.holdings.iter().any(|h| h.quantity == dec!(12.5))
+    });
+    for _ in 0..2 {
+        let before = screen.server.world().calls("GET", STRATEGIES).len();
+        screen.send(Command::Refresh);
+        screen
+            .server
+            .wait("the list", |w| w.calls("GET", STRATEGIES).len() > before);
+        screen.rest();
+    }
+    screen.wait_rule("먼저 체결", RuleState::Watching);
+    assert_eq!(deleted(&screen, STRATEGIES), 0);
 }
 
 #[test]

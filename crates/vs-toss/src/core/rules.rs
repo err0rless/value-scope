@@ -45,6 +45,9 @@ const LARGE: Decimal = dec!(100_000_000);
 const GRACE: u32 = 10;
 /// Seconds between two looks at a strategy that is making its order.
 const SOON: u32 = 3;
+/// Seconds after which a change of the shares surely wasn't the order of the rule itself, as
+/// that would be in the list by then.
+const SETTLED: u32 = 120;
 const PAGES: usize = 10;
 /// Strategies whose rules are asked for in one go.
 const TREES: usize = 10;
@@ -60,6 +63,12 @@ pub struct Kept {
     remote: Option<Remote>,
     /// What it may buy for, in won. So much of the limits is kept free for it.
     worth: Decimal,
+    /// How many shares there were when it was registered. A strategy depends on that.
+    #[serde(default)]
+    held: Option<Decimal>,
+    /// Since when there are so many others that it can't order any more.
+    #[serde(skip)]
+    blocked: Option<Time>,
     /// Since when it has to be in the list of the broker.
     #[serde(skip)]
     since: Option<Time>,
@@ -253,6 +262,8 @@ impl Core {
                 key: entry.key.clone(),
                 remote,
                 worth: entry.counted,
+                held: None,
+                blocked: None,
                 since: None,
                 is_leaving: false,
                 is_ordering: false,
@@ -680,6 +691,8 @@ impl Core {
                 key: String::new(),
                 remote: None,
                 worth,
+                held: None,
+                blocked: None,
                 since: None,
                 is_leaving: false,
                 is_ordering: false,
@@ -691,6 +704,8 @@ impl Core {
             kept.rule.state = RuleState::Watching;
             kept.key = key.clone();
             kept.worth = worth;
+            kept.held = Some(terms.held);
+            kept.blocked = None;
             kept.since = None;
             kept.is_unwanted = false;
         }
@@ -723,6 +738,14 @@ impl Core {
                     && draft.price == OrderPrice::Market
                 {
                     text += " 정규장이 아닐 때 조건을 충족하면 시장가 주문이 거부될 수 있습니다.";
+                }
+                if !is_price {
+                    let change = match draft.side {
+                        Side::Buy => "늘면",
+                        Side::Sell => "줄면",
+                    };
+                    text +=
+                        &format!(" 다른 거래로 이 종목의 보유 수량이 {change} 주문하지 않습니다.");
                 }
                 self.done("규칙 등록", &text);
             }
@@ -762,6 +785,71 @@ impl Core {
             note(&mut kept.rule, now, "토스증권에 등록했습니다.");
         }
         self.keep_rules();
+        self.check_side(id);
+    }
+
+    /// The broker isn't told a direction. It waits until the price touches the one of the rule,
+    /// so if the price has passed that on the way, it would wait for the way back.
+    fn check_side(&mut self, id: &str) {
+        let Some(kept) = self.kept_rule(id) else {
+            return;
+        };
+        let (draft, key) = (kept.rule.draft.clone(), kept.key.clone());
+        if draft.trigger.is_daily() {
+            return;
+        }
+        let id = id.to_owned();
+        let call = Call::get(Group::MarketData, "/api/v1/prices");
+        let call = call.with("symbols", draft.symbol.as_str());
+        self.work(
+            move |client| client.read(&call).map(|v| wire::prices(&v)),
+            move |core, prices| {
+                let prices = prices.unwrap_or_default();
+                let Some(price) = prices.iter().find(|p| p.symbol == draft.symbol) else {
+                    return;
+                };
+                let currency = draft.symbol.country().currency();
+                let is_same = |k: &&mut Kept| {
+                    k.key == key && k.rule.state == RuleState::Watching && !k.is_leaving
+                };
+                if let Some(why) = met(draft.trigger, price.price, currency)
+                    && core.kept_rule(&id).filter(is_same).is_some()
+                {
+                    let why = format!(
+                        "등록하는 사이에 가격이 조건을 지나 해제했습니다 ({why}). 가격을 확인한 뒤 \
+                         다시 켜거나 직접 주문해 주세요."
+                    );
+                    core.give_up(&id, why);
+                }
+            },
+        );
+    }
+
+    /// Takes a rule back that wouldn't do what the user expects any more, and says so.
+    fn give_up(&mut self, id: &str, why: String) {
+        let key = id.to_owned();
+        self.withdraw(id, move |core, undone| {
+            let Some(kept) = core.kept_rule(&key) else {
+                return;
+            };
+            let name = title(&kept.rule.draft);
+            match undone {
+                Undone::Done => {
+                    core.end_rule(&key, RuleState::Paused, &why);
+                    core.problem("규칙이 멈춤", &format!("{name}: {why}"));
+                }
+                // It has ordered in the meantime, and the next list says so.
+                Undone::Over(_) => {}
+                Undone::Failed(failure) => {
+                    let text = format!(
+                        "{name}: {} 이 규칙은 의도대로 작동하지 않을 수 있으니 토스증권 앱에서 \
+                         취소해 주세요.",
+                        failure.text()
+                    );
+                    core.problem("규칙을 해제하지 못함", &text);
+                }
+            }
+        });
     }
 
     /// It surely isn't at the broker. A new rule goes, and one that was there before stays.
@@ -865,6 +953,7 @@ impl Core {
                 let listed: Vec<Listed> = listed.collect();
                 let is_ordering = core.follow_runs(account, &answer.runs);
                 core.follow_rules(account, asked, &listed, answer.is_whole, true);
+                core.follow_shares(account, asked);
                 if is_ordering {
                     core.settle_for(Task::Strategies, SOON);
                 }
@@ -1073,6 +1162,45 @@ impl Core {
             self.retire(&id);
         }
         is_any_ordering
+    }
+
+    /// A strategy only orders while the number of shares is what it was at the start. If
+    /// something else has changed that, it would wait in vain and nobody would know.
+    fn follow_shares(&mut self, account: i64, asked: Time) {
+        let limit = self.span(SETTLED);
+        let mut blocked = Vec::new();
+        for kept in self.kept.iter_mut().filter(|k| k.account == account) {
+            let (draft, since) = (&kept.rule.draft, kept.blocked.take());
+            let is_waiting = kept.rule.state == RuleState::Watching
+                && matches!(kept.remote, Some(Remote::Strategy(_)))
+                && !kept.is_leaving
+                && !kept.is_ordering;
+            let now = self.real.shares(&draft.symbol);
+            let (Some(before), Some(now), true) = (kept.held, now, is_waiting) else {
+                continue;
+            };
+            let is_blocked = match draft.side {
+                Side::Buy => now > before,
+                Side::Sell => now < before,
+            };
+            if !is_blocked {
+                continue;
+            }
+            let since = since.unwrap_or(asked);
+            kept.blocked = Some(since);
+            if asked - since > limit {
+                let why = format!(
+                    "이 종목의 보유 수량이 {}주에서 {}주로 바뀌어 더 이상 주문할 수 없습니다. 다시 \
+                     켜면 지금 수량에서 새로 시작합니다.",
+                    wire::grouped(before),
+                    wire::grouped(now)
+                );
+                blocked.push((kept.rule.id.clone(), why));
+            }
+        }
+        for (id, why) in blocked {
+            self.give_up(&id, why);
+        }
     }
 
     /// Deletes a strategy that has done its work.
