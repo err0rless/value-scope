@@ -2,7 +2,12 @@
   <img src="docs/images/logo.png" width="112" alt="">
 </p>
 
-<h1 align="center">ValueScope</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.svg">
+    <img src="docs/images/wordmark-light.svg" width="200" alt="ValueScope">
+  </picture>
+</h1>
 
 <p align="center">
   A Windows desktop app that shows your Toss Securities account, Korean and American stocks,<br>
@@ -13,7 +18,9 @@
 
 ![Details of a stock in dark mode](docs/images/detail.png)
 
-The pictures show made-up sample data. The interface is in Korean or English (`설정` → `언어`).
+![Settings: version, updates and connections](docs/images/settings.png)
+
+The pictures show made-up sample data.
 
 > [!NOTE]
 > **Trading is turned off for now.** The app only reads your account. The engine for orders, paper trading and automatic rules is still in the code and tested, see [Trading](#trading).
@@ -27,7 +34,9 @@ The pictures show made-up sample data. The interface is in Korean or English (`�
 - **Markets**: indices, exchange rates, yields, commodities and economic statistics, each with its source and date.
 - **News**: the whole market, fields of business or single stocks. The same story from several publishers is shown once.
 - **Assistant** (optional): explains figures, filings and news through your own Claude Code or Codex. You can also point it at a single line of the details and ask about that.
-- **Light and dark** appearance.
+- **Korean and English**, chosen in the settings (`설정` → `언어`).
+- **Light and dark** appearance, or the one of Windows.
+- **Updates** from inside the app, see [Updates](#updates).
 
 A figure that isn't known is shown as unknown, never guessed, and samples are always marked as such.
 
@@ -79,12 +88,19 @@ The app starts without any keys: prices and holdings are samples then, while new
 
 ## Updates
 
-The app looks for a new release on GitHub when it starts and every six hours. **Settings** shows when there is one. It is only downloaded when you click **Update**, and opens after a restart. Version 1.0.0 can't do this yet, so replace that one by hand.
+The app looks for a new release on GitHub when it starts and every six hours. The top of the settings shows your version and whether there is a newer one.
+
+1. Click `업데이트` (**Update**). Nothing is downloaded before that.
+2. The app checks the file against the size and the SHA-256 of the release, and only then puts it in the place of the old one.
+3. Click `다시 시작` (**Restart**), or simply open the app the next time.
+
+Your keys and settings stay as they are. The app has to be in a folder that it may write to, so not in `Program Files`. Version 1.0.0 can't update itself yet: download the latest release once and replace the file.
 
 ## Privacy
 
 - Keys are kept in Windows Credential Manager, never in files.
 - Settings, the watch list and caches stay on your computer, in `%LOCALAPPDATA%\value-scope`.
+- The app asks GitHub for new versions. That request contains nothing but the name and the version of the app.
 - News searches contain the names of the stocks you follow, so Google News can see those.
 - The assistant is off until you choose a tool. Quantities and values of your holdings are only sent to it if you allow that separately. [docs/ai.md](docs/ai.md) lists what is sent.
 
@@ -109,7 +125,7 @@ Tests use a local fake server and never reach a real account.
 | `vs-lang` | Puts the English texts of `lang/en.toml` into the code |
 | `vs-core` | Shared data types, commands and events |
 | `vs-toss` | Toss Securities: account, prices, orders and rules |
-| `vs-data` | News, filings, financial figures and indicators |
+| `vs-data` | News, filings, financial figures, indicators and updates |
 | `vs-ai` | The assistant |
 | `vs-engine` | Joins the sources behind one service |
 | `vs-gui` | The window |
