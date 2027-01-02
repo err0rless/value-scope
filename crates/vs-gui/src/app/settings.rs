@@ -2,8 +2,9 @@
 //! need an answer before something is switched or taken away.
 
 use eframe::egui::{
-    Align2, Context, Id, Layout, Rect, RectAlign, Response, Sense, Ui, WidgetInfo, WidgetType,
-    pos2, text_edit::TextEditState, vec2,
+    Align2, Color32, ColorImage, Context, Id, Layout, Rect, RectAlign, Response, Sense,
+    TextureHandle, TextureOptions, Ui, WidgetInfo, WidgetType, pos2, text_edit::TextEditState,
+    vec2,
 };
 use vs_core::{
     AiSettings, AiTool, Command, Currency, Language, Limits, Link, Origin, Phrase, Secret, Source,
@@ -13,6 +14,7 @@ use vs_core::{
 use super::{Act, Cx, Dialog, Page, ai, is_entered, trade};
 use crate::choices::Appearance;
 use crate::format::{self, own};
+use crate::logo;
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
@@ -86,10 +88,12 @@ fn take_secret(ctx: &Context, id: Id, text: &mut String) -> Secret {
     secret
 }
 
-/// The connection that decides what all other pages show is large, and the rest stands below it
-/// in three columns.
+/// The app itself comes first. Then the connection that decides what all other pages show is
+/// large, and the rest stands below it in three columns.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     page::scroll(ui, "settings", window, 0..3, |ui, grid| {
+        version(ui);
+        ui.add_space(SECTION);
         page::columns(ui, grid, [2, 1], |[left, right]| {
             broker(left, grid, cx);
             match cx.store.link(Source::Toss) {
@@ -118,6 +122,40 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
             cx.act(Act::Ask(Dialog::Storage));
         }
     });
+}
+
+/// The logo, and beside it the name of the app with its version.
+fn version(ui: &mut Ui) {
+    const LOGO: f32 = 96.0;
+    const GAP: f32 = 22.0;
+    const NAME: &str = concat!("ValueScope ", env!("CARGO_PKG_VERSION"));
+    let size = vec2(ui.available_width(), LOGO);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, NAME));
+    // Exactly as many pixels as the screen has there, so nothing blurs it.
+    let scale = ui.pixels_per_point();
+    let pixels = (LOGO * scale).round() as usize;
+    let corner = (rect.min * scale).round() / scale;
+    let place = Rect::from_min_size(corner, eframe::egui::Vec2::splat(pixels as f32 / scale));
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let logo = logo_of(ui, pixels);
+    ui.painter().image(logo.id(), place, whole, Color32::WHITE);
+    let at = pos2(place.right() + GAP, place.center().y);
+    let font = theme::semibold(40.0);
+    text::paint(ui, at, Align2::LEFT_CENTER, NAME, font, theme::text());
+}
+
+/// The logo that many pixels wide. It is only drawn again for a screen of another scale.
+fn logo_of(ui: &Ui, pixels: usize) -> TextureHandle {
+    let id = Id::new("logo in the settings");
+    let known: Option<TextureHandle> = ui.data(|data| data.get_temp(id));
+    if let Some(logo) = known.filter(|logo| logo.size() == [pixels; 2]) {
+        return logo;
+    }
+    let image = ColorImage::from_rgba_unmultiplied([pixels; 2], &logo::paint(pixels));
+    let logo = ui.ctx().load_texture("logo", image, TextureOptions::LINEAR);
+    ui.data_mut(|data| data.insert_temp(id, logo.clone()));
+    logo
 }
 
 /// Between the parts of a section.
