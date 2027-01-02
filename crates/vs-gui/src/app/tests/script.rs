@@ -116,6 +116,14 @@ impl Hand {
                     self.engine.push(world::fund(&Symbol::new(rest)));
                     self.steps(2);
                 }
+                // The same with what it pays: `pays NVDA 5 3` for five years, every three months.
+                "pays" => {
+                    let mut words = rest.split(' ');
+                    let symbol = Symbol::new(words.next().unwrap());
+                    let mut number = || words.next().unwrap().parse().unwrap();
+                    self.engine.push(world::paying(&symbol, number(), number()));
+                    self.steps(2);
+                }
                 // Which news there are.
                 "news" => {
                     world::news(rest)

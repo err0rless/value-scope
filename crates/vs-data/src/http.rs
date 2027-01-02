@@ -49,6 +49,16 @@ impl Http {
         read(&mut response)
     }
 
+    /// For who has a key that doesn't belong into an address.
+    pub fn get_as(&self, url: &str, agent: &str, key: &str) -> Result<Vec<u8>, Failure> {
+        let request = self.agent.get(url).header("User-Agent", agent);
+        let mut response = request
+            .header("Authorization", key)
+            .call()
+            .map_err(|_| Failure::Offline)?;
+        read(&mut response)
+    }
+
     /// Asks a question that is too long for an address.
     pub fn ask(&self, url: &str, agent: &str, question: &str) -> Result<Vec<u8>, Failure> {
         let mut response = self

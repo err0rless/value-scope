@@ -4,6 +4,7 @@ mod account;
 mod ai;
 mod ask;
 mod figures;
+mod fund;
 mod home;
 mod market;
 mod news;
@@ -120,6 +121,7 @@ pub(crate) enum Dialog {
     ResetPaper,
     ForgetToss,
     ForgetDart,
+    ForgetTiingo,
     /// Tells what is kept where, and who gets to know what.
     Storage,
 }

@@ -41,7 +41,10 @@ impl Merge {
                 vec![self.all_indicators()]
             }
             // The research knows better.
-            Event::News(_) | Event::Fundamentals(_) | Event::NoFundamentals(..) => Vec::new(),
+            Event::News(_)
+            | Event::Fundamentals(_)
+            | Event::Fund(_)
+            | Event::NoFundamentals(..) => Vec::new(),
             other => vec![other],
         }
     }

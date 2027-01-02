@@ -415,6 +415,23 @@ pub fn fund(symbol: &Symbol) -> Event {
     Event::NoFundamentals(symbol.clone(), why.into())
 }
 
+/// What a fund has paid in the last `years` years, every so many months.
+pub fn paying(symbol: &Symbol, years: i32, months: i32) -> Event {
+    let today = sample::now().date_naive();
+    let count = 12 * years / months.max(1);
+    let paid = (0..count).rev().map(|i| vs_core::Payout {
+        day: today - Duration::days(10 + i64::from(i * months) * 365 / 12),
+        amount: dec!(1.2345) - Decimal::new(i.into(), 2),
+    });
+    Event::Fund(Box::new(vs_core::Fund {
+        symbol: symbol.clone(),
+        since: today - Duration::days(i64::from(years) * 365 + 1),
+        paid: paid.collect(),
+        source: "Tiingo".into(),
+        origin: vs_core::Origin::Sample,
+    }))
+}
+
 /// In an account that can be chosen, and in one of other keys.
 pub fn elsewhere() -> Event {
     let all = [(Some("···· 5678"), 1, 2), (None, 0, 1)];

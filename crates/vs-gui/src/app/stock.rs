@@ -15,6 +15,7 @@ use vs_core::{
 
 use super::ai::{self, Ask, Place};
 use super::figures::{self, Beside};
+use super::fund;
 use super::order::session_name;
 use super::{Act, Cx, Page, is_cut_off, news, timeline};
 use crate::chart::bars::{self, Figure, Unit};
@@ -53,6 +54,7 @@ pub(super) struct State {
     is_large: bool,
     by: By,
     figures: figures::State,
+    fund: fund::State,
     filings: timeline::Shown,
     /// Candles that the engine has been asked for.
     asked: Option<(Symbol, Interval)>,
@@ -137,6 +139,10 @@ pub(super) fn show(
 /// The company in numbers, or why there are none and what there is to read instead.
 fn company(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, beside: &Beside) {
     let store = cx.store;
+    if let Some(known) = store.funds.get(symbol) {
+        let today = cx.now.date_naive();
+        return fund::column(ui, store, &mut state.fund, known, beside, today);
+    }
     match figures_of(store, symbol) {
         Some(Err(why)) => {
             page::section(ui, "기업 지표", |_| {});
@@ -584,7 +590,11 @@ fn overview(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &S
     held(ui, store, grid, symbol);
     traded(ui, store, grid, symbol);
     ui.add_space(SECTION - 18.0);
-    let wanted = match figures_of(store, symbol) {
+    let figures = match store.funds.contains_key(symbol) {
+        true => None,
+        false => figures_of(store, symbol),
+    };
+    let wanted = match figures {
         // The news stand beside them, where the figures would be.
         Some(Err(_)) => timeline::overview(ui, cx, symbol, FILINGS),
         _ => page::columns(ui, grid, [1, 1], |[left, right]| {

@@ -5,6 +5,7 @@
 | Quotes, charts, order book, rankings, indices, holdings, orders | [Toss Securities Open API](https://developers.tossinvest.com) | Client id and secret of the user, and their public IP address on the list of allowed ones |
 | Korean filings and financial statements | [OpenDART](https://opendart.fss.or.kr) | Free key of the user |
 | American filings and financial statements | [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | None |
+| What American ETFs pay | [Tiingo](https://www.tiingo.com/documentation/end-of-day) | Free token of the user |
 | Exchange rates by day | [European Central Bank](https://data.ecb.europa.eu) | None |
 | Exchange rates by the minute | [Coinbase](https://docs.cdp.coinbase.com/coinbase-app/track-apis/exchange-rates) | None |
 | American yields | [US Treasury](https://home.treasury.gov) | None |
@@ -27,6 +28,7 @@ done
 
 - Ratios with earnings use the last four quarters: this year so far, plus the last business year, minus the same part of it. EBITDA is operating income plus depreciation as reported. If a company doesn't report depreciation, it stays empty and a note says so. Nothing is estimated.
 - Earlier PER, PBR, EV/EBITDA and dividend yields use what was known on that day: a report counts from 45 days after the last day it covers. The number of shares is the one of that time, as after later splits, and the price is the one of the daily candles, which are as after splits, too. If the number of shares jumps in a way that no split explains, the history starts after that. OpenDART only gives business years and no number of shares, so Korean history uses the shares of today. Where a report leaves out what is borrowed, the cash, the depreciation or the dividend, the one before it counts for up to a year.
+- An ETF files no statements that the SEC collects as data, and Toss tells no dividends, so `fund.rs` reads the payments of six years from the daily prices of Tiingo, once in 12 hours for the open ETF. Payments are as after later splits. The yield is what one share got within a year, before taxes, against the price. Payment days move by some days a year, so `Fund::year` looks back 385 days and drops what comes again after 360. A fund with less than a year of history has no yield. Korean ETFs have no source yet.
 - Up to five years of daily candles are read for the open stock only, once a day, after the chart is there.
 - Cash includes short-term investments, as far as the balance sheet names them under a known name. Otherwise a note says so.
 - Dividends and own shares bought are zero only if there is a statement of cash flows without such a line and nothing else hints at them. Interest paid stands in for an interest expense that isn't told.
@@ -67,5 +69,6 @@ done
 ## Terms
 
 - Data from Toss may only be used for the user's own trading. It must not be passed on to anyone, not even for free. The app has no feature to export or share it.
+- Tiingo gives its free plan for personal use only and forbids passing data on to others. So each user has a token of their own, and the assistant is told that the payments exist but not what they are. The plan allows 50 requests an hour and 500 tickers a month.
 - News shows the title, the publisher and a link. Articles open in the browser, and their full text isn't stored.
 - Requests name the app, never the user. The SEC asks for a contact address; it is only sent if the user enters one in the settings. Without it, `www.sec.gov` may refuse requests. That refusal is respected, not worked around.

@@ -342,6 +342,11 @@ fn company(material: &mut Material, store: &Store, symbol: &Symbol, documents: &
             &text,
         );
     }
+    // Its terms keep the numbers with the user, but the answer shouldn't say that there are none.
+    if let Some(fund) = store.funds.get(symbol) {
+        let text = "ETF라서 재무제표가 없습니다. 분배율과 지난 분배금은 앱의 종목 화면에 나오며, 자료의 이용 조건 때문에 여기에는 넣지 않았습니다.";
+        material.add(&format!("분배금 ({})", fund.source), None, text);
+    }
     if let Some(quote) = store.quotes.get(symbol) {
         let rate = amount(quote.change_rate());
         material.add(

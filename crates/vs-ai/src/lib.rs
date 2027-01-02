@@ -406,6 +406,8 @@ impl Office {
         store
             .fundamentals
             .extend(figures.map(|figures| (symbol.clone(), figures)));
+        let fund = self.store.funds.get(symbol).cloned();
+        store.funds.extend(fund.map(|fund| (symbol.clone(), fund)));
         let quote = self.store.quotes.get(symbol).cloned();
         store
             .quotes

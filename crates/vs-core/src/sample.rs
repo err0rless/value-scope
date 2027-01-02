@@ -1019,7 +1019,8 @@ impl SampleService {
                 .filter_map(|s| Some((s.symbol.clone(), quote(&s.symbol)?)))
                 .collect();
             inner.events.extend(
-                [Source::Toss, Source::Dart, Source::Sec].map(|s| Event::Link(s, Link::Missing)),
+                [Source::Toss, Source::Dart, Source::Sec, Source::Tiingo]
+                    .map(|s| Event::Link(s, Link::Missing)),
             );
             inner
                 .events
@@ -1306,6 +1307,8 @@ impl Service for SampleService {
             | Command::DeleteTossKeys
             | Command::SaveDartKey(_)
             | Command::DeleteDartKey
+            | Command::SaveFundKey(_)
+            | Command::DeleteFundKey
             | Command::SetSecContact(_)
             | Command::Reconnect
             | Command::SelectAccount(_)

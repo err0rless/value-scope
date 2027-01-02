@@ -10,8 +10,9 @@ use std::process::ExitCode;
 use vs_engine::Engine;
 use vs_toss::{Broker, vault};
 
-/// The name of the key for OpenDART in the credential store.
+/// The names of the keys for OpenDART and Tiingo in the credential store.
 const DART: &str = "dart";
+const TIINGO: &str = "tiingo";
 
 fn main() -> ExitCode {
     let Some(dir) = folder() else {
@@ -24,9 +25,16 @@ fn main() -> ExitCode {
     let settings = vs_data::Settings {
         dir: dir.clone(),
         dart_key: vault::get(DART),
-        keep_key: Box::new(|key| match key {
-            Some(key) => vault::set(DART, key),
-            None => vault::delete(DART),
+        fund_key: vault::get(TIINGO),
+        keep_key: Box::new(|source, key| {
+            let name = match source {
+                vs_core::Source::Tiingo => TIINGO,
+                _ => DART,
+            };
+            match key {
+                Some(key) => vault::set(name, key),
+                None => vault::delete(name),
+            }
         }),
     };
     let result = vs_gui::run(dir.clone(), move |ctx| {

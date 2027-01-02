@@ -27,6 +27,7 @@ use crate::ui::widgets::{
 
 const TOSS_GUIDE: &str = "https://developers.tossinvest.com";
 const DART_GUIDE: &str = "https://opendart.fss.or.kr/uss/umt/EgovMberInsertView.do";
+const TIINGO_GUIDE: &str = "https://www.tiingo.com/account/api/token";
 const CLAUDE_GUIDE: &str = "https://code.claude.com/docs/en/setup";
 const CODEX_GUIDE: &str = "https://developers.openai.com/codex/cli";
 
@@ -35,6 +36,7 @@ pub(super) struct State {
     toss_id: String,
     toss_secret: String,
     dart: String,
+    tiingo: String,
     contact: String,
     limits: Option<LimitFields>,
 }
@@ -95,6 +97,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
             assistant(first, cx);
             dart(second, cx, state);
             sec(second, cx, state);
+            tiingo(second, cx, state);
             limits(third, cx, state);
             paper(third, cx);
         });
@@ -347,6 +350,42 @@ fn sec(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             };
             cx.act(Act::Tell(Tone::Done, title.into(), String::new()));
         }
+    });
+}
+
+fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let link = cx.store.link(Source::Tiingo);
+    section(ui, ["Tiingo", "미국 ETF의 분배율"], Some(link), |ui| {
+        if let Link::Failed(why) = link {
+            note(ui, why, Note::Problem);
+        }
+        if matches!(link, Link::Connected | Link::Connecting) {
+            let text = "미국 ETF의 분배금 기록을 받고 있습니다.";
+            text::paragraph(ui, text, 14.0, theme::muted());
+            if forget_button(ui, "Tiingo 토큰 삭제") {
+                cx.act(Act::Ask(Dialog::ForgetTiingo));
+            }
+            return;
+        }
+        let text = "무료로 가입해 받은 토큰을 넣으면 미국 ETF의 분배율과 지난 분배금이 보입니다.";
+        text::paragraph(ui, text, 14.0, theme::muted());
+        let id = Id::new("tiingo token");
+        let field = Field {
+            is_secret: true,
+            hint: "토큰 붙여 넣기",
+            ..Field::new("Tiingo 토큰", ui.available_width())
+        };
+        let is_entered = labeled(ui, id, "토큰", field, &mut state.tiingo);
+        let is_ready = !state.tiingo.trim().is_empty();
+        ui.horizontal(|ui| {
+            let save = Button::new("저장").named("Tiingo 토큰 저장");
+            let is_clicked = save.enabled(is_ready).width(110.0).show(ui).clicked();
+            if is_ready && (is_clicked || is_entered) {
+                let key = take_secret(ui.ctx(), id, &mut state.tiingo);
+                cx.send(Command::SaveFundKey(key));
+            }
+            web_button(ui, cx, "토큰 발급", TIINGO_GUIDE);
+        });
     });
 }
 
@@ -629,6 +668,12 @@ pub(super) fn ask(
                 let action = (Icon::Trash, "키 삭제");
                 question(ui, cx, "OpenDART 키를 삭제할까요?", text, action, command)
             }
+            Dialog::ForgetTiingo => {
+                let text = "이 컴퓨터에서 토큰을 지웁니다. 미국 ETF의 분배율을 더는 받지 않습니다.";
+                let command = Command::DeleteFundKey;
+                let action = (Icon::Trash, "토큰 삭제");
+                question(ui, cx, "Tiingo 토큰을 삭제할까요?", text, action, command)
+            }
             Dialog::Ticket(_) | Dialog::Rule(_) | Dialog::ResumeRule { .. } => false,
         }
     });
@@ -661,12 +706,12 @@ fn storage(ui: &mut Ui, store: &Store) -> bool {
             "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
         ],
         [
-            "공시와 재무제표",
+            "공시와 재무제표, ETF 분배금",
             "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다.",
         ],
         [
             "밖으로 나가는 것",
-            "시세와 주문은 토스증권, 공시는 DART와 SEC, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
+            "시세와 주문은 토스증권, 공시는 DART와 SEC, ETF 분배금은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
         ],
     ];
     let assistant = assistant.as_deref().map(|text| ["AI가 읽는 것", text]);

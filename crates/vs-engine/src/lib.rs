@@ -105,7 +105,11 @@ impl Service for Engine {
         self.research.send(&command);
         if !matches!(
             command,
-            Command::SaveDartKey(_) | Command::DeleteDartKey | Command::SetSecContact(_)
+            Command::SaveDartKey(_)
+                | Command::DeleteDartKey
+                | Command::SaveFundKey(_)
+                | Command::DeleteFundKey
+                | Command::SetSecContact(_)
         ) {
             (self.trade)(command);
         }
@@ -130,7 +134,8 @@ mod tests {
         let settings = Settings {
             dir: dir.clone(),
             dart_key: None,
-            keep_key: Box::new(|_| Ok(())),
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
         };
         let got = Arc::new(Mutex::new(Vec::new()));
         let (seen, kept) = (got.clone(), Arc::new(Mutex::new(None)));
@@ -181,7 +186,8 @@ mod tests {
         let settings = Settings {
             dir: dir.clone(),
             dart_key: None,
-            keep_key: Box::new(|_| Ok(())),
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
         };
         let engine = Engine::start(settings, |_| Box::new(|_| {}), || {});
         let symbol = Symbol::new(var("VS_STOCKS"));
@@ -253,7 +259,8 @@ mod tests {
         let settings = Settings {
             dir: dir.clone(),
             dart_key: None,
-            keep_key: Box::new(|_| Ok(())),
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
         };
         let engine = Engine::start(settings, |_| Box::new(|_| {}), || {});
         engine.send(Command::SetSecContact(contact));

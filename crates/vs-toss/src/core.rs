@@ -512,6 +512,8 @@ impl Core {
             // Of others.
             Command::SaveDartKey(_)
             | Command::DeleteDartKey
+            | Command::SaveFundKey(_)
+            | Command::DeleteFundKey
             | Command::SetSecContact(_)
             | Command::AskAi(..)
             | Command::CancelAi(_)

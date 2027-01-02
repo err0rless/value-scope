@@ -23,6 +23,9 @@ pub enum Command {
     DeleteTossKeys,
     SaveDartKey(Secret),
     DeleteDartKey,
+    /// Of Tiingo, for what funds pay.
+    SaveFundKey(Secret),
+    DeleteFundKey,
     /// What the SEC asks for in requests. Only sent if the user enters it.
     SetSecContact(String),
     Reconnect,
@@ -72,6 +75,7 @@ pub enum Source {
     Toss,
     Dart,
     Sec,
+    Tiingo,
     News,
 }
 
@@ -115,6 +119,8 @@ pub enum Event {
     /// Of both markets, whenever one opens or closes.
     Hours(Vec<MarketHours>),
     Fundamentals(Box<Fundamentals>),
+    /// Instead of fundamentals.
+    Fund(Box<Fund>),
     /// There are none, and why.
     NoFundamentals(Symbol, String),
     /// All filings of a stock, newest first.

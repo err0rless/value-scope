@@ -533,7 +533,7 @@ fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: Option<&Course>) {
     }
     let years = kind.years(f);
     if let Some(course) = course {
-        before(ui, course, matches!(value, Value::Known(_)));
+        before(ui, kind, course, matches!(value, Value::Known(_)));
     } else if !years.is_empty() {
         let size = vec2(ui.available_width(), YEARS);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -546,12 +546,15 @@ fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: Option<&Course>) {
 }
 
 /// Where a multiple is among those of earlier days.
-fn before(ui: &mut Ui, course: &Course, has_now: bool) {
+fn before(ui: &mut Ui, kind: Kind, course: &Course, has_now: bool) {
     let past = &course.past;
     let values = [past.low, past.middle, past.high];
-    let [low, middle, high] = values.map(|value| past::short(format::float(value)));
+    let [low, middle, high] = values.map(|value| {
+        let value = past::short(kind.unit() * format::float(value));
+        format!("{value}{}", if kind.is_percent() { "%" } else { "배" })
+    });
     let from = format::short_day(past.from);
-    let mut text = format!("{from}부터 최저 {low}배, 중간 {middle}배, 최고 {high}배입니다.");
+    let mut text = format!("{from}부터 최저 {low}, 중간 {middle}, 최고 {high}입니다.");
     if has_now {
         text += &format!(" 지금보다 낮았던 날은 {}입니다.", share(past.rank));
     }

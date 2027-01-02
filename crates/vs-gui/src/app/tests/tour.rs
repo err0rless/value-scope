@@ -125,6 +125,11 @@ pub const TOUR: &[Stop] = &[
         "open NVDA; enter 모든 공시와 공지 보기; rest",
     ),
     ("a fund", World::Sample, "open NVDA; fund NVDA; rest"),
+    (
+        "what a fund pays",
+        World::Sample,
+        "open NVDA; pays NVDA 5 1; rest",
+    ),
     ("a stock without anything", World::Empty, "open NVDA"),
     ("a stock without a connection", World::Broken, "open NVDA"),
     ("the strangest stock", World::Extreme, "open NVDA"),

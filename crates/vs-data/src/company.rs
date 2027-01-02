@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vs_core::{
-    Command, Country, Event, Filing, Link, Origin, Quote, Secret, Source, Stock, Symbol, Tone,
-    sample,
+    Command, Country, Event, Filing, Fund, Link, Origin, Quote, Secret, Source, Stock, Symbol,
+    Tone, sample,
 };
 
 use crate::ciks::known;
@@ -22,7 +22,7 @@ use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
 use crate::quarterly::{self, Told, What};
 use crate::statements::{Statements, assess};
-use crate::{Emit, Input, Settings, economy, sec};
+use crate::{Emit, Input, Settings, economy, fund, sec};
 
 const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
@@ -38,6 +38,9 @@ const NO_KEY: &str = "국내 기업의 재무제표와 공시를 보려면 설�
 const NO_CIK: &str = "이 종목의 SEC 등록번호를 아직 모릅니다. 설정에서 SEC 연락처를 입력하면 전체 종목 목록을 받을 수 있습니다.";
 const NO_CONTACT: &str = "SEC는 공시 원문을 요청할 때 연락처를 요구합니다. 설정에서 SEC 연락처(이메일)를 입력해 주세요. SEC에만 전송됩니다.";
 const ETF: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";
+const NO_FUND_KEY: &str = "ETF는 기업이 아니라서 재무제표가 없습니다. 분배율을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.";
+const NO_FUND: &str =
+    "ETF는 기업이 아니라서 재무제표가 없고, Tiingo에는 이 ETF의 분배금 자료가 없습니다.";
 const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
 
 /// Files that can be thrown away at any time.
@@ -114,6 +117,8 @@ struct Desk<'a> {
     companies: Option<HashMap<String, String>>,
     /// Or why there are none.
     statements: HashMap<Symbol, (Instant, Result<Statements, String>)>,
+    /// What funds pay, or why that isn't known.
+    funds: HashMap<Symbol, (Instant, Result<Fund, String>)>,
     filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
     american: HashMap<Symbol, (Instant, American)>,
     /// The stock and price on screen.
@@ -166,6 +171,7 @@ impl<'a> Desk<'a> {
             open: None,
             companies: None,
             statements: HashMap::new(),
+            funds: HashMap::new(),
             filings: HashMap::new(),
             american: HashMap::new(),
             shown: None,
@@ -201,21 +207,40 @@ impl Desk<'_> {
                 self.american.retain(|_, (at, _)| is_fresh(at));
                 self.statements
                     .retain(|_, (at, found)| is_whole(found) || is_fresh(at));
+                self.funds
+                    .retain(|_, (at, found)| found.is_ok() || is_fresh(at));
                 self.shown = None;
             }
             Input::Command(Command::SaveDartKey(key)) => self.save_key(key),
-            Input::Command(Command::DeleteDartKey) => match (self.settings.keep_key)(None) {
-                Ok(()) => {
-                    self.settings.dart_key = None;
-                    self.link(Source::Dart, Link::Missing);
-                    self.forget_korean();
+            Input::Command(Command::DeleteDartKey) => {
+                match (self.settings.keep_key)(Source::Dart, None) {
+                    Ok(()) => {
+                        self.settings.dart_key = None;
+                        self.link(Source::Dart, Link::Missing);
+                        self.forget_korean();
+                    }
+                    Err(detail) => self.tell(Event::Message {
+                        tone: Tone::Problem,
+                        title: "OpenDART 인증키를 삭제하지 못함".into(),
+                        detail,
+                    }),
                 }
-                Err(detail) => self.tell(Event::Message {
-                    tone: Tone::Problem,
-                    title: "OpenDART 인증키를 삭제하지 못함".into(),
-                    detail,
-                }),
-            },
+            }
+            Input::Command(Command::SaveFundKey(key)) => self.save_fund_key(key),
+            Input::Command(Command::DeleteFundKey) => {
+                match (self.settings.keep_key)(Source::Tiingo, None) {
+                    Ok(()) => {
+                        self.settings.fund_key = None;
+                        self.link(Source::Tiingo, Link::Missing);
+                        self.forget_funds();
+                    }
+                    Err(detail) => self.tell(Event::Message {
+                        tone: Tone::Problem,
+                        title: "Tiingo 토큰을 삭제하지 못함".into(),
+                        detail,
+                    }),
+                }
+            }
             Input::Command(Command::SetSecContact(contact)) => {
                 self.kept.sec_contact = contact.trim().to_owned();
                 write(&self.settings.dir.join("research.json"), &self.kept);
@@ -255,6 +280,80 @@ impl Desk<'_> {
         self.shown = None;
     }
 
+    fn forget_funds(&mut self) {
+        self.funds.clear();
+        self.shown = None;
+    }
+
+    fn save_fund_key(&mut self, key: Secret) {
+        let key = Secret(key.0.trim().to_owned());
+        if !fund::is_plausible(&key) {
+            let why = "Tiingo 토큰은 영문과 숫자로만 되어 있습니다.";
+            return self.link(Source::Tiingo, Link::Failed(why.into()));
+        }
+        self.link(Source::Tiingo, Link::Connecting);
+        if let Err(fund::Trouble::Key(why) | fund::Trouble::Other(why)) =
+            fund::check(&self.http, &key)
+        {
+            return self.link(Source::Tiingo, Link::Failed(why));
+        }
+        if let Err(detail) = (self.settings.keep_key)(Source::Tiingo, Some(&key)) {
+            // It works until the app closes.
+            self.tell(Event::Message {
+                tone: Tone::Problem,
+                title: "Tiingo 토큰을 저장하지 못함".into(),
+                detail,
+            });
+        }
+        self.settings.fund_key = Some(key);
+        self.link(Source::Tiingo, Link::Connected);
+        self.forget_funds();
+    }
+
+    fn load_fund(&self, symbol: &Symbol) -> Result<Fund, String> {
+        // Tiingo knows none from Korea.
+        if symbol.country() != Country::Us {
+            return Err(ETF.into());
+        }
+        let key = self.settings.fund_key.as_ref().ok_or(NO_FUND_KEY)?;
+        let name = format!("fund-{symbol}");
+        if let Some(fund) = self.cache.get(&name, STATEMENTS_LAST) {
+            return Ok(fund);
+        }
+        match fund::load(&self.http, key, symbol, now().date_naive()) {
+            Ok(fund) => {
+                self.link(Source::Tiingo, Link::Connected);
+                self.cache.put(&name, &fund);
+                Ok(fund)
+            }
+            Err(fund::Trouble::Empty) => Err(NO_FUND.into()),
+            Err(fund::Trouble::Key(why)) => {
+                self.link(Source::Tiingo, Link::Failed(why.clone()));
+                Err(why)
+            }
+            Err(fund::Trouble::Other(why)) => Err(why),
+        }
+    }
+
+    fn show_fund(&mut self, symbol: &Symbol) {
+        let is_fresh = |(at, found): &(Instant, Result<Fund, String>)| {
+            at.elapsed()
+                < if found.is_ok() {
+                    STATEMENTS_LAST
+                } else {
+                    HOUR / 6
+                }
+        };
+        if !self.funds.get(symbol).is_some_and(is_fresh) {
+            let found = self.load_fund(symbol);
+            self.funds.insert(symbol.clone(), (Instant::now(), found));
+        }
+        self.tell(match &self.funds[symbol].1 {
+            Ok(fund) => Event::Fund(Box::new(fund.clone())),
+            Err(why) => Event::NoFundamentals(symbol.clone(), why.clone()),
+        });
+    }
+
     fn save_key(&mut self, key: Secret) {
         let key = Secret(key.0.trim().to_owned());
         // The key goes into an address, so nothing else may be in it.
@@ -272,7 +371,7 @@ impl Desk<'_> {
         if let Err(Trouble::Key(why) | Trouble::Other(why)) = dart.check() {
             return self.link(Source::Dart, Link::Failed(why));
         }
-        if let Err(why) = (self.settings.keep_key)(Some(&key)) {
+        if let Err(why) = (self.settings.keep_key)(Source::Dart, Some(&key)) {
             // It works until the app closes.
             self.tell(Event::Message {
                 tone: Tone::Problem,
@@ -514,9 +613,6 @@ impl Desk<'_> {
     }
 
     fn load_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
-        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
-            return Err(ETF.into());
-        }
         if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
             return Err(NO_KEY.into());
         }
@@ -612,6 +708,9 @@ impl Desk<'_> {
         {
             return self.tell(Event::Fundamentals(Box::new(sample)));
         }
+        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+            return self.show_fund(symbol);
+        }
         let is_fresh = |(at, found): &(Instant, Result<Statements, String>)| {
             let lasts = if is_whole(found) {
                 STATEMENTS_LAST
@@ -681,6 +780,20 @@ pub fn run(settings: Settings, inbox: &Receiver<Input>, emit: &Emit) {
         }
         None => desk.link(Source::Dart, Link::Missing),
     }
+    match desk.settings.fund_key.clone() {
+        Some(key) => {
+            desk.link(Source::Tiingo, Link::Connecting);
+            let found = fund::check(&desk.http, &key);
+            desk.link(
+                Source::Tiingo,
+                match found {
+                    Err(fund::Trouble::Key(why) | fund::Trouble::Other(why)) => Link::Failed(why),
+                    _ => Link::Connected,
+                },
+            );
+        }
+        None => desk.link(Source::Tiingo, Link::Missing),
+    }
     // Any small answer shows that it can be reached.
     desk.link(Source::Sec, Link::Connecting);
     let _ = desk.ask_sec::<serde::de::IgnoredAny>("submissions/CIK0000320193.json");
@@ -715,7 +828,8 @@ mod tests {
         let settings = Settings {
             dir: dir.clone(),
             dart_key: None,
-            keep_key: Box::new(|_| Ok(())),
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
         };
         let research = Research::start(settings, Arc::new(move |e| heard.lock().unwrap().push(e)));
         let symbol = Symbol::new("AAPL");
@@ -762,7 +876,8 @@ mod tests {
             Settings {
                 dir: dir.clone(),
                 dart_key: None,
-                keep_key: Box::new(|_| Ok(())),
+                fund_key: None,
+                keep_key: Box::new(|_, _| Ok(())),
             },
             &emit,
         );
@@ -826,7 +941,8 @@ mod tests {
         let settings = Settings {
             dir: dir.clone(),
             dart_key: std::env::var("VS_DART_KEY").ok().map(Secret),
-            keep_key: Box::new(|_| Ok(())),
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
         };
         let mut desk = Desk::new(settings, &emit);
         desk.kept.sec_contact = var("VS_SEC_CONTACT");

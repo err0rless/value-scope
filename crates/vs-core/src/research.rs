@@ -304,6 +304,55 @@ pub struct Fundamentals {
     pub origin: Origin,
 }
 
+/// What a fund has paid for each share on a day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Payout {
+    /// Who buys on this day doesn't get it any more.
+    pub day: NaiveDate,
+    /// As after the splits since then.
+    pub amount: Decimal,
+}
+
+/// A fund files no figures like a company, but what it pays is known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fund {
+    pub symbol: Symbol,
+    /// The first day that is known. What was paid before isn't.
+    pub since: NaiveDate,
+    /// Oldest first.
+    pub paid: Vec<Payout>,
+    pub source: String,
+    pub origin: Origin,
+}
+
+impl Fund {
+    /// What it paid within the year up to a day. `None` if less than a year is known. The days
+    /// of payment move from year to year, so no payment counts together with the same one of
+    /// the year before, and none is missing because it comes some days later.
+    pub fn year(&self, day: NaiveDate) -> Option<&[Payout]> {
+        const LATE: i64 = 20;
+        const SAME: i64 = 360;
+        if self.since + Duration::days(365) > day {
+            return None;
+        }
+        let end = self.paid.partition_point(|p| p.day <= day);
+        let known = &self.paid[..end];
+        let start = known.partition_point(|p| p.day <= day - Duration::days(365 + LATE));
+        let year = &known[start..];
+        let Some(last) = year.last() else {
+            return Some(year);
+        };
+        let again = year.partition_point(|p| (last.day - p.day).num_days() >= SAME);
+        Some(&year[again..])
+    }
+
+    /// What was paid in the year up to a day, as a share of a price. Zero if that is nothing.
+    pub fn yield_at(&self, day: NaiveDate, price: Decimal) -> Option<Decimal> {
+        let paid = self.year(day)?.iter().map(|p| p.amount).sum();
+        share(Some(paid), above_zero(Some(price))).map(|v| v.round_dp(4))
+    }
+}
+
 /// A report is out about so many days after the last one that it covers.
 const KNOWN_AFTER: Duration = Duration::days(45);
 /// After that a report says nothing about a price any more.
@@ -478,9 +527,14 @@ impl Past {
         part: fn(&Multiples) -> Option<Decimal>,
         now: Decimal,
     ) -> Option<Self> {
+        let known = days.iter().filter_map(|d| Some((d.date, part(d)?)));
+        Self::among(&known.collect::<Vec<_>>(), now)
+    }
+
+    /// The same for the days that have a value, oldest first.
+    pub fn among(known: &[(NaiveDate, Decimal)], now: Decimal) -> Option<Self> {
         const FEWEST: usize = 120;
-        let known = || days.iter().filter(|d| part(d).is_some());
-        let mut values: Vec<Decimal> = days.iter().filter_map(part).collect();
+        let mut values: Vec<Decimal> = known.iter().map(|(_, value)| *value).collect();
         if values.len() < FEWEST {
             return None;
         }
@@ -491,8 +545,8 @@ impl Past {
             middle: values[values.len() / 2],
             high: values[values.len() - 1].max(now),
             rank: share(Some(lower.into()), Some(values.len().into()))?,
-            from: known().next()?.date,
-            to: known().next_back()?.date,
+            from: known.first()?.0,
+            to: known.last()?.0,
         })
     }
 }
@@ -508,6 +562,79 @@ mod tests {
         let symbol = Symbol::new("AAPL");
         let f = sample::fundamentals(&symbol).unwrap();
         (f, sample::candles(&symbol, Interval::Day))
+    }
+
+    /// The days of the real ones move by some days a year.
+    fn fund(days: &[&str]) -> Fund {
+        let paid = days.iter().map(|day| Payout {
+            day: day.parse().unwrap(),
+            amount: dec!(0.25),
+        });
+        Fund {
+            symbol: Symbol::new("SCHD"),
+            since: NaiveDate::from_ymd_opt(2023, 1, 2).unwrap(),
+            paid: paid.collect(),
+            source: String::new(),
+            origin: Origin::Live,
+        }
+    }
+
+    #[test]
+    fn a_year_of_payments_has_each_of_them_once() {
+        let quarters = fund(&[
+            "2023-03-22",
+            "2023-06-21",
+            "2023-09-20",
+            "2023-12-06",
+            "2024-03-20",
+            "2024-06-26",
+            "2024-09-25",
+            "2024-12-11",
+            "2025-03-26",
+            "2025-06-25",
+            "2025-09-24",
+            "2025-12-10",
+        ]);
+        let months = fund(&[
+            "2023-02-01",
+            "2023-03-01",
+            "2023-04-03",
+            "2023-05-01",
+            "2023-06-01",
+            "2023-07-03",
+            "2023-08-01",
+            "2023-09-01",
+            "2023-10-02",
+            "2023-11-01",
+            "2023-12-01",
+            "2023-12-15",
+            "2024-02-01",
+            "2024-03-01",
+            "2024-04-01",
+            "2024-05-01",
+            "2024-06-03",
+            "2024-07-01",
+            "2024-08-01",
+            "2024-09-03",
+            "2024-10-01",
+            "2024-11-01",
+            "2024-12-02",
+            "2024-12-18",
+        ]);
+        let first = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
+        for i in 0..370 {
+            let day = first + Duration::days(i);
+            assert_eq!(quarters.year(day).unwrap().len(), 4, "{day}");
+            assert_eq!(months.year(day).unwrap().len(), 12, "{day}");
+        }
+        assert_eq!(quarters.yield_at(first, dec!(25)), Some(dec!(0.04)));
+        // Less than a year is no year, and who has stopped pays nothing.
+        assert_eq!(
+            quarters.yield_at(first - Duration::days(30), dec!(25)),
+            None
+        );
+        let late = first + Duration::days(1200);
+        assert_eq!(quarters.yield_at(late, dec!(25)), Some(dec!(0)));
     }
 
     #[test]

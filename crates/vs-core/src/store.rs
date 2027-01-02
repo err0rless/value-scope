@@ -22,6 +22,8 @@ pub struct Store {
     /// Empty as long as nobody knows them.
     pub hours: Vec<MarketHours>,
     pub fundamentals: HashMap<Symbol, Result<Fundamentals, String>>,
+    /// What funds pay, which have no fundamentals.
+    pub funds: HashMap<Symbol, Fund>,
     pub filings: HashMap<Symbol, Vec<Filing>>,
     pub news: Vec<News>,
     pub notable: Vec<Notable>,
@@ -94,7 +96,12 @@ impl Store {
             Event::Fundamentals(f) => {
                 self.fundamentals.insert(f.symbol.clone(), Ok(*f));
             }
+            Event::Fund(fund) => {
+                self.fundamentals.remove(&fund.symbol);
+                self.funds.insert(fund.symbol.clone(), *fund);
+            }
             Event::NoFundamentals(symbol, why) => {
+                self.funds.remove(&symbol);
                 self.fundamentals.insert(symbol, Err(why));
             }
             Event::Filings(symbol, filings) => {

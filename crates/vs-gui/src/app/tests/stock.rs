@@ -320,6 +320,27 @@ fn a_fund_says_why_it_has_no_figures() {
 }
 
 #[test]
+fn a_fund_says_what_it_pays() {
+    for size in [crate::LEAST, [1360.0, 860.0]] {
+        let mut hand = Hand::with(World::Sample, size, 1.0, None);
+        hand.play("open NVDA; pays NVDA 5 3; rest");
+        assert!(!hand.has("PER") && !hand.has("기업 지표"));
+        assert!(hand.has("주기 분기마다") && hand.has("분배율 추이"));
+        // 1.2345, 1.2245, 1.2145 and 1.2045.
+        assert!(hand.has("주당 분배금 $4.88"), "{:?}", hand.texts());
+        let yields = hand.texts().iter().any(|text| text == "2.83%");
+        assert!(yields, "{:?}", hand.texts());
+        assert_eq!(hand.places("이 종목의 뉴스").len(), 1);
+        // A young one has no year yet, and one that pays nothing says so.
+        hand.play("pays NVDA 0 1; rest");
+        assert!(!hand.has("분배율 추이") && hand.has("1년 치 기록이 쌓이면"));
+        // Without the key it goes back to the reason.
+        hand.play("fund NVDA; rest");
+        assert!(hand.has("기업 지표") && !hand.has("주기"));
+    }
+}
+
+#[test]
 fn a_chart_goes_back_as_far_as_there_are_days() {
     let mut hand = Hand::new(World::Sample);
     hand.play("open NVDA");

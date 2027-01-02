@@ -7,6 +7,7 @@ mod company;
 mod dart;
 mod document;
 mod economy;
+mod fund;
 mod http;
 mod instance;
 mod news;
@@ -21,16 +22,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use vs_core::{Command, Event, Filing, Secret};
+use vs_core::{Command, Event, Filing, Secret, Source};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
-/// Keeps the key of OpenDART in a safe place, or forgets it.
-pub type KeepKey = Box<dyn Fn(Option<&Secret>) -> Result<(), String> + Send>;
+/// Keeps the key of a source in a safe place, or forgets it.
+pub type KeepKey = Box<dyn Fn(Source, Option<&Secret>) -> Result<(), String> + Send>;
 
 pub struct Settings {
     /// For caches and the contact address. Nothing secret.
     pub dir: PathBuf,
     pub dart_key: Option<Secret>,
+    /// The token of Tiingo.
+    pub fund_key: Option<Secret>,
     pub keep_key: KeepKey,
 }
 
@@ -71,9 +74,11 @@ impl Research {
     pub fn send(&self, command: &Command) {
         let (company, news) = match command {
             Command::Open(_) | Command::Refresh => (true, true),
-            Command::SaveDartKey(_) | Command::DeleteDartKey | Command::SetSecContact(_) => {
-                (true, false)
-            }
+            Command::SaveDartKey(_)
+            | Command::DeleteDartKey
+            | Command::SaveFundKey(_)
+            | Command::DeleteFundKey
+            | Command::SetSecContact(_) => (true, false),
             _ => (false, false),
         };
         if *command == Command::Refresh {
