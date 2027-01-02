@@ -533,3 +533,54 @@ fn the_strangest_companies_do_no_harm() {
         }
     }
 }
+
+#[test]
+fn a_sentence_can_be_given_to_the_assistant() {
+    const ASK: &str = "주주환원 AI에 물어보기";
+    const FINE: &str = "이거 괜찮은 건가요?";
+    let with = |tool| {
+        let mut hand = Hand::in_a_high_window(World::Sample);
+        hand.engine.push(vs_core::Event::AiSettings(AiSettings {
+            tool,
+            shares_amounts: false,
+            untrained: None,
+        }));
+        hand.play("detail NVDA");
+        hand
+    };
+    assert!(!with(None).has(ASK));
+    let mut hand = with(Some(AiTool::Claude));
+    hand.click(ASK);
+    hand.rest();
+    assert!(
+        hand.has("엔비디아 주주환원 이익의 63%에 대해"),
+        "the sheet says what it is about"
+    );
+    hand.click(FINE);
+    hand.rest();
+    let sent = hand.engine.sent();
+    let Some(Command::AskAi(_, AiTask::Ask(symbol, seen, question))) = sent.last() else {
+        panic!("{:?}", sent.last());
+    };
+    assert_eq!(
+        (symbol.as_ref(), question.as_str()),
+        (Some(&nvidia()), FINE)
+    );
+    let seen = seen.as_ref().unwrap();
+    let (title, rest) = seen.split_once('\n').unwrap();
+    assert!(title.starts_with("주주환원 이익의"), "{title}");
+    assert!(rest.contains("배당수익률"), "{rest}");
+    // Without it the next question is about the whole stock.
+    hand.click("질문 목록으로");
+    hand.rest();
+    hand.click("이 항목 빼고 묻기");
+    hand.rest();
+    hand.click("매출은 주로 어디에서 나오나요?");
+    hand.rest();
+    let sent = hand.engine.sent();
+    let last = sent.last();
+    assert!(matches!(
+        last,
+        Some(Command::AskAi(_, AiTask::Ask(Some(_), None, _)))
+    ));
+}

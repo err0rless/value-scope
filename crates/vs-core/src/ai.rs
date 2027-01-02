@@ -150,8 +150,9 @@ pub enum AiTask {
     Filing(Symbol, String),
     /// What the news and filings of today mean for the stocks the user holds and watches.
     Briefing,
-    /// A question, about the stock on screen if there is one.
-    Ask(Option<Symbol>, String),
+    /// A question, about the stock on screen if there is one. What the user has pointed at there
+    /// comes before it, as the screen says it: what it is in the first line, and then the rest.
+    Ask(Option<Symbol>, Option<String>, String),
     /// Turns a sentence into a rule. The user checks it in the form and creates it there.
     Rule(Symbol, String),
     /// Turns a sentence into conditions to find stocks by. The user sees and changes them.

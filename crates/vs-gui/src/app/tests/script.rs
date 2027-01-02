@@ -21,7 +21,7 @@ fn task(text: &str) -> AiTask {
             AiTask::Filing(symbol, filings[index].id.clone())
         }
         "briefing" => AiTask::Briefing,
-        "ask" => AiTask::Ask(Some(symbol), rest.into()),
+        "ask" => AiTask::Ask(Some(symbol), None, rest.into()),
         "rule" => AiTask::Rule(symbol, rest.into()),
         other => panic!("unknown task: {other}"),
     }

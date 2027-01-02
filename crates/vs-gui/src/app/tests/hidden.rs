@@ -532,7 +532,7 @@ fn an_answer_that_could_tell_it_is_hidden() {
         let id = hand.app().asked;
         hand.engine.push(vs_core::Event::Ai(AiJob {
             id,
-            task: AiTask::Ask(Some(Symbol::new("NVDA")), question.into()),
+            task: AiTask::Ask(Some(Symbol::new("NVDA")), None, question.into()),
             asked: crate::now(),
             state: AiState::Done(Box::new(world::long_answer())),
         }));

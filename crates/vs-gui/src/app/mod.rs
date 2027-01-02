@@ -107,6 +107,8 @@ pub(crate) enum Act {
     /// Opens an address in the browser.
     Browse(String),
     Ask(Dialog),
+    /// Opens the question to the assistant about something on the page of a stock.
+    Point(String),
     Search,
     /// Asks the engine to check an order. Its ticket opens a sheet.
     Check(OrderDraft),
@@ -441,6 +443,10 @@ impl App {
                     let detail = "웹 주소가 올바르지 않습니다.".into();
                     self.notices.add(ctx, Tone::Problem, title, detail);
                 }
+            }
+            Act::Point(seen) => {
+                self.open_question();
+                self.question = self.question.take().map(|q| q.about(seen));
             }
             Act::Ask(dialog) => {
                 self.open(dialog);

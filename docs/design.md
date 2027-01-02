@@ -196,7 +196,7 @@ The eye next to the total (`자산 숨기기`) and `Ctrl+H` hide how much the us
 See [ai.md](ai.md) for what it may do. It helps where the user already is, and is no chat:
 
 - Until a tool is chosen, only the settings mention it.
-- `AI 정리` is next to the name of a stock, `요약` at every filing, `내 종목 브리핑` above the news. The answer takes the place of what is below, and closing it brings that back. A question from anywhere is a sheet with the stock on screen as its subject.
+- `AI 정리` is next to the name of a stock, `요약` at every filing, `내 종목 브리핑` above the news. The answer takes the place of what is below, and closing it brings that back. A question from anywhere is a sheet with the stock on screen as its subject. On `상세` each sentence has a sparkle under the pointer, which opens that sheet with the sentence as the subject, so that `이거 괜찮은 건가요?` is enough.
 - While it works, lines of text pulse where the answer will be, with the time and a button to cancel. The rest of the app stays usable. An answer that is ready elsewhere is a message that leads there, and a dot at the button.
 - Every answer names the tool and its model, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
 - That name opens the models of the tool in use, like `모델` in the settings. What is chosen counts from the next answer on, and nothing is asked again because of it. An answer keeps the name of its own model, its version and its effort, followed by `다음부터 Opus 5.6` while the next one comes from another. Nothing says how good a model is.

@@ -39,6 +39,11 @@ pub(super) fn find<'a>(store: &'a Store, task: &AiTask) -> Option<&'a AiJob> {
     jobs.find(|job| job.task == *task && job.state != AiState::Canceled)
 }
 
+/// What the user has pointed at, without what it is made from.
+pub(super) fn first_line(seen: &str) -> &str {
+    seen.lines().next().unwrap_or_default()
+}
+
 /// What was asked for, in a few words.
 pub(super) fn title(store: &Store, task: &AiTask) -> String {
     match task {
@@ -49,7 +54,8 @@ pub(super) fn title(store: &Store, task: &AiTask) -> String {
             format!("{} · {}", store.name(symbol), title.unwrap_or("공시 요약"))
         }
         AiTask::Briefing => "내 종목 브리핑".into(),
-        AiTask::Ask(_, question) => question.clone(),
+        AiTask::Ask(_, None, question) => question.clone(),
+        AiTask::Ask(_, Some(seen), question) => format!("{} · {question}", first_line(seen)),
         AiTask::Rule(..) => "규칙 양식 채우기".into(),
         AiTask::Screen(wish) => wish.clone(),
     }
@@ -232,7 +238,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, job: &AiJob, is_wide: bool) {
 /// say so in any words.
 fn is_private(cx: &Cx, job: &AiJob) -> bool {
     let has_told = |question: &str| own::has_amounts(question);
-    let is_told = matches!(&job.task, AiTask::Ask(_, question) if has_told(question));
+    let is_told = matches!(&job.task, AiTask::Ask(.., question) if has_told(question));
     is_told || cx.private.contains(&job.id)
 }
 

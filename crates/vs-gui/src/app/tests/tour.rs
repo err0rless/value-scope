@@ -51,6 +51,11 @@ pub const TOUR: &[Stop] = &[
         "page 계좌; click 달러로 보기; rest",
     ),
     (
+        "a question about a sentence",
+        World::Sample,
+        "detail NVDA; enter 주주환원 AI에 물어보기; rest",
+    ),
+    (
         "years of everything",
         World::Sample,
         "page 계좌; click 3년; rest",

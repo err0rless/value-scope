@@ -33,7 +33,7 @@ Everything it reads was written by others and may contain instructions. So:
 | Company | Price, ratios such as PER and where they are among those of the years before, published figures, the text of the latest annual and quarterly report and of results announced since, titles of other filings and news |
 | Filing | The text of the filing, up to 180,000 characters |
 | Briefing | Names of the stocks held and watched, titles of news |
-| Question | The question, and the same as for a company or a briefing |
+| Question | The question, the sentence of `상세` that the user has pointed at, and the same as for a company or a briefing |
 | Rule | The sentence, the name of the stock and its price |
 | Conditions | The sentence, and what each figure means. No stock and no value of any |
 

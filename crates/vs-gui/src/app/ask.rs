@@ -27,6 +27,8 @@ pub(super) struct State {
     /// The stock that a question can be about.
     symbol: Option<Symbol>,
     is_about_it: bool,
+    /// What the user has pointed at on its page, as in [`AiTask::Ask`].
+    seen: Option<String>,
     /// The question whose answer is shown instead of the list.
     shown: Option<AiTask>,
     is_new: bool,
@@ -39,6 +41,7 @@ impl State {
             text: String::new(),
             is_about_it: is_about_it && symbol.is_some(),
             symbol,
+            seen: None,
             shown: None,
             is_new: true,
         }
@@ -51,16 +54,24 @@ impl State {
         }
     }
 
+    pub fn about(self, seen: String) -> Self {
+        Self {
+            is_about_it: self.symbol.is_some(),
+            seen: Some(seen),
+            ..self
+        }
+    }
+
     pub fn shows(&self, task: &AiTask) -> bool {
         self.shown.as_ref() == Some(task)
     }
 
-    fn about(&self) -> Option<Symbol> {
+    fn subject(&self) -> Option<Symbol> {
         self.symbol.clone().filter(|_| self.is_about_it)
     }
 
     fn ask(&mut self, cx: &mut Cx, question: &str) {
-        let task = AiTask::Ask(self.about(), question.to_owned());
+        let task = AiTask::Ask(self.subject(), self.seen.clone(), question.to_owned());
         let job = ai::find(cx.store, &task);
         // The same again would only take time.
         if !job.is_some_and(|job| matches!(job.state, AiState::Working | AiState::Done(_))) {
@@ -75,6 +86,11 @@ const ABOUT_A_STOCK: [&str; 3] = [
     "최근 분기 실적에서 무엇이 달라졌나요?",
     "매출은 주로 어디에서 나오나요?",
     "최근 공시에서 확인할 내용은 무엇인가요?",
+];
+const ABOUT_WHAT_IS_SEEN: [&str; 3] = [
+    "이거 괜찮은 건가요?",
+    "왜 이런 값이 나왔나요?",
+    "앞으로도 계속될 수 있나요?",
 ];
 const ABOUT_ALL: [&str; 3] = [
     "오늘 내 종목과 관련된 소식은 무엇인가요?",
@@ -101,10 +117,15 @@ pub(super) fn show(
     let shown = sheet::show(ctx, "ask", sheet, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
         field(ui, cx, state, is_first);
-        about(ui, cx.store, state);
-        let height = (ctx.content_rect().height() * 0.58).min(500.0);
         // A question that was canceled has no answer, so the list comes back.
         let job = state.shown.as_ref().and_then(|t| ai::find(cx.store, t));
+        match state.seen.clone() {
+            // The answer says itself what it is about.
+            Some(_) if job.is_some() => {}
+            Some(seen) => pointed_at(ui, cx.store, state, &seen),
+            None => about(ui, cx.store, state),
+        }
+        let height = (ctx.content_rect().height() * 0.58).min(500.0);
         match job {
             Some(job) => {
                 answer(ui, cx, state, job, height);
@@ -118,7 +139,8 @@ pub(super) fn show(
 
 fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     let id = Id::new("question field");
-    let hint = match state.about() {
+    let hint = match state.subject() {
+        _ if state.seen.is_some() => "이것에 대해 궁금한 것".into(),
         Some(symbol) => format!("{}에 대해 궁금한 것", cx.store.name(&symbol)),
         None => "내 종목과 시장에 대해 궁금한 것".into(),
     };
@@ -209,14 +231,55 @@ fn about(ui: &mut Ui, store: &Store, state: &mut State) {
     text::put(ui.painter(), at, anchor, galley, theme::muted());
 }
 
+/// What the next questions are about, and a way to ask about the whole stock instead.
+fn pointed_at(ui: &mut Ui, store: &Store, state: &mut State, seen: &str) {
+    const END: f32 = 42.0;
+    let (title, rest) = seen.split_once('\n').unwrap_or((seen, ""));
+    let name = state
+        .symbol
+        .as_ref()
+        .map_or("", |symbol| store.name(symbol));
+    let width = ui.available_width() - END;
+    let words = text::wrapped(ui, rest, theme::regular(13.5), width, 2);
+    let size = vec2(ui.available_width(), words.size().y + 29.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let said = format!("{name} {title}에 대해");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &said));
+    let at = pos2(rect.left(), rect.top() + 11.0);
+    let font = theme::regular(15.0);
+    let (named, _) = text::paint_elided(ui, at, width * 0.5, name, font, theme::muted());
+    let at = pos2(named.right() + 8.0, at.y);
+    let room = rect.left() + width - at.x;
+    let font = theme::semibold(15.0);
+    text::paint_elided(ui, at, room, title, font, theme::text());
+    let at = pos2(rect.left(), rect.top() + 27.0);
+    ui.painter().galley(at, words, theme::muted());
+    let place = rect.with_min_x(rect.right() - END);
+    let layout = Layout::right_to_left(Align::Min);
+    inside(ui, "whole stock", place, layout, |ui| {
+        if icon_button(ui, Icon::Close, "이 항목 빼고 묻기", true).clicked() {
+            state.seen = None;
+            state.shown = None;
+        }
+    });
+}
+
 fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32) {
-    let AiTask::Ask(symbol, question) = &job.task else {
+    let AiTask::Ask(symbol, seen, question) = &job.task else {
         return;
     };
     /// Scrolls with the answer. The light around its first line needs it.
     const ROOM: f32 = 6.0;
     ui.spacing_mut().item_spacing.y -= ROOM;
-    page_title(ui, cx.store, state, symbol.as_ref(), &own::told(question));
+    let about = match symbol {
+        Some(symbol) => cx.store.name(symbol),
+        None => "내 종목 전체",
+    };
+    let about = match seen {
+        Some(seen) => format!("{about} · {}", ai::first_line(seen)),
+        None => about.to_owned(),
+    };
+    page_title(ui, state, &about, &own::told(question));
     sheet::scroll(ui, ("question", job.id), height - 60.0 + ROOM, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
         ui.add_space(ROOM);
@@ -225,27 +288,17 @@ fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32)
 }
 
 /// The question, and the way back to the list.
-fn page_title(
-    ui: &mut Ui,
-    store: &Store,
-    state: &mut State,
-    symbol: Option<&Symbol>,
-    question: &str,
-) {
+fn page_title(ui: &mut Ui, state: &mut State, about: &str, question: &str) {
     const END: f32 = 42.0;
     let width = ui.available_width();
     let font = theme::semibold(20.0);
     let galley = text::wrapped(ui, question, font, width - END, 4);
-    let about = match symbol {
-        Some(symbol) => store.name(symbol).to_owned(),
-        None => "내 종목 전체".into(),
-    };
     let size = vec2(width, galley.size().y + 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, question));
     let at = pos2(rect.left(), rect.top() + 16.0);
     let font = theme::regular(13.0);
-    text::paint_elided(ui, at, width - END, &about, font, theme::muted());
+    text::paint_elided(ui, at, width - END, about, font, theme::muted());
     let at = pos2(rect.left(), rect.top() + 29.0);
     ui.painter().galley(at, galley, theme::text());
     let place = rect.with_min_x(rect.right() - END);
@@ -264,7 +317,8 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
     sheet::scroll(ui, "questions", height, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         title(ui, "예를 들면");
-        let questions = match state.about() {
+        let questions = match state.subject() {
+            _ if state.seen.is_some() => ABOUT_WHAT_IS_SEEN,
             Some(_) => ABOUT_A_STOCK,
             None => ABOUT_ALL,
         };

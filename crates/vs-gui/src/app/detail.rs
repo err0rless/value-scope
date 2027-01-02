@@ -8,21 +8,22 @@ mod peers;
 mod pressure;
 mod rivals;
 
-use eframe::egui::{Align2, Layout, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eframe::egui::{Align2, Id, Layout, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::{Command, Country, Fundamentals, Interval, Link, Origin, Source, Store, Symbol};
 
 use self::findings::{Figure, Finding, Subject};
 use super::figures::{self, course::Courses};
 use super::stock::figures_of;
-use super::{Act, Cx, Page, is_cut_off};
+use super::{Act, Cx, Page, ai, is_cut_off};
 use crate::format;
 use crate::theme;
+use crate::ui::icons::Icon;
 use crate::ui::inside;
 use crate::ui::menus;
-use crate::ui::motion;
+use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Grid, SECTION};
 use crate::ui::text;
-use crate::ui::widgets::{Button, back_button, focus_ring, skeleton};
+use crate::ui::widgets::{Button, back_button, focus_ring, icon_button, skeleton};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -192,9 +193,14 @@ fn summary(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &Sy
         page::statement(main, grid, &findings::headline(f, courses), "");
         main.add_space(26.0);
         let now = state.subject;
+        let has_ai = ai::is_on(cx.store);
         for subject in Subject::ALL {
-            if row(main, f, courses, subject, now == subject) {
+            let row = row(main, f, courses, subject, (now == subject, has_ai));
+            if row.is_chosen {
                 state.subject = subject;
+            }
+            if let Some(seen) = row.question {
+                cx.act(Act::Point(seen));
             }
         }
         let way = [now as usize, state.subject as usize];
@@ -216,17 +222,26 @@ fn lines(rect: Rect) -> [f32; 2] {
     [rect.top() + PAD + 9.0, rect.top() + PAD + 32.0]
 }
 
-/// The answer, the sentence that it is short for, and what that is made from. Returns whether
-/// it was clicked.
+/// What somebody does with a row.
+struct Clicked {
+    is_chosen: bool,
+    /// What the row says, for a question about it.
+    question: Option<String>,
+}
+
+/// The answer, the sentence that it is short for, and what that is made from.
 fn row(
     ui: &mut Ui,
     f: &Fundamentals,
     courses: Option<&Courses>,
     subject: Subject,
-    is_chosen: bool,
-) -> bool {
+    (is_chosen, has_ai): (bool, bool),
+) -> Clicked {
+    /// Of the button at the end.
+    const ASK: f32 = 30.0;
     let finding = findings::of(subject, f, courses);
-    let width = ui.available_width() - NAME;
+    let end = if has_ai { ASK + 12.0 } else { 0.0 };
+    let width = ui.available_width() - NAME - end;
     let words = text::prose(ui, &finding.words, theme::regular(16.0), width);
     let height = (words.size().y + 26.0).max(46.0) + 2.0 * PAD;
     let name = spoken(subject, &finding);
@@ -250,7 +265,40 @@ fn row(
         let all = &finding.figures;
         figures(ui, subject, pos2(at.x, below), width, all, f, courses);
     });
-    response.clicked()
+    let mut question = None;
+    if has_ai && finding.verdict.is_some() {
+        let row = response.rect;
+        let at = pos2(row.right() - page::ROW_INSET, row.center().y);
+        let place = Align2::RIGHT_CENTER.anchor_size(at, vec2(ASK, ASK));
+        let name = format!("{} AI에 물어보기", subject.name());
+        // Five of them at once would only be in the way.
+        let (ctx, last) = (ui.ctx().clone(), response.id.with("asks"));
+        let button: Option<Id> = ctx.data(|data| data.get_temp(last));
+        let is_near = ui.rect_contains_pointer(row) || response.has_focus();
+        let is_near = is_near || button.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let shown = motion::on(&ctx, last, is_near || is_chosen, Spring::QUICK);
+        let button = ui.push_id(id, |ui| {
+            inside(ui, "ask", place, Layout::default(), |ui| {
+                ui.multiply_opacity(shown.clamp(0.0, 1.0));
+                icon_button(ui, Icon::Sparkle, &name, true)
+            })
+        });
+        let button = button.inner;
+        ctx.data_mut(|data| data.insert_temp(last, button.id));
+        question = button.clicked().then(|| quoted(subject, &finding));
+    }
+    Clicked {
+        is_chosen: response.clicked(),
+        question,
+    }
+}
+
+/// The row as it is given to the assistant, like [`vs_core::AiTask::Ask`] wants it.
+fn quoted(subject: Subject, finding: &Finding) -> String {
+    let verdict = finding.verdict.as_deref().unwrap_or(format::UNKNOWN);
+    let figures = finding.figures.iter().map(said);
+    let figures = figures.collect::<Vec<_>>().join(", ");
+    format!("{} {verdict}\n{} {figures}", subject.name(), finding.words)
 }
 
 /// A few figures in a line. Who points at one, or goes there with the keyboard, learns what it

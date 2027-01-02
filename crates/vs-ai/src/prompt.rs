@@ -566,7 +566,7 @@ pub fn write(
                         빼세요.";
             Ok(text(material, task))
         }
-        AiTask::Ask(symbol, question) => {
+        AiTask::Ask(symbol, seen, question) => {
             if let Some(symbol) = symbol {
                 company(&mut material, store, symbol, documents, today);
             } else {
@@ -575,10 +575,19 @@ pub fn write(
             let about = symbol
                 .as_ref()
                 .map(|s| format!("화면에 보이는 종목: {} ({s}). ", harmless(store.name(s))));
+            let seen = seen.as_ref().map(|seen| {
+                format!(
+                    "사용자가 화면에서 가리킨 내용: 「{}」. 앱이 위 회사의 재무제표로 계산한 값이며, 질문의 \
+                     '이거'는 이것을 뜻합니다. 괜찮은지 물으면 첫 문장에서 바로 평가하고, 왜 그런 값이 \
+                     나왔는지, 계속될 수 있는지, 무엇이 달라지면 문제가 되는지를 자료로 설명하세요. ",
+                    harmless(&seen.replace('\n', ". "))
+                )
+            });
+            let about = about.into_iter().chain(seen).collect::<String>();
             let question = harmless(question.trim());
             let task = format!(
                 "{}질문에 답하세요. 질문에 필요한 섹션만 쓰세요.\n질문: {question}",
-                about.unwrap_or_default()
+                about
             );
             Ok(text(material, &task))
         }

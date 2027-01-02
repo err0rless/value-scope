@@ -303,14 +303,14 @@ impl Office {
                 };
                 vec![(filing, WHOLE)]
             }
-            AiTask::Company(symbol) | AiTask::Ask(Some(symbol), _) => {
+            AiTask::Company(symbol) | AiTask::Ask(Some(symbol), ..) => {
                 let reports = prompt::reports(&self.store, symbol).into_iter();
                 reports.map(|(f, most)| (f.clone(), most)).collect()
             }
             _ => Vec::new(),
         };
         let about = match &task {
-            AiTask::Company(symbol) | AiTask::Filing(symbol, _) | AiTask::Ask(Some(symbol), _) => {
+            AiTask::Company(symbol) | AiTask::Filing(symbol, _) | AiTask::Ask(Some(symbol), ..) => {
                 Some(symbol).filter(|_| !wanted.is_empty())
             }
             _ => None,
