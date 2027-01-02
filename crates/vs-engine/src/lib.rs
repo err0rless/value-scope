@@ -195,6 +195,7 @@ mod tests {
         engine.send(Command::SetAi(vs_core::AiSettings {
             tool: Some(vs_core::AiTool::Claude),
             shares_amounts: false,
+            untrained: None,
         }));
         engine.send(Command::Open(symbol.clone()));
         let started = Instant::now();
@@ -305,6 +306,7 @@ mod tests {
             engine.send(Command::SetAi(vs_core::AiSettings {
                 tool: Some(tool),
                 shares_amounts: false,
+                untrained: None,
             }));
             let started = Instant::now();
             let jobs: Vec<_> = (n as u64 * 100..).zip(&asked).collect();

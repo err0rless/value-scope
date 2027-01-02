@@ -502,7 +502,20 @@ fn amounts_are_only_shared_when_the_user_wants_it() {
     let wanted = AiSettings {
         tool: Some(AiTool::Claude),
         shares_amounts: true,
+        untrained: None,
     };
     assert_eq!(hand.sent().last(), Some(&Command::SetAi(wanted)));
     assert!(hand.app().store.ai.shares_amounts);
+}
+
+#[test]
+fn what_funds_pay_is_only_shared_once_the_user_has_confirmed_it() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 설정");
+    assert!(!hand.has("ETF 분배금도 보내기"));
+    hand.play("linked Tiingo; focus ETF 분배금도 보내기; rest; click ETF 분배금도 보내기; rest");
+    assert!(hand.app().store.ai.shares_payouts());
+    assert!(!hand.app().store.ai.shares_amounts);
+    hand.play("click ETF 분배금도 보내기; rest");
+    assert!(!hand.app().store.ai.shares_payouts());
 }

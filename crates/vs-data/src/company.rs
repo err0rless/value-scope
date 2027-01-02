@@ -104,6 +104,16 @@ struct Kept {
     sec_contact: String,
 }
 
+/// Earlier versions kept what funds pay, which the free plan of Tiingo doesn't allow.
+fn forget_old_funds(dir: &Path) {
+    let files = std::fs::read_dir(Cache::new(dir).0).into_iter().flatten();
+    for file in files.flatten() {
+        if file.file_name().to_string_lossy().starts_with("fund-") {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 struct Desk<'a> {
     emit: &'a Emit,
     http: Http,
@@ -160,6 +170,7 @@ fn trouble(source: &str, failure: &Failure) -> String {
 impl<'a> Desk<'a> {
     fn new(settings: Settings, emit: &'a Emit) -> Self {
         let dir = settings.dir.clone();
+        forget_old_funds(&dir);
         Self {
             emit,
             http: Http::new(),
@@ -316,14 +327,9 @@ impl Desk<'_> {
             return Err(ETF.into());
         }
         let key = self.settings.fund_key.as_ref().ok_or(NO_FUND_KEY)?;
-        let name = format!("fund-{symbol}");
-        if let Some(fund) = self.cache.get(&name, STATEMENTS_LAST) {
-            return Ok(fund);
-        }
         match fund::load(&self.http, key, symbol, now().date_naive()) {
             Ok(fund) => {
                 self.link(Source::Tiingo, Link::Connected);
-                self.cache.put(&name, &fund);
                 Ok(fund)
             }
             Err(fund::Trouble::Empty) => Err(NO_FUND.into()),
@@ -344,6 +350,9 @@ impl Desk<'_> {
                     HOUR / 6
                 }
         };
+        // The free plan of Tiingo allows no file of it, and no memory of what isn't looked at.
+        self.funds
+            .retain(|known, (_, found)| known == symbol || found.is_err());
         if !self.funds.get(symbol).is_some_and(is_fresh) {
             let found = self.load_fund(symbol);
             self.funds.insert(symbol.clone(), (Instant::now(), found));
@@ -817,6 +826,18 @@ mod tests {
 
     use super::*;
     use crate::Research;
+
+    #[test]
+    fn what_funds_pay_does_not_stay_on_the_disk() {
+        let dir = std::env::temp_dir().join(format!("value-scope-funds-{}", std::process::id()));
+        let cache = Cache::new(&dir);
+        cache.put("fund-SCHD", &1);
+        cache.put("filings-KO", &2);
+        forget_old_funds(&dir);
+        assert!(cache.age("fund-SCHD").is_none());
+        assert!(cache.age("filings-KO").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// `cargo test -p vs-data live -- --ignored --nocapture`
     #[test]

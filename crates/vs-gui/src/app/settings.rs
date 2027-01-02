@@ -29,6 +29,8 @@ const TOSS_GUIDE: &str = "https://developers.tossinvest.com";
 const DART_GUIDE: &str = "https://opendart.fss.or.kr/uss/umt/EgovMberInsertView.do";
 const TIINGO_GUIDE: &str = "https://www.tiingo.com/account/api/token";
 const CLAUDE_GUIDE: &str = "https://code.claude.com/docs/en/setup";
+const CLAUDE_PRIVACY: &str = "https://claude.ai/settings/data-privacy-controls";
+const CHATGPT_PRIVACY: &str = "https://chatgpt.com/#settings/DataControls";
 const CODEX_GUIDE: &str = "https://developers.openai.com/codex/cli";
 
 #[derive(Default)]
@@ -423,6 +425,7 @@ fn assistant(ui: &mut Ui, cx: &mut Cx) {
             tool_problem(ui, cx, tool);
             model(ui, cx);
             private_amounts(ui, cx);
+            payouts(ui, cx, tool);
         }
         let text = "API 키 없이, 이 컴퓨터에 설치된 Claude Code나 Codex에 로그인해 둔 구독을 씁니다. 앱은 그 로그인 정보를 읽거나 저장하지 않습니다.";
         text::paragraph(ui, text, 14.0, theme::muted());
@@ -534,28 +537,53 @@ fn tool_problem(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
     });
 }
 
-/// The one thing that is only sent if the user wants that.
 fn private_amounts(ui: &mut Ui, cx: &mut Cx) {
     let mut settings = cx.store.ai;
     let about =
         "질문과 브리핑에 내 보유 수량, 평가금액, 손익을 함께 보냅니다. 끄면 종목 이름만 보냅니다.";
+    let label = "보유 수량·금액도 보내기";
+    if permission(ui, label, about, &mut settings.shares_amounts) {
+        cx.send(Command::SetAi(settings));
+    }
+}
+
+/// The terms of Tiingo allow it only if the tool doesn't learn from it, and the user has to make
+/// sure of that.
+fn payouts(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
+    let mut settings = cx.store.ai;
+    let mut is_on = settings.shares_payouts();
+    if !is_on && *cx.store.link(Source::Tiingo) != Link::Connected {
+        return;
+    }
+    let (name, place) = match tool {
+        AiTool::Claude => ("Claude", CLAUDE_PRIVACY),
+        AiTool::Codex => ("ChatGPT", CHATGPT_PRIVACY),
+    };
+    let about = format!(
+        "Tiingo 약관은 AI가 학습에 쓰지 않을 때만 허용합니다. {name}에서 내 대화를 학습에 쓰는 설정이 꺼져 있는지 확인한 뒤 켜 주세요."
+    );
+    if permission(ui, "ETF 분배금도 보내기", &about, &mut is_on) {
+        settings.untrained = is_on.then_some(tool);
+        cx.send(Command::SetAi(settings));
+    }
+    web_button(ui, cx, &format!("{name} 학습 설정"), place);
+}
+
+/// What is only sent if the user wants that. Returns whether that has changed.
+fn permission(ui: &mut Ui, label: &str, about: &str, is_on: &mut bool) -> bool {
     let width = ui.available_width();
     let words = text::wrapped(ui, about, theme::regular(14.0), width - 62.0, 4);
     let size = vec2(width, (26.0 + words.size().y).max(44.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let at = pos2(rect.left(), rect.top() + 11.0);
     let font = theme::semibold(14.5);
-    let label = "보유 수량·금액도 보내기";
     text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::text());
     let at = pos2(rect.left(), rect.top() + 26.0);
     ui.painter().galley(at, words, theme::muted());
     let place = Rect::from_min_size(pos2(rect.right() - 46.0, rect.top()), vec2(46.0, 26.0));
-    let is_changed = inside(ui, "amounts", place, Layout::default(), |ui| {
-        switch(ui, &mut settings.shares_amounts, label).changed()
-    });
-    if is_changed {
-        cx.send(Command::SetAi(settings));
-    }
+    inside(ui, label, place, Layout::default(), |ui| {
+        switch(ui, is_on, label).changed()
+    })
 }
 
 fn limits(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
@@ -688,12 +716,16 @@ fn storage(ui: &mut Ui, store: &Store) -> bool {
             true => ", 내 보유 수량과 금액",
             false => "",
         };
+        let payouts = match store.ai.shares_payouts() {
+            true => ", ETF 분배금",
+            false => "",
+        };
         let company = match tool {
             AiTool::Claude => "Anthropic",
             AiTool::Codex => "OpenAI",
         };
         format!(
-            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{amounts}. 계좌번호와 주문은 보내지 않습니다."
+            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{payouts}{amounts}. 계좌번호와 주문은 보내지 않습니다."
         )
     });
     let facts = [
@@ -706,8 +738,8 @@ fn storage(ui: &mut Ui, store: &Store) -> bool {
             "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
         ],
         [
-            "공시와 재무제표, ETF 분배금",
-            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다.",
+            "공시와 재무제표",
+            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다. ETF 분배금은 약관에 따라 저장하지 않고 볼 때마다 받습니다.",
         ],
         [
             "밖으로 나가는 것",

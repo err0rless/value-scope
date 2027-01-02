@@ -30,6 +30,15 @@ pub struct AiSettings {
     pub tool: Option<AiTool>,
     /// Whether the quantities, values and profits of the user's holdings are sent, too.
     pub shares_amounts: bool,
+    /// The tool of which the user has confirmed that it learns nothing from what it is sent.
+    /// Only that one may read what Tiingo knows.
+    pub untrained: Option<AiTool>,
+}
+
+impl AiSettings {
+    pub fn shares_payouts(&self) -> bool {
+        self.tool.is_some() && self.tool == self.untrained
+    }
 }
 
 /// How long a model thinks before it answers. Both tools know more words for it, but those are

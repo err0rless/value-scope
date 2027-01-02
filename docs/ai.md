@@ -38,7 +38,7 @@ Everything it reads was written by others and may contain instructions. So:
 
 Of the annual report the first quarter of the text is from its start and the rest from where the management explains the figures, up to 100,000 letters, and about as much of the quarterly one. Korean takes more of the plan for each letter, so it is cut to 40 % of that. Without these texts the assistant would fill in from memory what a company does, which may be old: such points have no source.
 
-The quantities, values and profits of holdings are only sent if `shares_amounts` is on. It is off by default because they are private, not because of a rule of Toss. Account numbers and orders are never sent.
+The quantities, values and profits of holdings are only sent if `shares_amounts` is on. It is off by default because they are private, not because of a rule of Toss. Account numbers and orders are never sent. What ETFs pay is only sent if `untrained` names the chosen tool, see the terms of Tiingo in [data-sources.md](data-sources.md).
 
 Toss allows its data for the user's own trading and forbids to distribute it to third parties. Its FAQ doesn't mention AI, but Toss presents the API as one to connect to ChatGPT and Claude, so we read the user's own assistant as part of the user's own use. Publishing answers that contain prices would be distribution.
 

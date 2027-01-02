@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    Fundamentals, Interval, Multiples, News, OrderPrice, Past, RuleDraft, Scope, Side, Store,
+    Fund, Fundamentals, Interval, Multiples, News, OrderPrice, Past, RuleDraft, Scope, Side, Store,
     Symbol, Topic, Trigger,
 };
 
@@ -258,7 +258,43 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
 }
 
 /// `documents` are the texts of [`reports`], or why there is none.
-fn company(material: &mut Material, store: &Store, symbol: &Symbol, documents: &[Document]) {
+/// What a fund has paid within a year.
+fn payouts(store: &Store, fund: &Fund, today: NaiveDate) -> String {
+    let mut text = String::from("ETF라서 재무제표가 없습니다.\n");
+    let Some(year) = fund.year(today) else {
+        text.push_str("기록이 1년이 안 되어 분배율을 계산할 수 없습니다.\n");
+        return text;
+    };
+    let price = store.quotes.get(&fund.symbol).map(|quote| quote.price);
+    let share = price.and_then(|price| fund.yield_at(today, price));
+    let sum = year.iter().map(|p| p.amount).sum();
+    let share = share.and_then(|v| v.checked_mul(Decimal::ONE_HUNDRED));
+    let share = share.map_or("알 수 없음".into(), |v| format!("{}%", v.round_dp(2)));
+    let _ = writeln!(
+        text,
+        "최근 1년 분배율(세전, 현재가 기준) {}, 주당 분배금 합계 {}, 분배 {}번",
+        share,
+        amount(Some(sum)),
+        year.len(),
+    );
+    for paid in year {
+        let _ = writeln!(
+            text,
+            "{} 분배락: 주당 {}",
+            paid.day,
+            amount(Some(paid.amount))
+        );
+    }
+    text
+}
+
+fn company(
+    material: &mut Material,
+    store: &Store,
+    symbol: &Symbol,
+    documents: &[Document],
+    today: NaiveDate,
+) {
     for Document { filing, text } in documents {
         let title = format!("{} ({})", name(filing), filing.date);
         let text = match text {
@@ -342,10 +378,17 @@ fn company(material: &mut Material, store: &Store, symbol: &Symbol, documents: &
             &text,
         );
     }
-    // Its terms keep the numbers with the user, but the answer shouldn't say that there are none.
     if let Some(fund) = store.funds.get(symbol) {
-        let text = "ETF라서 재무제표가 없습니다. 분배율과 지난 분배금은 앱의 종목 화면에 나오며, 자료의 이용 조건 때문에 여기에는 넣지 않았습니다.";
-        material.add(&format!("분배금 ({})", fund.source), None, text);
+        let text = match store.ai.shares_payouts() {
+            true => payouts(store, fund, today),
+            // The answer shouldn't say that there are none.
+            false => "ETF라서 재무제표가 없습니다. 분배율과 지난 분배금은 앱의 종목 화면에 나오지만, 사용자가 AI에 보내도록 켜지 않아 여기에는 없습니다.".into(),
+        };
+        let sample = match fund.origin {
+            vs_core::Origin::Live => "",
+            vs_core::Origin::Sample => " — 실제가 아닌 예시 수치",
+        };
+        material.add(&format!("분배금 ({}){sample}", fund.source), None, &text);
     }
     if let Some(quote) = store.quotes.get(symbol) {
         let rate = amount(quote.change_rate());
@@ -436,7 +479,7 @@ pub fn write(
     };
     match task {
         AiTask::Company(symbol) => {
-            company(&mut material, store, symbol, documents);
+            company(&mut material, store, symbol, documents, today);
             if material.sources.is_empty() {
                 return Err("아직 이 종목의 재무제표, 공시, 뉴스를 받지 못했습니다.".into());
             }
@@ -476,7 +519,7 @@ pub fn write(
         }
         AiTask::Ask(symbol, question) => {
             if let Some(symbol) = symbol {
-                company(&mut material, store, symbol, documents);
+                company(&mut material, store, symbol, documents, today);
             } else {
                 briefing(&mut material, store);
             }
@@ -646,6 +689,32 @@ mod tests {
         assert!(!ask(AiTask::Briefing, &store).contains("평가액"));
         store.ai.shares_amounts = true;
         assert!(ask(AiTask::Briefing, &store).contains("평가액"));
+    }
+
+    #[test]
+    fn what_a_fund_pays_is_only_told_to_a_tool_that_learns_nothing() {
+        let mut store = store();
+        let symbol = Symbol::new("AAPL");
+        let day = |text: &str| text.parse().unwrap();
+        store.apply(Event::Fund(Box::new(Fund {
+            symbol: symbol.clone(),
+            since: day("2024-01-02"),
+            paid: vec![vs_core::Payout {
+                day: day("2026-12-10"),
+                amount: "0.2782".parse().unwrap(),
+            }],
+            source: "Tiingo".into(),
+            origin: vs_core::Origin::Live,
+        })));
+        store.ai.tool = Some(vs_core::AiTool::Codex);
+        let task = AiTask::Company(symbol);
+        let ask = |store: &Store| write(&task, store, &[], today()).unwrap().question;
+        assert!(!ask(&store).contains("0.2782"));
+        // What is known of one tool says nothing about the other.
+        store.ai.untrained = Some(vs_core::AiTool::Claude);
+        assert!(!ask(&store).contains("0.2782"));
+        store.ai.untrained = store.ai.tool;
+        assert!(ask(&store).contains("2026-12-10 분배락: 주당 0.2782"));
     }
 
     #[test]

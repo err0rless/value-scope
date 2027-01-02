@@ -124,6 +124,15 @@ impl Hand {
                     self.engine.push(world::paying(&symbol, number(), number()));
                     self.steps(2);
                 }
+                // A source that works: `linked Tiingo`.
+                "linked" => {
+                    let all = [vs_core::Source::Dart, vs_core::Source::Tiingo];
+                    let source = all.into_iter().find(|s| format!("{s:?}") == rest);
+                    let source = source.expect("a source");
+                    self.engine
+                        .push(vs_core::Event::Link(source, vs_core::Link::Connected));
+                    self.rest();
+                }
                 // Which news there are.
                 "news" => {
                     world::news(rest)

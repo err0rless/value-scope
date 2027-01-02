@@ -114,6 +114,7 @@ fn a_small_button_leads_to_an_order_for_the_same_stock() {
             hand.engine.push(vs_core::Event::AiSettings(AiSettings {
                 tool,
                 shares_amounts: false,
+                untrained: None,
             }));
             hand.play("open 005930");
             let (button, star) = (hand.place(ORDER), hand.place("관심 종목"));

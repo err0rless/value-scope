@@ -1048,6 +1048,7 @@ impl SampleService {
                 Event::AiSettings(AiSettings {
                     tool: Some(AiTool::Claude),
                     shares_amounts: false,
+                    untrained: None,
                 }),
                 Event::AiLink(AiTool::Claude, Link::Connected),
                 Event::AiLink(AiTool::Codex, Link::Missing),

@@ -98,6 +98,8 @@ impl Store {
             }
             Event::Fund(fund) => {
                 self.fundamentals.remove(&fund.symbol);
+                // The terms of Tiingo let nobody keep what isn't looked at any more.
+                self.funds.clear();
                 self.funds.insert(fund.symbol.clone(), *fund);
             }
             Event::NoFundamentals(symbol, why) => {

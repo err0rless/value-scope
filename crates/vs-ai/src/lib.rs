@@ -117,6 +117,7 @@ impl Assistant {
                 | Event::NoAccount
                 | Event::Watched(_)
                 | Event::Fundamentals(_)
+                | Event::Fund(_)
                 | Event::NoFundamentals(..)
                 | Event::Filings(..)
                 | Event::News(_)
@@ -496,6 +497,7 @@ mod tests {
             assistant.send(&Command::SetAi(AiSettings {
                 tool: Some(tool),
                 shares_amounts: false,
+                untrained: None,
             }));
             for task in &tasks {
                 next += 1;

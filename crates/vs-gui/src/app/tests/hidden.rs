@@ -219,7 +219,7 @@ fn nothing_tells_how_much_there_is() {
         ctx.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
         hand.steps(2);
         let amounts = hand.amounts();
-        let [page, _] = hand.layers();
+        let [page, sheet] = hand.layers();
         let words = page.iter().map(|(text, _)| text.clone());
         let heard = hand.heard();
         let mut wrong = Vec::new();
@@ -237,7 +237,12 @@ fn nothing_tells_how_much_there_is() {
         let (larger, louder) = (hand.painted(), hand.heard());
         // A question counts the seconds. If one has passed, it is no longer the same picture.
         let clock = |heard: &[String]| heard.iter().find(|text| text.ends_with("초째")).cloned();
-        if clock(&heard) != clock(&louder) {
+        // So does a ticket, until it is over.
+        let left = |sheet: &[(String, Pos2)]| {
+            let text = sheet.iter().find(|(text, _)| text.contains("초 안에"));
+            text.map(|(text, _)| text.clone())
+        };
+        if clock(&heard) != clock(&louder) || left(&sheet) != left(&hand.layers()[1]) {
             return wrong;
         }
         wrong.extend(moved(&page, &hand.layers()[0]));
@@ -509,6 +514,7 @@ fn an_answer_that_could_tell_it_is_hidden() {
         let settings = AiSettings {
             tool: Some(AiTool::Claude),
             shares_amounts: is_told,
+            untrained: None,
         };
         hand.engine.push(vs_core::Event::AiSettings(settings));
         hand.play("open NVDA; key ctrl+J; rest");
