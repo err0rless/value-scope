@@ -622,10 +622,11 @@ pub const TOUR: &[Stop] = &[
 ];
 
 /// Where something is on its way, so that a light passes over its place until it arrives.
-pub const WAITING: [&str; 8] = [
+pub const WAITING: [&str; 9] = [
     "a question on its way",
     "a stock without anything",
     "a summary on its way",
+    "a wish on its way",
     "an account on its way",
     "figures on their way",
     "home before the first price",

@@ -237,12 +237,16 @@ fn nothing_tells_how_much_there_is() {
         let (larger, louder) = (hand.painted(), hand.heard());
         // A question counts the seconds. If one has passed, it is no longer the same picture.
         let clock = |heard: &[String]| heard.iter().find(|text| text.ends_with("초째")).cloned();
-        // So does a ticket, until it is over.
-        let left = |sheet: &[(String, Pos2)]| {
-            let text = sheet.iter().find(|(text, _)| text.contains("초 안에"));
+        // So do a wish, and a ticket until it is over.
+        let left = |layers: [&[(String, Pos2)]; 2]| {
+            let is_clock = |text: &str| text.ends_with('초') || text.contains("초 안에");
+            let mut all = layers.into_iter().flatten();
+            let text = all.find(|(text, _)| is_clock(text));
             text.map(|(text, _)| text.clone())
         };
-        if clock(&heard) != clock(&louder) || left(&sheet) != left(&hand.layers()[1]) {
+        let [page_now, sheet_now] = hand.layers();
+        if clock(&heard) != clock(&louder) || left([&page, &sheet]) != left([&page_now, &sheet_now])
+        {
             return wrong;
         }
         wrong.extend(moved(&page, &hand.layers()[0]));
