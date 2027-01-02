@@ -28,7 +28,7 @@ use crate::ui::text;
 use crate::ui::wheels::{Faces, Turn};
 use crate::ui::widgets::{
     Button, Choice, Emphasis, Trend, eye_button, more, named_value, named_width,
-    paint_fitted_change, skeleton, words,
+    paint_fitted_change, skeleton, words, words_width,
 };
 
 /// Between the three lines at the top and what is below them.
@@ -54,6 +54,16 @@ impl Default for State {
             months: 6,
             past: None,
         }
+    }
+}
+
+impl State {
+    /// What the past can be seen of, for which all stocks have to be known that far back.
+    fn spans(&self) -> Vec<(u32, &'static str)> {
+        let past = self.past.as_ref();
+        past.map_or(Vec::new(), |past| {
+            curve::spans(&past.values[usize::from(self.in_dollars)], 1).collect()
+        })
     }
 }
 
@@ -266,17 +276,18 @@ fn account(
         });
     }
     let mut below = around.below;
-    if state.past.is_some() {
-        let choices = [(1, "1개월"), (3, "3개월"), (6, "6개월")]
-            .map(|(months, name)| Choice::new(months, name));
-        words(
-            ui,
-            "months",
-            (below, Align::Max),
-            &mut state.months,
-            &choices,
-        );
-        below.max.x -= 190.0;
+    let spans = state.spans();
+    if !spans.is_empty() {
+        let choices: Vec<_> = spans
+            .iter()
+            .map(|(months, name)| Choice::new(*months, name))
+            .collect();
+        let mut months = curve::nearest(&spans, state.months);
+        // What was chosen stays the choice until another one is, also while it can't be seen.
+        if words(ui, "months", (below, Align::Max), &mut months, &choices) {
+            state.months = months;
+        }
+        below.max.x -= words_width(ui, &choices) + 28.0;
     }
     changes(ui, portfolio, turn, below);
 }
@@ -530,7 +541,7 @@ fn way(ui: &mut Ui, state: &State, turn: Turn, height: f32) {
     let value = Curve {
         name,
         values,
-        count: curve::since(shown, state.months),
+        count: curve::since(shown, curve::nearest(&state.spans(), state.months)),
         write: &|value| {
             own::sum(
                 currency,
@@ -921,9 +932,6 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
         holding_row(ui, rect, known[symbol], &about);
     });
     for (symbol, response) in shown.rows {
-        if shown.explains {
-            menus::explain(&response, 300.0, |ui| more_of(ui, known[&symbol], &about));
-        }
         if response.clicked() {
             cx.act(Act::Open(symbol));
         }
@@ -1022,37 +1030,6 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About) {
     }
 }
 
-/// What the table has no room for.
-fn more_of(ui: &mut Ui, h: &Holding, about: &About) {
-    text::title(ui, &h.name);
-    page::fact(ui, "수량", &own::shares(h.quantity), theme::text());
-    let average = own::price(h.currency, h.average_price);
-    page::fact(ui, "평균 단가", &average, theme::text());
-    page::fact(
-        ui,
-        "현재가",
-        &format::money(h.currency, h.price),
-        theme::text(),
-    );
-    let value = own::sum(h.currency, h.value);
-    page::fact(ui, "평가금액", &value, theme::text());
-    if let Some(share) = about.share(h) {
-        let name = if about.portfolio.cash.is_some() {
-            "전체 자산 중 비중"
-        } else {
-            "보유 주식 중 비중"
-        };
-        page::fact(ui, name, &format::percent(share), theme::text());
-    }
-    let day = format!(
-        "{} ({})",
-        own::signed_sum(h.currency, h.day_profit),
-        format::signed_percent(h.day_rate)
-    );
-    let trend = Trend::of(h.day_rate.round_dp(4));
-    page::fact(ui, "오늘 손익", &day, trend.text());
-}
-
 #[cfg(test)]
 mod tests {
     use vs_core::Service;
@@ -1089,6 +1066,17 @@ mod tests {
         let [won, dollars] = values(&store, &lost, &rates);
         assert!(won.is_empty() && dollars.len() > 120);
         let symbol = portfolio.holdings[0].symbol.clone();
+        // One that is traded for less than a year limits what is known about all of them.
+        let mut state = State::default();
+        assert!(past(&store, &mut state, &portfolio));
+        let names = |state: &State| state.spans().into_iter().map(|(_, name)| name);
+        let all = ["1개월", "3개월", "6개월", "1년", "3년"];
+        assert!(names(&state).collect::<Vec<_>>().starts_with(&all));
+        let key = (symbol.clone(), Interval::Day);
+        let young = &mut store.candles.get_mut(&key).unwrap().0;
+        young.drain(..young.len() - 250);
+        assert!(past(&store, &mut state, &portfolio));
+        assert_eq!(names(&state).collect::<Vec<_>>(), all[..3]);
         store.candles.remove(&(symbol, Interval::Day));
         assert!(values(&store, &portfolio, &rates).iter().all(Vec::is_empty));
     }

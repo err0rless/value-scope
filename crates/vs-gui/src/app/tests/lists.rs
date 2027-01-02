@@ -38,8 +38,8 @@ const BOTH: [Known; 2] = [OWNED, WATCHED];
 const US: &str = "미국 순서 바꾸기";
 const KR: &str = "국내 순서 바꾸기";
 const BY_VALUE: &str = "평가금액순으로 정렬";
-/// It is only in the explanation of a holding.
-const EXPLAINED: &str = "전체 자산 중 비중";
+/// What the name of a country says about itself.
+const EXPLAINED: &str = "끌어서 순서 바꾸기 · Alt+↑, Alt+↓";
 
 impl Known {
     fn open(&self) -> Hand {
@@ -347,27 +347,35 @@ fn tab_goes_from_a_country_to_its_stocks() {
 #[test]
 fn nothing_is_explained_while_something_is_pulled() {
     let mut hand = OWNED.open();
-    hand.play("hover 애플 상세 보기; rest");
+    hand.play(&format!("hover {US}; rest"));
     assert!(hand.has(EXPLAINED));
-    hand.play("pull 46 애플 상세 보기; run 20");
+    hand.play(&format!("pull 46 {US}; run 20"));
     assert!(!hand.has(EXPLAINED));
     hand.rest();
     assert!(!hand.has(EXPLAINED));
     // Nobody has asked about what only rests where it was let go.
     hand.play("drop; rest");
-    assert_eq!(hand.listed(), OWNED.swapped());
     assert!(!hand.has(EXPLAINED));
-    let at = hand.place("애플 상세 보기").center();
-    hand.point(at + vec2(20.0, 0.0));
+    let at = hand.place(US).center();
+    hand.point(at + vec2(4.0, 0.0));
     hand.rest();
     assert!(hand.has(EXPLAINED));
     // For the keyboard it is the same.
-    hand.play("gone; focus 애플 상세 보기; rest");
+    hand.play(&format!("gone; focus {US}; rest"));
     assert!(hand.has(EXPLAINED));
-    hand.play("key alt+ArrowUp; rest");
+    hand.play("key alt+ArrowDown; rest");
     assert!(!hand.has(EXPLAINED));
-    hand.play("focus 코카콜라 상세 보기; rest");
+    hand.play(&format!("focus {KR}; rest"));
     assert!(hand.has(EXPLAINED));
+}
+
+/// All of it is in the row already.
+#[test]
+fn a_holding_has_nothing_to_add() {
+    let mut hand = OWNED.open();
+    let before = hand.count("평균 단가");
+    hand.play("hover 애플 상세 보기; rest; run 60");
+    assert_eq!(hand.count("평균 단가"), before);
 }
 
 /// Only the numbers change, and the order that the user has seen is the one that stays.

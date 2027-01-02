@@ -51,9 +51,9 @@ pub const TOUR: &[Stop] = &[
         "page 계좌; click 달러로 보기; rest",
     ),
     (
-        "what a holding has cost",
+        "years of everything",
         World::Sample,
-        "page 계좌; hover 애플 상세 보기; rest; run 60",
+        "page 계좌; click 3년; rest",
     ),
     (
         "a holding that is pulled",

@@ -4,7 +4,7 @@ use eframe::egui::{
     Align2, CornerRadius, Id, Painter, Pos2, Rangef, Rect, Response, Sense, Shape, Stroke, Ui,
     WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::chrono::{Datelike, Months, NaiveDate};
+use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
 
 use super::bend::{Bent, bend};
 use super::{Scale, step};
@@ -38,6 +38,46 @@ pub struct Curve<'a> {
     pub scale: Option<&'a dyn Fn(f64) -> String>,
     /// At the end of the line of months.
     pub note: &'a str,
+}
+
+/// The spans that a curve can show, in months.
+const SPANS: [(u32, &str); 6] = [
+    (1, "1개월"),
+    (3, "3개월"),
+    (6, "6개월"),
+    (12, "1년"),
+    (36, "3년"),
+    (60, "5년"),
+];
+
+/// Those of at least that many months that the values reach back for. The first one is there
+/// for anything.
+pub fn spans<T>(
+    values: &[(NaiveDate, T)],
+    least: u32,
+) -> impl Iterator<Item = (u32, &'static str)> + use<T> {
+    let ends = values.first().zip(values.last());
+    let ends = ends.map(|((oldest, _), (newest, _))| (*oldest, *newest));
+    let fits = move |months: u32| {
+        ends.is_some_and(|(oldest, newest)| {
+            // The first day of a span may be a holiday.
+            let start = newest.checked_sub_months(Months::new(months));
+            let start = start.and_then(|start| start.checked_add_days(Days::new(10)));
+            months == least || start.is_some_and(|start| oldest <= start)
+        })
+    };
+    let spans = SPANS
+        .into_iter()
+        .filter(move |(months, _)| *months >= least);
+    spans.filter(move |(months, _)| fits(*months))
+}
+
+/// The span that was chosen, or else the next shorter one.
+pub fn nearest(spans: &[(u32, &str)], chosen: u32) -> u32 {
+    let mut months = spans.iter().map(|(months, _)| *months);
+    let first = months.next().unwrap_or(1);
+    let fits = months.rfind(|months| *months <= chosen);
+    fits.unwrap_or(first)
 }
 
 /// How many of the values are not older than that many months before the newest one.

@@ -6,7 +6,7 @@ mod find;
 
 use eframe::egui::style::ScrollAnimation;
 use eframe::egui::{Align, Align2, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
-use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
+use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{
     Country, Currency, Decimal, INDICATORS, Indicator, IndicatorGroup, IndicatorKind,
     IndicatorUnit, Notable, Origin, Session, Store, Symbol, Time,
@@ -499,25 +499,13 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
 
 /// What can be seen of it. Nothing is offered that its history is too short for.
 fn views(indicator: &Indicator, has_terms: bool) -> Vec<(View, &'static str)> {
-    const MONTHS: [(u32, &str); 3] = [(1, "1개월"), (3, "3개월"), (6, "6개월")];
-    const YEARS: [(u32, &str); 3] = [(12, "1년"), (36, "3년"), (60, "5년")];
-    let months = MONTHS.iter().filter(|_| !is_monthly(indicator));
-    let history = &indicator.history;
     let mut views = Vec::new();
     if has_terms {
         views.push((View::Terms, "금리 곡선"));
     }
-    let (Some((oldest, _)), Some((newest, _))) = (history.first(), history.last()) else {
-        return views;
-    };
-    for (at, (months, name)) in months.chain(&YEARS).enumerate() {
-        // The first day of a span may be a holiday.
-        let start = newest.checked_sub_months(Months::new(*months));
-        let start = start.and_then(|start| start.checked_add_days(Days::new(10)));
-        if at == 0 || start.is_some_and(|start| *oldest <= start) {
-            views.push((View::Months(*months), *name));
-        }
-    }
+    let least = if is_monthly(indicator) { 12 } else { 1 };
+    let spans = curve::spans(&indicator.history, least);
+    views.extend(spans.map(|(months, name)| (View::Months(months), name)));
     views
 }
 
@@ -531,13 +519,12 @@ fn nearest(views: &[(View, &str)], chosen: View) -> View {
         View::Months(months) => months,
         View::Terms => 12,
     };
-    let mut spans = views.iter().filter_map(|(view, _)| match view {
-        View::Months(months) => Some(*months),
+    let spans = views.iter().filter_map(|(view, name)| match view {
+        View::Months(months) => Some((*months, *name)),
         View::Terms => None,
     });
-    let first = spans.next().unwrap_or(1);
-    let fits = spans.rfind(|months| *months <= most);
-    View::Months(fits.unwrap_or(first))
+    let spans: Vec<_> = spans.collect();
+    View::Months(curve::nearest(&spans, most))
 }
 
 /// Its own way, with a scale beside it.

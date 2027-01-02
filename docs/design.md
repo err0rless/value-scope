@@ -102,7 +102,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - A group whose last article goes while the user looks at it stays, and says so. While the source can't be reached, the articles from before stay as well, with a word about that.
 - `홈` can be seen by anybody. It tells nothing about the money of the user, not even which news are about stocks that they own, and it looks the same whatever that is. `nothing_tells_what_the_user_owns` watches over this.
 - The sentence at the top of `홈` follows from two numbers that stand below it. It says who rose and who fell, but neither how much that means nor why. It is about one day, which stands above it, and only a value of another day says its own there. What trades in America is of the present day until its session ends, also after midnight in Korea.
-- The curve on `계좌` is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known.
+- The curve on `계좌` is made of the shares that are held now, and says so. It isn't there if the past of any of them isn't known, and goes back as far as all of them are traded, up to five years. A row of `내 종목` has no explanation, as everything about the holding is in the row.
 - An indicator that isn't live names its day or month and who publishes it. A fund that stands in for an index says so. What is a percentage itself changes in `%p`.
 - Nothing waits for something that isn't on its way. Without a connection a place says so instead of pulsing. What is on its way to `홈` has its place there from the first frame on, so nothing moves when it comes.
 - Long lists lay out only the rows near the window.

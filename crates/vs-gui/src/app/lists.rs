@@ -55,8 +55,6 @@ pub(super) enum Names {
 pub(super) struct Shown {
     /// What can be clicked. Nothing while something is held.
     pub rows: Vec<(Symbol, Response)>,
-    /// Nobody has asked about what has only just come under the pointer.
-    pub explains: bool,
     pub change: Option<Change>,
 }
 
@@ -442,6 +440,7 @@ pub(super) fn show(
     };
     let now = Rested::now(&ctx);
     state.rested = state.rested.filter(|then| then.is_still(&now));
+    // Nobody has asked about what has only just come under the pointer.
     let explains = !is_held && state.rested.is_none();
 
     let pieces = scene.pieces(ui, name);
@@ -475,11 +474,7 @@ pub(super) fn show(
     };
     state.hold = state.hold.or(hold);
     ctx.data_mut(|data| data.insert_temp(id, state));
-    Shown {
-        rows,
-        explains,
-        change,
-    }
+    Shown { rows, change }
 }
 
 /// The list in one frame.
