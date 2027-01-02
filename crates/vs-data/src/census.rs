@@ -808,6 +808,7 @@ mod tests {
             debt: None,
             cash: None,
             dividend_per_share: None,
+            splits: Vec::new(),
             shares: Some(dec!(10)),
             source: "SEC EDGAR".into(),
             as_of: Some("2026-09-30".parse().unwrap()),

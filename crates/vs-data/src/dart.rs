@@ -2,8 +2,9 @@
 //! Supervisory Service.
 
 pub(crate) mod all;
+mod payouts;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -137,6 +138,11 @@ struct Dividend {
     stock_knd: String,
     #[serde(default)]
     thstrm: String,
+    /// The year before, and the one before that.
+    #[serde(default)]
+    frmtrm: String,
+    #[serde(default)]
+    lwfr: String,
 }
 
 impl Dart<'_> {
@@ -245,7 +251,12 @@ impl Dart<'_> {
     }
 
     /// Takes about nine requests, so keep the result.
-    pub fn statements(&self, company: &str, today: NaiveDate) -> Result<Statements, Trouble> {
+    pub fn statements(
+        &self,
+        company: &str,
+        symbol: &Symbol,
+        today: NaiveDate,
+    ) -> Result<Statements, Trouble> {
         // The last annual report comes out in March.
         let mut found = None;
         'search: for year in [today.year() - 1, today.year() - 2] {
@@ -285,9 +296,27 @@ impl Dart<'_> {
         if let Some((report, rows)) = reports.current.last() {
             reports.current_notes = self.notes(rows, *report, whole);
         }
-        let query = format!("&corp_code={company}&bsns_year={year}&reprt_code=11011");
-        let dividends: Vec<Dividend> = self.list("alotMatter.json", &query).unwrap_or_default();
-        Ok(reports.statements(dividend_per_share(&dividends)))
+        let is_preferred = !symbol.as_str().ends_with('0');
+        let mut shares = Shares::default();
+        // Each one tells three years.
+        for year in [year, year - 3] {
+            let query = format!("&corp_code={company}&bsns_year={year}&reprt_code=11011");
+            let rows: Vec<Dividend> = self.list("alotMatter.json", &query).unwrap_or_default();
+            shares.add(year, &rows, is_preferred);
+        }
+        if let Some((report, _)) = reports.current.last() {
+            // What a year has paid so far, and what the one before had paid by then.
+            let so_far = |year: i32| {
+                let code = report.code();
+                let query = format!("&corp_code={company}&bsns_year={year}&reprt_code={code}");
+                let rows: Vec<Dividend> = self.list("alotMatter.json", &query).ok()?;
+                let mut shares = Shares::default();
+                shares.add(year, &rows, is_preferred);
+                shares.paid.get(&year).copied()
+            };
+            shares.so_far = so_far(year + 1).zip(so_far(year));
+        }
+        Ok(reports.statements(&shares))
     }
 }
 
@@ -347,13 +376,79 @@ fn number(text: &str) -> Option<Decimal> {
     Some(if is_negative { -value } else { value })
 }
 
-fn dividend_per_share(rows: &[Dividend]) -> Option<Decimal> {
-    let row = rows.iter().find(|row| {
-        let of: String = row.se.split_whitespace().collect();
-        of.starts_with("주당현금배당금")
-            && (row.stock_knd.contains("보통") || row.stock_knd.is_empty())
-    })?;
-    number(&row.thstrm)
+/// What the annual reports say about one share in each year.
+#[derive(Default)]
+struct Shares {
+    /// As told then. Zero for a dash.
+    paid: BTreeMap<i32, Decimal>,
+    /// The face value, which a split divides.
+    faces: BTreeMap<i32, Decimal>,
+    /// In the year after the last annual report, and in the same part of the one before.
+    so_far: Option<(Decimal, Decimal)>,
+}
+
+impl Shares {
+    fn add(&mut self, year: i32, rows: &[Dividend], is_preferred: bool) {
+        let plain = |text: &str| text.split_whitespace().collect::<String>();
+        let years = |row: &Dividend| {
+            let all = [&row.thstrm, &row.frmtrm, &row.lwfr].map(|text| text.trim().to_owned());
+            (0..).zip(all).map(move |(ago, text)| (year - ago, text))
+        };
+        let paid = |row: &&Dividend| plain(&row.se).starts_with("주당현금배당금");
+        let kind = if is_preferred { "우선" } else { "보통" };
+        let own = rows
+            .iter()
+            .filter(paid)
+            .find(|r| r.stock_knd.contains(kind));
+        let only = || {
+            let mut all = rows.iter().filter(paid);
+            all.find(|r| !is_preferred && !r.stock_knd.contains("우선"))
+        };
+        for (year, text) in own.or_else(only).into_iter().flat_map(years) {
+            let amount = match text.as_str() {
+                "-" => Some(Decimal::ZERO),
+                text => number(text),
+            };
+            if let Some(amount) = amount {
+                self.paid.entry(year).or_insert(amount);
+            }
+        }
+        let face = rows
+            .iter()
+            .find(|r| plain(&r.se).starts_with("주당액면가액"));
+        for (year, text) in face.into_iter().flat_map(years) {
+            if let Some(face) = number(&text).filter(|v| *v > Decimal::ZERO) {
+                self.faces.entry(year).or_insert(face);
+            }
+        }
+    }
+
+    /// By how much a share of each year has been divided since then.
+    fn splits(&self) -> Vec<(i32, Decimal)> {
+        let Some((_, now)) = self.faces.last_key_value() else {
+            return Vec::new();
+        };
+        let by = self.faces.iter();
+        by.filter_map(|(year, face)| Some((*year, face.checked_div(*now)?)))
+            .collect()
+    }
+
+    /// Of the last four quarters that are known, or of the last year.
+    fn latest(&self, year: i32) -> Option<Decimal> {
+        let whole = self.of(year)?;
+        let (now, before) = self.so_far.unwrap_or_default();
+        whole
+            .checked_add(now.checked_sub(before)?)
+            .filter(|sum| !sum.is_sign_negative())
+    }
+
+    /// As after the splits since then.
+    fn of(&self, year: i32) -> Option<Decimal> {
+        let by = self.splits().into_iter().find(|(of, _)| *of == year);
+        let by = by.map_or(Decimal::ONE, |(_, by)| by);
+        let paid = self.paid.get(&year)?.checked_div(by)?;
+        Some(paid.round_dp(2).normalize())
+    }
 }
 
 /// The standard name of a figure, and the Korean ones for companies with names of their own.
@@ -683,7 +778,7 @@ fn correct(figures: &mut Figures, depreciation: Option<Decimal>) {
 }
 
 impl Reports {
-    fn statements(self, dividend_per_share: Option<Decimal>) -> Statements {
+    fn statements(self, shares: &Shares) -> Statements {
         let year = |rows, year: i32, amount: fn(&Row) -> Option<Decimal>| {
             figures(format!("{year}.12"), rows, amount)
         };
@@ -705,6 +800,7 @@ impl Reports {
             let year = figures.period.get(..4).and_then(|y| y.parse().ok());
             let noted = year.and_then(|y| self.annual_notes.depreciation(span(y, 1, 12)?));
             correct(figures, noted);
+            figures.dividend_per_share = year.and_then(|y| shares.of(y));
         }
         let mut annual = year(&self.annual, self.year, this);
         correct(
@@ -823,6 +919,7 @@ impl Reports {
             history.push(basis(end, &latest, net_debt(rows, this)));
         }
         let cash = cash_of(rows, this);
+        latest.dividend_per_share = shares.latest(self.year);
         Statements {
             currency: Currency::Krw,
             latest,
@@ -836,7 +933,8 @@ impl Reports {
             current_liabilities: level(&CURRENT_LIABILITIES),
             debt,
             cash,
-            dividend_per_share,
+            dividend_per_share: shares.latest(self.year),
+            splits: shares.splits(),
             shares: None,
             source: if self.whole {
                 "OpenDART 연결재무제표"
@@ -1058,7 +1156,7 @@ mod tests {
 
     #[test]
     fn the_last_four_quarters_are_joined_from_reports() {
-        let s = reports().statements(Some(dec!(361)));
+        let s = reports().statements(&Shares::default());
         // 1000 + 600 - 450
         assert_eq!(s.latest.operating_income, Some(dec!(1150)));
         assert_eq!(s.latest.net_income, Some(dec!(820)));
@@ -1089,7 +1187,7 @@ mod tests {
         {
             rows.retain(|r| r.account_nm != "감가상각비");
         }
-        let s = reports.statements(None);
+        let s = reports.statements(&Shares::default());
         assert_eq!(s.latest.ebitda, None);
         assert!(s.notes.iter().any(|n| n == UNKNOWN_EBITDA));
     }
@@ -1103,6 +1201,27 @@ mod tests {
             Some(Trouble::Empty)
         );
         assert!(matches!(parsed::<Item>(b"<html>"), Err(Trouble::Other(_))));
+    }
+
+    #[test]
+    fn a_share_of_an_earlier_year_counts_as_after_the_splits() {
+        let rows = |text: &str| -> Vec<Dividend> { serde_json::from_str(text).unwrap() };
+        let mut shares = Shares::default();
+        let newer = r#"[{"se":"주당액면가액(원)","stock_knd":"-","thstrm":"100","frmtrm":"100","lwfr":"500"},
+            {"se":"주당 현금배당금(원)","stock_knd":"보통주","thstrm":"1,668","frmtrm":"-","lwfr":"5,000"},
+            {"se":"주당 현금배당금(원)","stock_knd":"우선주","thstrm":"1,669","frmtrm":"1","lwfr":"1"}]"#;
+        shares.add(2025, &rows(newer), false);
+        assert_eq!(shares.of(2025), Some(dec!(1668)));
+        assert_eq!(shares.of(2024), Some(dec!(0)));
+        assert_eq!(shares.of(2023), Some(dec!(1000)));
+        assert_eq!(shares.of(2022), None);
+        assert_eq!(shares.splits()[0], (2023, dec!(5)));
+        assert_eq!(shares.latest(2025), Some(dec!(1668)));
+        shares.so_far = Some((dec!(5347), dec!(1102)));
+        assert_eq!(shares.latest(2025), Some(dec!(5913)));
+        let mut preferred = Shares::default();
+        preferred.add(2025, &rows(newer), true);
+        assert_eq!(preferred.of(2025), Some(dec!(1669)));
     }
 
     #[test]
@@ -1179,7 +1298,7 @@ mod tests {
                     billions(f.free_cash_flow),
                 );
             };
-            match dart.statements(code, today) {
+            match dart.statements(code, &Symbol::new(stock), today) {
                 Ok(s) => {
                     println!("== {stock} {} {:?}", s.source, s.as_of);
                     println!(

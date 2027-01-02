@@ -597,7 +597,7 @@ pub fn payouts(symbol: &Symbol) -> Option<Payouts> {
         let of = today.year() - ago;
         for (month, day) in [(12, 9), (9, 12), (6, 13), (3, 14)] {
             let day = if is_korean {
-                [31, 30][month as usize / 3 % 2]
+                if month % 9 == 3 { 31 } else { 30 }
             } else {
                 day
             };

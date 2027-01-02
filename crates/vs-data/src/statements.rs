@@ -24,6 +24,8 @@ pub struct Statements {
     pub debt: Option<Decimal>,
     pub cash: Option<Decimal>,
     pub dividend_per_share: Option<Decimal>,
+    /// By how much a Korean share of each year has been divided since then.
+    pub splits: Vec<(i32, Decimal)>,
     /// Of all classes together, as far as the company says.
     pub shares: Option<Decimal>,
     pub source: String,
@@ -186,6 +188,10 @@ impl Statements {
             return self;
         }
         self.is_depositary = true;
+        self.dividend_per_share = self
+            .dividend_per_share
+            .zip(shares)
+            .and_then(|(each, shares)| each.checked_mul(shares));
         for f in self
             .years
             .iter_mut()
@@ -263,6 +269,20 @@ pub fn shares(broker: Option<Decimal>, company: Option<Decimal>) -> Option<Decim
     }
 }
 
+/// What a share of today got in the last four quarters. The reports may be about one of before
+/// a split.
+pub fn dividend_now(s: &Statements, broker_shares: Option<Decimal>) -> Option<Decimal> {
+    let paid = s.dividend_per_share?;
+    let more = match s.is_depositary {
+        true => None,
+        false => divide(shares(broker_shares, s.shares), s.shares),
+    };
+    match more.filter(|more| *more > Decimal::new(14, 1)) {
+        Some(more) => divide(Some(paid), Some(more)),
+        None => Some(paid),
+    }
+}
+
 /// Puts a price on the statements.
 pub fn assess(
     s: &Statements,
@@ -278,7 +298,7 @@ pub fn assess(
     let latest = &s.latest;
     let enterprise_value = add(market_cap, subtract(s.debt, s.cash));
     let per = multiple(market_cap, latest.net_income);
-    let dividend_yield = match s.dividend_per_share {
+    let dividend_yield = match dividend_now(s, broker_shares) {
         Some(paid) => divide(Some(paid), Some(price)),
         None => divide(latest.dividends, market_cap),
     };
@@ -332,6 +352,33 @@ pub fn assess(
     }
 }
 
+/// Of a company that has told nothing.
+#[cfg(test)]
+pub fn empty() -> Statements {
+    Statements {
+        currency: Currency::Usd,
+        latest: Figures::default(),
+        years: Vec::new(),
+        quarters: Vec::new(),
+        history: Vec::new(),
+        equity: None,
+        assets: None,
+        liabilities: None,
+        current_assets: None,
+        current_liabilities: None,
+        debt: None,
+        cash: None,
+        dividend_per_share: None,
+        splits: Vec::new(),
+        shares: None,
+        source: String::new(),
+        as_of: None,
+        notes: Vec::new(),
+        is_behind: false,
+        is_depositary: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rust_decimal::dec;
@@ -362,6 +409,7 @@ mod tests {
             debt: Some(dec!(300)),
             cash: Some(dec!(100)),
             dividend_per_share: None,
+            splits: Vec::new(),
             shares: Some(dec!(100)),
             source: String::new(),
             as_of: None,

@@ -87,7 +87,9 @@ impl Research {
             | Command::DeleteDartKey
             | Command::SaveFundKey(_)
             | Command::DeleteFundKey
-            | Command::SetSecContact(_) => (true, false),
+            | Command::SetSecContact(_)
+            | Command::LoadPayouts(_)
+            | Command::LoadIncome(_) => (true, false),
             _ => (false, false),
         };
         if matches!(

@@ -59,7 +59,14 @@ const INTERNATIONAL: &str = "ifrs-full";
 
 /// International names for what goes by an American one here. The first that a company uses
 /// counts. All of them mean nearly the same.
+/// What a share got, by its international names.
+const ABROAD: [&str; 2] = [
+    "DividendsPaidOrdinarySharesPerShare",
+    "DividendsRecognisedAsDistributionsToOwnersPerShare",
+];
 const ALIASES: &[(&str, &str)] = &[
+    (ABROAD[0], "CommonStockDividendsPerShareDeclared"),
+    (ABROAD[1], "CommonStockDividendsPerShareDeclared"),
     ("Revenue", "Revenues"),
     ("RevenueFromContractsWithCustomers", "Revenues"),
     ("ProfitLossFromOperatingActivities", "OperatingIncomeLoss"),
@@ -514,6 +521,11 @@ const INVESTED: &[&str] = &[
     "PaymentsToAcquireProductiveAssets",
     "PaymentsToAcquireOtherPropertyPlantAndEquipment",
 ];
+/// What a share got. Unlike the sums that were paid, every quarter tells it alone.
+const PER_SHARE: &[&str] = &[
+    "CommonStockDividendsPerShareDeclared",
+    "CommonStockDividendsPerShareCashPaid",
+];
 const DIVIDENDS: &[&str] = &[
     "PaymentsOfDividendsCommonStock",
     "PaymentsOfOrdinaryDividends",
@@ -703,6 +715,7 @@ impl Book {
             interest: get(INTEREST),
             taxes: get(TAXES),
             dividends: get(DIVIDENDS),
+            dividend_per_share: get(PER_SHARE),
             buybacks: get(BUYBACKS),
             equity: self.equity(end),
             balance: self.balance(end),
@@ -722,8 +735,9 @@ impl Book {
     }
 
     /// The number of shares at each of these days, as after the splits since then. Ends
-    /// where a jump has no explanation, newest first.
-    fn share_counts(&self, ends: &[NaiveDate]) -> Vec<(NaiveDate, Decimal)> {
+    /// where a jump has no explanation, newest first. With by how much a share has been divided
+    /// since then.
+    fn share_counts(&self, ends: &[NaiveDate]) -> Vec<(NaiveDate, Decimal, Decimal)> {
         let count = |end: NaiveDate| {
             SHARES.iter().find_map(|name| {
                 let flows = self.series(name)?.flows.iter();
@@ -732,15 +746,15 @@ impl Book {
                 shortest.map(|(_, value)| *value)
             })
         };
-        let mut counts: Vec<(NaiveDate, Decimal)> = Vec::new();
+        let mut counts: Vec<(NaiveDate, Decimal, Decimal)> = Vec::new();
         let mut known = 0;
         let mut newer: Option<Decimal> = None;
         let mut factor = Decimal::ONE;
         for end in ends.iter().rev() {
             let Some(raw) = count(*end) else {
                 // The change within a quarter is small.
-                if let Some((_, value)) = counts.last() {
-                    counts.push((*end, *value));
+                if let Some((_, value, factor)) = counts.last() {
+                    counts.push((*end, *value, *factor));
                 }
                 continue;
             };
@@ -753,7 +767,7 @@ impl Book {
             let Some(value) = raw.checked_mul(factor) else {
                 break;
             };
-            counts.push((*end, value.round()));
+            counts.push((*end, value.round(), factor));
             known = counts.len();
         }
         // Nothing is known of what was before.
@@ -1110,7 +1124,14 @@ pub fn statements(
     let all = known.into_iter().chain(dei);
     let all = all.filter_map(|(name, mut concept)| {
         let units = &mut concept.units;
-        let facts = units.remove(&unit).or_else(|| units.remove("shares"))?;
+        let each = || {
+            let is_dividend = PER_SHARE.contains(&name.as_str()) || ABROAD.contains(&name.as_str());
+            is_dividend.then(|| format!("{unit}/shares"))
+        };
+        let facts = units
+            .remove(&unit)
+            .or_else(|| units.remove("shares"))
+            .or_else(|| units.remove(&each()?))?;
         Some((name, Series::new(&facts)))
     });
     let mut book = Book {
@@ -1270,20 +1291,35 @@ pub fn statements(
     let counts = book.share_counts(&all);
     let count = |end: NaiveDate| {
         let mut counts = counts.iter();
-        counts.find(|(at, _)| near(*at, end, 8)).map(|(_, n)| *n)
+        counts
+            .find(|(at, ..)| near(*at, end, 8))
+            .map(|(_, n, _)| *n)
+    };
+    // Without knowing of every split since then it can't be compared with now.
+    let each = |end: NaiveDate, told: Option<Decimal>, paid: Option<Decimal>| {
+        let split = counts.iter().find(|(at, ..)| near(*at, end, 8));
+        let told = told.or(paid.filter(Decimal::is_zero))?;
+        Some(told.checked_div(split?.2)?.round_dp(6).normalize())
     };
     let mut history = book.history(&past, count);
     // Without the number of shares an earlier price says nothing about the whole company.
-    if let Some((first, _)) = counts.last() {
+    if let Some((first, ..)) = counts.last() {
         history.retain(|basis| basis.end >= *first - Duration::days(8));
     }
     latest.shares = count(end);
+    let told = book.paid(PER_SHARE, end);
+    latest.dividend_per_share = match told {
+        Some(_) => each(end, told, None),
+        None if is_told => each(collected, book.paid(PER_SHARE, collected), latest.dividends),
+        None => each(end, None, latest.dividends),
+    };
     let of_period = |of: Period| {
-        let (book, count) = (&book, &count);
+        let (book, count, each) = (&book, &count, &each);
         move |end: NaiveDate| {
             let period = end.format("%Y.%m").to_string();
             let mut figures = book.figures(period, end, |names| book.at(names, end, of));
             figures.shares = count(end);
+            figures.dividend_per_share = each(end, figures.dividend_per_share, figures.dividends);
             figures
         }
     };
@@ -1314,6 +1350,7 @@ pub fn statements(
     if is_two_priced {
         notes.push("종류별로 가치가 다른 주식이 있어 주당 지표가 정확하지 않습니다.".into());
     }
+    let each_now = latest.dividend_per_share;
     let statements = Statements {
         currency: Currency::Usd,
         latest,
@@ -1330,7 +1367,8 @@ pub fn statements(
         current_liabilities: level("LiabilitiesCurrent"),
         debt,
         cash,
-        dividend_per_share: None,
+        dividend_per_share: each_now,
+        splits: Vec::new(),
         shares: if is_two_priced {
             None
         } else {

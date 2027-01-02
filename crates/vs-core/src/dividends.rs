@@ -6,7 +6,7 @@ use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use serde::{Deserialize, Serialize};
 
 use crate::research::{above_zero, growth, share};
-use crate::{Currency, Origin, Symbol};
+use crate::{Country, Currency, Origin, Symbol};
 
 /// What a company or a fund has paid for each share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,7 +125,14 @@ impl Payouts {
             let Some(usual) = near.iter().copied().max_by_key(often) else {
                 continue;
             };
-            if usual >= 4 && count > 0 && count.abs_diff(usual) == 1 && years[at].is_whole {
+            // Otherwise somebody has stopped to pay, or begun to do so more often.
+            let missing = (2 * usual).saturating_sub(count);
+            let is_beside =
+                |other: Option<usize>| other.and_then(|at| counts.get(at)) == Some(&missing);
+            let is_slip = count > 0
+                && count.abs_diff(usual) == 1
+                && (is_beside(at.checked_sub(1)) || is_beside(Some(at + 1)));
+            if usual >= 4 && is_slip && years[at].is_whole {
                 let whole = years[at].usual * Decimal::from(usual) / Decimal::from(count);
                 years[at].usual = whole.round_dp(6);
             }
@@ -137,7 +144,19 @@ impl Payouts {
         {
             begin.is_whole = false;
         }
+        // Korean companies decide in spring what December brings.
+        if let [.., before, last, now] = years.as_mut_slice()
+            && self.is_korean()
+            && last.count < before.count
+            && today < NaiveDate::from_ymd_opt(now.year, 4, 15).unwrap_or(today)
+        {
+            last.is_whole = false;
+        }
         years
+    }
+
+    fn is_korean(&self) -> bool {
+        self.symbol.country() == Country::Kr
     }
 
     /// How the last year that is over compares with those before it.
@@ -190,7 +209,12 @@ impl Payouts {
         const NEAR: i64 = 20;
         let known = self.paid.partition_point(|p| p.day <= today);
         let newest = self.paid[..known].last()?.day;
-        let passed = (newest + Duration::days(NEAR)).max(today) - Duration::days(365);
+        let passed = match self.is_korean() {
+            // The day may be over before anybody decides what it brings.
+            true => newest + Duration::days(NEAR),
+            false => (newest + Duration::days(NEAR)).max(today),
+        };
+        let passed = passed - Duration::days(365);
         let next = self.paid[..known].iter().find(|p| p.day > passed)?;
         // Who pays once a year and is late hasn't stopped yet.
         ((newest - next.day).num_days() < 365 && newest + Duration::days(400) > today)
@@ -429,6 +453,37 @@ mod tests {
     }
 
     #[test]
+    fn who_stops_within_a_year_has_paid_less() {
+        let mut all = quarterly(2022, &[dec!(1), dec!(1), dec!(1)]);
+        all.paid.pop();
+        let record = all.record(day("2025-06-01"));
+        assert_eq!(record.cut, Some((2024, dec!(-0.25))));
+        // Every month, and once a day later than usual.
+        let mut months = quarterly(2022, &[]);
+        for month in 0..60 {
+            let of = NaiveDate::from_ymd_opt(2022 + month / 12, month as u32 % 12 + 1, 3);
+            months.paid.push(Payout {
+                day: of.unwrap(),
+                paid_on: None,
+                amount: Decimal::ONE + Decimal::new(month.into(), 2),
+            });
+        }
+        months.paid[35].day = day("2025-01-01");
+        let years = months.years(day("2027-01-02"));
+        assert_eq!(years[4].usual, years[4].total);
+        assert_eq!(months.record(day("2027-01-02")).raised, 4);
+    }
+
+    #[test]
+    fn every_sample_pays_something() {
+        for stock in crate::sample::stocks() {
+            let found = crate::sample::payouts(&stock.symbol).unwrap();
+            assert!(found.paid.len() >= 12, "{}", stock.symbol);
+            assert!(crate::sample::yearly(&stock.symbol).unwrap().per_share > Decimal::ZERO);
+        }
+    }
+
+    #[test]
     fn a_raise_that_stays_is_not_a_single_payment() {
         let all = quarterly(2023, &[dec!(0.1), dec!(0.1), dec!(0.3), dec!(0.3)]);
         assert!((0..all.paid.len()).all(|i| !all.is_single(i)));
@@ -461,8 +516,15 @@ mod tests {
         assert_eq!(next("2028-06-01"), None);
         assert_eq!(all.announced(day("2027-01-02")), None);
         let mut korean = all.clone();
+        korean.symbol = Symbol::new("005930");
         korean.paid.last_mut().unwrap().paid_on = Some(day("2027-01-20"));
         let coming = korean.announced(day("2027-01-02")).unwrap();
         assert_eq!(coming.day, day("2026-12-01"));
+        // What the end of the year brings is only decided after it.
+        korean.paid.pop();
+        let winter = day("2027-01-02");
+        assert_eq!(korean.record(winter).last, Some(2025));
+        assert_eq!(korean.last_time(winter).unwrap().day, day("2025-12-01"));
+        assert_eq!(korean.record(day("2027-05-01")).last, Some(2026));
     }
 }

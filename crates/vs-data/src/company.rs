@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vs_core::{
     Command, Country, Event, Filing, Link, Origin, Payouts, Quote, Secret, Source, Stock, Symbol,
-    Tone, sample,
+    Tone, Yearly, sample,
 };
 
 use crate::census::Measured;
@@ -22,14 +22,14 @@ use crate::document;
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
 use crate::quarterly::{self, Told, What};
-use crate::statements::{Statements, assess};
+use crate::statements::{self, Statements, assess};
 use crate::{Emit, Input, Settings, economy, fund, sec};
 
 const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
 const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Goes up when more is made of the reports, as what was kept lacks it.
-const REPORTS: u32 = 4;
+const REPORTS: u32 = 5;
 const FOREVER: Duration = Duration::MAX;
 const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
@@ -42,6 +42,8 @@ const ETF: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";
 const NO_FUND_KEY: &str = "ETF는 기업이 아니라서 재무제표가 없습니다. 분배율을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.";
 const NO_FUND: &str =
     "ETF는 기업이 아니라서 재무제표가 없고, Tiingo에는 이 ETF의 분배금 자료가 없습니다.";
+const NO_PAY_KEY: &str = "배당락일과 지난 배당금을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.";
+const NO_PAY: &str = "Tiingo에 이 종목의 배당 기록이 없습니다.";
 const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
 
 /// Files that can be thrown away at any time.
@@ -179,6 +181,11 @@ struct Desk<'a> {
     others: Option<Sender<Input>>,
     /// What funds pay, or why that isn't known.
     funds: HashMap<Symbol, (Instant, Result<Payouts, String>)>,
+    /// Of the stock whose deeper page is open, until it is left.
+    paying: Option<(Symbol, bool)>,
+    /// What an account owns, as long as somebody looks at its dividends.
+    owned: Vec<Symbol>,
+    yearly: HashMap<Symbol, Result<Yearly, String>>,
     filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
     american: HashMap<Symbol, (Instant, American)>,
     /// The stock and price on screen.
@@ -235,6 +242,9 @@ impl<'a> Desk<'a> {
             companies: None,
             statements: HashMap::new(),
             funds: HashMap::new(),
+            paying: None,
+            owned: Vec::new(),
+            yearly: HashMap::new(),
             filings: HashMap::new(),
             american: HashMap::new(),
             shown: None,
@@ -274,6 +284,19 @@ impl Desk<'_> {
                 self.funds
                     .retain(|_, (at, found)| found.is_ok() || is_fresh(at));
                 self.shown = None;
+                self.pay_again();
+            }
+            Input::Command(Command::LoadPayouts(symbol)) => {
+                if symbol.is_none() {
+                    self.tell(Event::Payouts(None));
+                }
+                self.paying = symbol.map(|symbol| (symbol, false));
+            }
+            Input::Command(Command::LoadIncome(owned)) => {
+                // Nothing of Tiingo stays when nobody looks at it any more.
+                self.yearly.retain(|symbol, _| owned.contains(symbol));
+                self.owned = owned;
+                self.tell(Event::Yearly(self.yearly.clone()));
             }
             Input::Command(Command::SaveDartKey(key)) => self.save_key(key),
             Input::Command(Command::DeleteDartKey) => {
@@ -347,6 +370,15 @@ impl Desk<'_> {
     fn forget_funds(&mut self) {
         self.funds.clear();
         self.shown = None;
+        self.pay_again();
+    }
+
+    /// What failed before may work now.
+    fn pay_again(&mut self) {
+        self.yearly.retain(|_, found| found.is_ok());
+        if let Some((_, is_told)) = &mut self.paying {
+            *is_told = false;
+        }
     }
 
     fn save_fund_key(&mut self, key: Secret) {
@@ -379,13 +411,18 @@ impl Desk<'_> {
         if symbol.country() != Country::Us {
             return Err(ETF.into());
         }
-        let key = self.settings.fund_key.as_ref().ok_or(NO_FUND_KEY)?;
+        self.ask_tiingo(symbol, NO_FUND_KEY, NO_FUND)
+    }
+
+    /// `missing` says what to do without a token, and `none` that there is nothing.
+    fn ask_tiingo(&self, symbol: &Symbol, missing: &str, none: &str) -> Result<Payouts, String> {
+        let key = self.settings.fund_key.as_ref().ok_or(missing)?;
         match fund::load(&self.http, key, symbol, now().date_naive()) {
             Ok(fund) => {
                 self.link(Source::Tiingo, Link::Connected);
                 Ok(fund)
             }
-            Err(fund::Trouble::Empty) => Err(NO_FUND.into()),
+            Err(fund::Trouble::Empty) => Err(none.into()),
             Err(fund::Trouble::Key(why)) => {
                 self.link(Source::Tiingo, Link::Failed(why.clone()));
                 Err(why)
@@ -692,7 +729,7 @@ impl Desk<'_> {
         let statements = match symbol.country() {
             Country::Kr => {
                 let today = now().date_naive();
-                self.with_dart(symbol, |dart, code| dart.statements(code, today))?
+                self.with_dart(symbol, |dart, code| dart.statements(code, symbol, today))?
             }
             Country::Us => self.american_statements(symbol)?,
         };
@@ -767,19 +804,7 @@ impl Desk<'_> {
         ));
     }
 
-    fn show_figures(&mut self, symbol: &Symbol) {
-        let quote = self.quotes.get(symbol).cloned();
-        let price = quote.as_ref().map(|q| q.price);
-        self.shown = Some((symbol.clone(), price, Instant::now()));
-        // A made-up price on real earnings would look real and be wrong.
-        if self.is_sample(symbol)
-            && let Some(sample) = sample::fundamentals(symbol)
-        {
-            return self.tell(Event::Fundamentals(Box::new(sample)));
-        }
-        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
-            return self.show_fund(symbol);
-        }
+    fn renew_statements(&mut self, symbol: &Symbol) {
         let is_fresh = |(at, found): &(Instant, Result<Statements, String>)| {
             let lasts = if is_whole(found) {
                 STATEMENTS_LAST
@@ -800,6 +825,27 @@ impl Desk<'_> {
             self.statements
                 .insert(symbol.clone(), (Instant::now(), found));
         }
+    }
+
+    fn statements_of(&mut self, symbol: &Symbol) -> Result<Statements, String> {
+        self.renew_statements(symbol);
+        self.statements[symbol].1.clone()
+    }
+
+    fn show_figures(&mut self, symbol: &Symbol) {
+        let quote = self.quotes.get(symbol).cloned();
+        let price = quote.as_ref().map(|q| q.price);
+        self.shown = Some((symbol.clone(), price, Instant::now()));
+        // A made-up price on real earnings would look real and be wrong.
+        if self.is_sample(symbol)
+            && let Some(sample) = sample::fundamentals(symbol)
+        {
+            return self.tell(Event::Fundamentals(Box::new(sample)));
+        }
+        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+            return self.show_fund(symbol);
+        }
+        self.renew_statements(symbol);
         let shares = self.stocks.get(symbol).and_then(|s| s.shares_outstanding);
         match (&self.statements[symbol].1, quote) {
             (Ok(statements), Some(quote)) => {
@@ -810,6 +856,125 @@ impl Desk<'_> {
             // The price is on its way.
             (Ok(_), None) => self.shown = None,
         }
+    }
+
+    /// What the announcements of a Korean company say, or the prices of Tiingo.
+    fn load_payouts(&mut self, symbol: &Symbol) -> Result<Payouts, String> {
+        if self.is_sample(symbol)
+            && let Some(sample) = sample::payouts(symbol)
+        {
+            return Ok(sample);
+        }
+        if symbol.country() == Country::Us {
+            return self.ask_tiingo(symbol, NO_PAY_KEY, NO_PAY);
+        }
+        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+            return Err(ETF.into());
+        }
+        let name = format!("payouts-{symbol}");
+        if let Some(found) = self.cache.get(&name, STATEMENTS_LAST) {
+            return Ok(found);
+        }
+        // Without the figures nobody knows of a split, and there is no other trouble.
+        let splits = self.statements_of(symbol).map_or(Vec::new(), |s| s.splits);
+        let (cache, today) = (self.cache.clone(), now().date_naive());
+        let found = self.with_dart(symbol, |dart, code| {
+            dart.payouts(code, symbol, today, &splits, |number, ask| {
+                let name = format!("dart-decision-{number}");
+                cache.get(&name, FOREVER).or_else(|| {
+                    let decision = ask()?;
+                    cache.put(&name, &decision);
+                    Some(decision)
+                })
+            })
+        })?;
+        self.cache.put(&name, &found);
+        Ok(found)
+    }
+
+    /// What a share gets in a year: of companies from their reports, and only of funds from
+    /// Tiingo, as its free plan doesn't answer often.
+    fn load_yearly(&mut self, symbol: &Symbol) -> Result<Yearly, String> {
+        if self.is_sample(symbol)
+            && let Some(sample) = sample::yearly(symbol)
+        {
+            return Ok(sample);
+        }
+        let today = now().date_naive();
+        let of_payouts = |found: &Payouts| {
+            let paid = found.year(today)?;
+            Some(Yearly {
+                per_share: paid.iter().map(|p| p.amount).sum(),
+                until: today,
+                source: found.source.clone(),
+                origin: found.origin,
+            })
+        };
+        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+            if symbol.country() != Country::Us {
+                return Err("국내 ETF의 분배금은 아직 받을 곳이 없습니다.".into());
+            }
+            let found = self.ask_tiingo(symbol, NO_FUND_KEY, NO_FUND)?;
+            return of_payouts(&found).ok_or("기록이 1년이 안 됩니다.".into());
+        }
+        if symbol.country() == Country::Kr
+            && let Some(yearly) = self.load_payouts(symbol).ok().as_ref().and_then(of_payouts)
+        {
+            return Ok(yearly);
+        }
+        let shares = self.stocks.get(symbol).and_then(|s| s.shares_outstanding);
+        let statements = self.statements_of(symbol)?;
+        let per_share = match yearly_of(&statements, shares) {
+            Some((per_share, true)) => Some(per_share),
+            // The sum that was paid is less exact, and some don't tell even that.
+            other => {
+                let found = self.ask_tiingo(symbol, NO_PAY_KEY, NO_PAY);
+                if let Some(yearly) = found.ok().as_ref().and_then(of_payouts) {
+                    return Ok(yearly);
+                }
+                other.map(|(per_share, _)| per_share)
+            }
+        };
+        Ok(Yearly {
+            per_share: per_share.ok_or("공시에서 배당을 찾지 못했습니다.")?,
+            until: statements.as_of.unwrap_or(today),
+            source: statements.source,
+            origin: Origin::Live,
+        })
+    }
+
+    /// What somebody waits for. One at a time, as they may open another stock meanwhile.
+    fn work_on_payouts(&mut self) {
+        if let Some((symbol, false)) = self.paying.clone()
+            && self.is_known(&symbol)
+        {
+            let found = self.load_payouts(&symbol).map(Box::new);
+            self.tell(Event::Payouts(Some((symbol.clone(), found))));
+            self.paying = Some((symbol, true));
+            return;
+        }
+        let missing = self.owned.iter().find(|s| !self.yearly.contains_key(*s));
+        if let Some(symbol) = missing.cloned()
+            && self.is_known(&symbol)
+        {
+            let found = self.load_yearly(&symbol);
+            self.yearly.insert(symbol, found);
+            self.tell(Event::Yearly(self.yearly.clone()));
+        }
+    }
+
+    /// Whether it is a fund, and whether its price is a sample, is only known from the broker.
+    fn is_known(&self, symbol: &Symbol) -> bool {
+        self.stocks.contains_key(symbol) && self.quotes.contains_key(symbol)
+    }
+
+    fn is_waited_for(&self) -> bool {
+        let is_paying = self.paying.as_ref();
+        is_paying.is_some_and(|(symbol, is_told)| !is_told && self.is_known(symbol))
+            || self
+                .owned
+                .iter()
+                .any(|s| !self.yearly.contains_key(s) && self.is_known(s))
     }
 
     /// Shows what is missing or out of date.
@@ -876,7 +1041,11 @@ pub fn run(settings: Settings, inbox: &Receiver<Input>, others: &Sender<Input>, 
     desk.link(Source::Sec, Link::Connecting);
     let _ = desk.ask_sec::<serde::de::IgnoredAny>("submissions/CIK0000320193.json");
     loop {
-        match inbox.recv_timeout(Duration::from_secs(1)) {
+        let wait = match desk.is_waited_for() {
+            true => Duration::ZERO,
+            false => Duration::from_secs(1),
+        };
+        match inbox.recv_timeout(wait) {
             Ok(input) => desk.take(input),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -886,7 +1055,27 @@ pub fn run(settings: Settings, inbox: &Receiver<Input>, others: &Sender<Input>, 
             desk.take(input);
         }
         desk.work();
+        desk.work_on_payouts();
     }
+}
+
+/// What a share got in the last four quarters, by the reports, and whether they tell it or only
+/// the sum for all shares.
+fn yearly_of(s: &Statements, broker_shares: Option<Decimal>) -> Option<(Decimal, bool)> {
+    if let Some(paid) = statements::dividend_now(s, broker_shares) {
+        return Some((paid.round_dp(4).normalize(), true));
+    }
+    let paid = s.latest.dividends?;
+    if paid.is_zero() {
+        return Some((paid, true));
+    }
+    // Of a receipt only the reports know how many there are.
+    let shares = match s.is_depositary {
+        true => s.shares,
+        false => statements::shares(broker_shares, s.shares),
+    };
+    let each = paid.checked_div(shares?)?;
+    Some((each.round_dp(4).normalize(), false))
 }
 
 #[cfg(test)]
@@ -905,6 +1094,156 @@ mod tests {
         forget_old_funds(&dir);
         assert!(cache.age("fund-SCHD").is_none());
         assert!(cache.age("filings-KO").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_stocks_pay_is_gone_once_nobody_looks_at_it() {
+        let dir = std::env::temp_dir().join(format!("value-scope-look-{}", std::process::id()));
+        let told = Arc::new(Mutex::new(vs_core::Store::default()));
+        let heard = told.clone();
+        let emit: Emit = Arc::new(move |event| {
+            heard.lock().unwrap().apply(event);
+        });
+        let settings = Settings {
+            dir: dir.clone(),
+            dart_key: None,
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
+        };
+        let mut desk = Desk::new(settings, &emit);
+        let (ko, korean) = (Symbol::new("KO"), Symbol::new("005930"));
+        let do_it = |desk: &mut Desk, command| desk.take(Input::Command(command));
+        do_it(&mut desk, Command::LoadPayouts(Some(ko.clone())));
+        do_it(
+            &mut desk,
+            Command::LoadIncome(vec![ko.clone(), korean.clone()]),
+        );
+        // Nobody knows yet whether it is a fund.
+        desk.work_on_payouts();
+        assert!(!desk.is_waited_for() && told.lock().unwrap().payouts.is_none());
+        for symbol in [&ko, &korean] {
+            desk.take(Input::Seen(Event::Stock(sample::stock(symbol).unwrap())));
+            desk.take(Input::Seen(Event::Quote(sample::quote(symbol).unwrap())));
+        }
+        while desk.is_waited_for() {
+            desk.work_on_payouts();
+        }
+        {
+            let store = told.lock().unwrap();
+            let (of, found) = store.payouts.as_ref().unwrap();
+            assert!(*of == ko && found.is_ok());
+            assert!(store.yearly.len() == 2 && store.yearly.values().all(Result::is_ok));
+        }
+        do_it(&mut desk, Command::LoadPayouts(None));
+        do_it(&mut desk, Command::LoadIncome(Vec::new()));
+        desk.work_on_payouts();
+        let store = told.lock().unwrap();
+        assert!(store.payouts.is_none() && store.yearly.is_empty() && desk.yearly.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_share_of_a_company_gets_its_part_of_what_was_paid() {
+        let mut s = Statements {
+            latest: vs_core::Figures {
+                dividends: Some(Decimal::from(300)),
+                ..Default::default()
+            },
+            shares: Some(Decimal::from(100)),
+            ..crate::statements::empty()
+        };
+        let of =
+            |s: &Statements, shares: i64| yearly_of(s, Some(shares.into())).map(|(each, _)| each);
+        assert_eq!(of(&s, 100), Some(Decimal::from(3)));
+        // The broker knows one of two classes.
+        assert_eq!(of(&s, 50), Some(Decimal::from(3)));
+        s.dividend_per_share = Some(Decimal::from(4));
+        assert_eq!(of(&s, 100), Some(Decimal::from(4)));
+        s = Statements {
+            dividend_per_share: None,
+            latest: Default::default(),
+            ..s
+        };
+        assert_eq!(of(&s, 100), None);
+        s.latest.dividends = Some(Decimal::ZERO);
+        assert_eq!(of(&s, 100), Some(Decimal::ZERO));
+    }
+
+    /// `VS_SEC_CONTACT=… VS_DART_KEY=… VS_FUND_KEY=… VS_STOCKS="KO SCHD 005930" cargo test -p vs-data real_payouts -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the internet"]
+    fn real_payouts_look_right() {
+        let var = |name| std::env::var(name).unwrap();
+        let key = |name| std::env::var(name).ok().map(|k| Secret(k.trim().into()));
+        let dir = std::env::temp_dir().join(format!("value-scope-pay-{}", std::process::id()));
+        let emit: Emit = Arc::new(|_| {});
+        let mut desk = Desk::new(
+            Settings {
+                dir: dir.clone(),
+                dart_key: key("VS_DART_KEY"),
+                fund_key: key("VS_FUND_KEY"),
+                keep_key: Box::new(|_, _| Ok(())),
+            },
+            &emit,
+        );
+        desk.kept.sec_contact = var("VS_SEC_CONTACT");
+        let funds = ["SCHD", "TFLO", "JEPI", "QQQ"];
+        let today = now().date_naive();
+        for symbol in var("VS_STOCKS").split(' ').map(Symbol::new) {
+            let started = Instant::now();
+            let stock = Stock {
+                symbol: symbol.clone(),
+                name: symbol.to_string(),
+                market: String::new(),
+                currency: symbol.country().currency(),
+                shares_outstanding: None,
+                is_etf: funds.contains(&symbol.as_str()),
+            };
+            desk.stocks.insert(symbol.clone(), stock);
+            let quote = sample::quote(&Symbol::new("KO")).unwrap();
+            let origin = Origin::Live;
+            desk.quotes
+                .insert(symbol.clone(), Quote { origin, ..quote });
+            println!("\n{symbol} yearly {:?}", desk.load_yearly(&symbol));
+            if let Ok(s) = desk.statements_of(&symbol) {
+                let each = |f: &vs_core::Figures| (f.period.clone(), f.dividend_per_share);
+                println!("  years {:?}", s.years.iter().map(each).collect::<Vec<_>>());
+                println!(
+                    "  quarters {:?}",
+                    s.quarters.iter().map(each).collect::<Vec<_>>()
+                );
+                println!(
+                    "  latest {:?} splits {:?}",
+                    s.latest.dividend_per_share, s.splits
+                );
+            }
+            match desk.load_payouts(&symbol) {
+                Ok(all) => {
+                    println!("  since {} {} payments", all.since, all.paid.len());
+                    for year in all.years(today) {
+                        print!(
+                            " {}:{}/{}x{}{}",
+                            year.year,
+                            year.total,
+                            year.usual,
+                            year.count,
+                            if year.is_whole { "" } else { "?" }
+                        );
+                    }
+                    println!("\n  {:?}", all.record(today));
+                    println!("  coming {:?}", all.announced(today));
+                    println!("  a year ago {:?}", all.last_time(today));
+                    let single = (0..all.paid.len()).filter(|i| all.is_single(*i));
+                    let single: Vec<_> = single
+                        .map(|i| (all.paid[i].day, all.paid[i].amount))
+                        .collect();
+                    println!("  single {single:?}");
+                }
+                Err(why) => println!("  {why}"),
+            }
+            println!("  {:?}", started.elapsed());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

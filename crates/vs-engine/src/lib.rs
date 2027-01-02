@@ -110,6 +110,7 @@ impl Service for Engine {
                 | Command::SaveFundKey(_)
                 | Command::DeleteFundKey
                 | Command::SetSecContact(_)
+                | Command::LoadPayouts(_)
         ) {
             (self.trade)(command);
         }

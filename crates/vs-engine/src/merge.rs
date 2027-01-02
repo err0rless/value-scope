@@ -44,6 +44,8 @@ impl Merge {
             Event::News(_)
             | Event::Fundamentals(_)
             | Event::Fund(_)
+            | Event::Payouts(_)
+            | Event::Yearly(_)
             | Event::NoFundamentals(..) => Vec::new(),
             other => vec![other],
         }

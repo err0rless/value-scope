@@ -55,10 +55,7 @@ const LEVELS: &[&str] = &[
 ];
 
 /// What a share got. Unlike the sums that were paid, every quarter tells it alone.
-const PER_SHARE: &[&str] = &[
-    "CommonStockDividendsPerShareDeclared",
-    "CommonStockDividendsPerShareCashPaid",
-];
+use super::PER_SHARE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Quarter(i32);

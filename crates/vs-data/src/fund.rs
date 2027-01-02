@@ -1,5 +1,5 @@
-//! What American funds pay, from the daily prices of Tiingo. A fund files no figures that the
-//! SEC collects, and the broker doesn't say it either.
+//! What American stocks and funds pay, from the daily prices of Tiingo. A fund files no figures
+//! that the SEC collects, and the broker doesn't say it either.
 
 use chrono::{Duration, NaiveDate};
 use rust_decimal::Decimal;
@@ -10,8 +10,8 @@ use vs_core::{Origin, Payout, Payouts, Secret, Symbol};
 use crate::http::{Failure, Http, agent};
 
 const BASE: &str = "https://api.tiingo.com/tiingo/daily";
-/// The chart goes back five years, and its first day needs the year before.
-const DAYS: i64 = 6 * 366;
+/// Some have raised it for longer than that, but this is half a megabyte already.
+const DAYS: i64 = 30 * 366;
 
 const NO_TOKEN: &str = "Tiingo가 토큰을 받아들이지 않았습니다. 토큰을 다시 확인해 주세요.";
 
@@ -56,6 +56,13 @@ fn one() -> f64 {
 
 fn above_zero(value: f64) -> Option<Decimal> {
     Decimal::from_f64(value).filter(|v| *v > Decimal::ZERO)
+}
+
+/// Some dividends from abroad are there twice, a day or a weekend apart, once without a tax.
+fn is_same(one: &Payout, next: &Payout) -> bool {
+    let like = one.amount.checked_div(next.amount);
+    let like = like.is_some_and(|by| by > Decimal::new(6, 1) && by < Decimal::new(16, 1));
+    (next.day - one.day).num_days() <= 3 && like
 }
 
 /// It goes into a header, so nothing else may be in it.
@@ -114,6 +121,14 @@ fn read(symbol: &Symbol, bytes: &[u8]) -> Result<Payouts, Trouble> {
         }
     }
     paid.reverse();
+    paid.dedup_by(|next, last| {
+        let is_twice = is_same(last, next);
+        if is_twice {
+            // The later one is what the company told.
+            std::mem::swap(last, next);
+        }
+        is_twice
+    });
     Ok(Payouts {
         symbol: symbol.clone(),
         since,
@@ -147,6 +162,19 @@ mod tests {
             read(&Symbol::new("X"), words),
             Err(Trouble::Other(_))
         ));
+    }
+
+    #[test]
+    fn what_is_there_twice_counts_once() {
+        let text = r#"[
+            {"date":"2025-02-10T00:00:00.000Z","divCash":1.347686,"splitFactor":1.0},
+            {"date":"2025-02-11T00:00:00.000Z","divCash":1.570464,"splitFactor":1.0},
+            {"date":"2025-04-25T00:00:00.000Z","divCash":1.631409,"splitFactor":1.0},
+            {"date":"2025-04-28T00:00:00.000Z","divCash":2.090608,"splitFactor":1.0},
+            {"date":"2025-04-29T00:00:00.000Z","divCash":15.0,"splitFactor":1.0}]"#;
+        let found = read(&Symbol::new("ASML"), text.as_bytes()).unwrap();
+        let amounts: Vec<Decimal> = found.paid.iter().map(|p| p.amount).collect();
+        assert_eq!(amounts, [dec!(1.570464), dec!(2.090608), dec!(15)]);
     }
 
     #[test]

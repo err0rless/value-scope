@@ -5,7 +5,7 @@
 | Quotes, charts, order book, rankings, indices, holdings, orders | [Toss Securities Open API](https://developers.tossinvest.com) | Client id and secret of the user, and their public IP address on the list of allowed ones |
 | Korean filings and financial statements | [OpenDART](https://opendart.fss.or.kr) | Free key of the user |
 | American filings and financial statements | [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | None |
-| What American ETFs pay | [Tiingo](https://www.tiingo.com/documentation/end-of-day) | Free token of the user |
+| What American stocks and ETFs pay, payment by payment | [Tiingo](https://www.tiingo.com/documentation/end-of-day) | Free token of the user |
 | Exchange rates by day | [European Central Bank](https://data.ecb.europa.eu) | None |
 | Exchange rates by the minute | [Coinbase](https://docs.cdp.coinbase.com/coinbase-app/track-apis/exchange-rates) | None |
 | American yields | [US Treasury](https://home.treasury.gov) | None |
@@ -28,7 +28,7 @@ done
 
 - Ratios with earnings use the last four quarters: this year so far, plus the last business year, minus the same part of it. EBITDA is operating income plus depreciation as reported. If a company doesn't report depreciation, it stays empty and a note says so. Nothing is estimated.
 - Earlier PER, PBR, EV/EBITDA and dividend yields use what was known on that day: a report counts from 45 days after the last day it covers. The number of shares is the one of that time, as after later splits, and the price is the one of the daily candles, which are as after splits, too. If the number of shares jumps in a way that no split explains, the history starts after that. OpenDART only gives business years and no number of shares, so Korean history uses the shares of today. Where a report leaves out what is borrowed, the cash, the depreciation or the dividend, the one before it counts for up to a year.
-- An ETF files no statements that the SEC collects as data, and Toss tells no dividends, so `fund.rs` reads the payments of six years from the daily prices of Tiingo, whenever an ETF is opened. Payments are as after later splits. The yield is what one share got within a year, before taxes, against the price. Payment days move by some days a year, so `Fund::year` looks back 385 days and drops what comes again after 360. A fund with less than a year of history has no yield. Korean ETFs have no source yet.
+- An ETF files no statements that the SEC collects as data, and Toss tells no dividends, so `fund.rs` reads the payments of thirty years from the daily prices of Tiingo, whenever an ETF is opened. Payments are as after later splits. The yield is what one share got within a year, before taxes, against the price. Payment days move by some days a year, so `Fund::year` looks back 385 days and drops what comes again after 360. A fund with less than a year of history has no yield. Korean ETFs have no source yet.
 - Up to five years of daily candles are read once a day, for the open stock after its chart is there, and for the funds and what is held one by one when nothing else is due.
 - Each year and quarter has the balance sheet of its last day. Korean reports give quarters of this year only. What a page for people leaves out, such as the debt between two annual reports of ASML, is unknown and never zero; for earlier prices the debt of the report before it counts.
 - Cash includes short-term investments, as far as the balance sheet names them under a known name. Otherwise a note says so.
@@ -46,6 +46,17 @@ done
 - Companies from abroad report in their own currency, often under IFRS names (`ALIASES` in `sec.rs`). Their figures become dollars at the rate of today, one for all years, so that growth stays the one they tell. What earlier prices are measured against uses the average rate of the month, from the European Central Bank. It has none for the Taiwan dollar, so there is no such history for TSMC.
 - A depositary share may stand for several shares. The ratio comes from the annual report, or from `RECEIPTS` where only its text tells. Without it there is no market value and nothing per share.
 - Most of them file figures for machines once a year only, so their ratios use the last business year. Shell and Arm also file quarters.
+
+## Dividends
+
+`vs-core/src/dividends.rs` works out what a list of payments says: `Payouts::years`, `record`, `announced` and `last_time`.
+
+- **America**: each payment with its ex-dividend day comes from Tiingo, when `상세` of a stock is opened (`Command::LoadPayouts`). Some dividends from abroad are there twice, a day or a weekend apart and one of them without a tax, so only the later one counts. Tiingo tells nothing in advance, so the next payment is only looked up a year before (`last_time`), and the screen has to say so.
+- **Korea**: `dart/payouts.rs` reads the announcements `현금ㆍ현물배당결정` of three years, with the record day and the day of payment. Each is kept in `cache/dart-decision-…`. A correction takes the place of the first one. The sums of six years come from two calls of `alotMatter`, which also tells the face value: when it falls, the share was split. What December brings is decided in spring, so until the middle of April a year with fewer payments than the one before isn't over. Codes that don't end in 0 are preferred shares and get what those get.
+- Without a token or for the years before, `Figures::dividend_per_share` tells what the reports say for each business year, as after later splits. It is unknown where a jump in the number of shares has no explanation.
+- Years are compared by `PaidYear::usual`. It leaves out a payment that is far above those around it and doesn't come again (`is_single`), and evens out a payment day that slips from December to January. Dividends of companies from abroad are in dollars of their day, so they also move with the exchange rate.
+- The dividend yield of a company is what a share got in the last four quarters, if the reports tell it, and otherwise the sum that was paid against the market value.
+- **The account** (`Command::LoadIncome`): what has arrived comes from `/api/v1/transactions` of Toss, all pages of the type `DIVIDEND`. It is only in memory and asked for every ten minutes at most. Toss may tell no tax for American dividends, and nothing is worked out in its place. What is owned pays in a year what it paid in the last one: from reports for companies, from announcements for Korean ones, and from Tiingo for American ETFs and for companies whose reports don't say it for a share.
 
 ## Figures of all companies
 
@@ -86,6 +97,6 @@ To check everything without the broker: `VS_SEC_CONTACT=… VS_DART_KEY=… VS_S
 ## Terms
 
 - Data from Toss may only be used for the user's own trading. It must not be passed on to anyone, not even for free. The app has no feature to export or share it.
-- Tiingo gives its free plan for personal use only and forbids passing data on to others. So each user has a token of their own. [Its terms](https://www.tiingo.com/tos) forbid the free plan to store anything (1.6), so what funds pay is never in a file and only the last one opened is in memory. They allow every plan to ask an AI about the data (1.7 b) if its provider doesn't train on it, and make the user responsible for that. So the assistant reads the payments only after the user has confirmed it for that tool (`AiSettings::untrained`), which is off at first. The plan allows 50 requests an hour and 500 tickers a month.
+- Tiingo gives its free plan for personal use only and forbids passing data on to others. So each user has a token of their own. [Its terms](https://www.tiingo.com/tos) forbid the free plan to store anything (1.6), so what stocks and funds pay is never in a file, and it leaves the memory with the page that shows it: `LoadPayouts(None)` and `LoadIncome` without stocks say that nobody looks any more. They allow every plan to ask an AI about the data (1.7 b) if its provider doesn't train on it, and make the user responsible for that. So the assistant reads the payments only after the user has confirmed it for that tool (`AiSettings::untrained`), which is off at first. The plan allows 50 requests an hour and 500 tickers a month.
 - News shows the title, the publisher and a link. Articles open in the browser, and their full text isn't stored.
 - Requests name the app, never the user. The SEC asks for a contact address; it is only sent if the user enters one in the settings. Without it, `www.sec.gov` may refuse requests. That refusal is respected, not worked around.
