@@ -11,6 +11,7 @@ pub mod logo;
 mod platform;
 mod theme;
 mod ui;
+mod wordmark;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};

@@ -14,7 +14,6 @@ use vs_core::{
 use super::{Act, Cx, Dialog, Page, ai, is_entered, trade};
 use crate::choices::Appearance;
 use crate::format::{self, own};
-use crate::logo;
 use crate::theme;
 use crate::ui::chrome;
 use crate::ui::icons::{Icon, paint_icon};
@@ -26,6 +25,7 @@ use crate::ui::text;
 use crate::ui::widgets::{
     Button, Choice, Emphasis, Field, more, segmented, slide_to_confirm, switch, whole_on_hover,
 };
+use crate::{logo, wordmark};
 
 const TOSS_GUIDE: &str = "https://developers.tossinvest.com";
 const DART_GUIDE: &str = "https://opendart.fss.or.kr/uss/umt/EgovMberInsertView.do";
@@ -127,35 +127,70 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
 }
 
 /// The logo, and beside it the name of the app with its version and whether there is a newer one.
+/// All of it stands between the upper and the lower end of the V in the logo.
 fn version(ui: &mut Ui, cx: &mut Cx) {
     const LOGO: f32 = 96.0;
-    const GAP: f32 = 22.0;
-    const NAME: &str = concat!("ValueScope ", env!("CARGO_PKG_VERSION"));
+    /// Where the name begins, and where the version does.
+    const NAME: f32 = 118.0;
+    const VERSION: f32 = 293.0;
+    /// Makes the digits as high as the small letters of the name.
+    const DIGITS: f32 = 43.8;
+    /// The middle of the line below, which stands on the second line of the name.
+    const LINE: f32 = 78.0;
+    const SPOKEN: &str = concat!("ValueScope ", env!("CARGO_PKG_VERSION"));
     let size = vec2(ui.available_width(), LOGO);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, NAME));
-    let has_updates = cx.store.update != Update::Off;
-    // Exactly as many pixels as the screen has there, so nothing blurs it.
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, SPOKEN));
     let scale = ui.pixels_per_point();
-    let pixels = (LOGO * scale).round() as usize;
-    let corner = (rect.min * scale).round() / scale;
-    let place = Rect::from_min_size(corner, eframe::egui::Vec2::splat(pixels as f32 / scale));
+    let logo = picture(ui, "logo", |scale| {
+        let pixels = (LOGO * scale).round() as usize;
+        ColorImage::from_rgba_unmultiplied([pixels; 2], &logo::paint(pixels))
+    });
+    let name = picture(ui, "wordmark", |scale| {
+        let (size, shades) = wordmark::paint(scale);
+        let pixels = shades.into_iter().map(Color32::from_white_alpha).collect();
+        ColorImage::new(size, pixels)
+    });
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    let logo = logo_of(ui, pixels);
-    ui.painter().image(logo.id(), place, whole, Color32::WHITE);
-    let left = place.right() + GAP;
-    let middle = place.center().y;
-    let at = pos2(left, if has_updates { middle - 20.0 } else { middle });
-    let font = theme::semibold(40.0);
-    text::paint(ui, at, Align2::LEFT_CENTER, NAME, font, theme::text());
-    if has_updates {
-        let row = Rect::from_min_max(pos2(left, middle + 11.0), rect.max);
-        let layout = Layout::left_to_right(eframe::egui::Align::Center);
-        ui.scope_builder(UiBuilder::new().max_rect(row).layout(layout), |ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            update(ui, cx);
-        });
+    for (picture, left, tint) in [(logo, 0.0, Color32::WHITE), (name, NAME, theme::text())] {
+        // On whole pixels, so nothing blurs it.
+        let corner = ((rect.min + vec2(left, 0.0)) * scale).round() / scale;
+        let place = Rect::from_min_size(corner, picture.size_vec2() / scale);
+        ui.painter().image(picture.id(), place, whole, tint);
     }
+    let digits = env!("CARGO_PKG_VERSION");
+    let digits = text::line(ui, digits, theme::regular(DIGITS));
+    let glyph = digits.rows.first().and_then(|row| row.glyphs.first());
+    let baseline = glyph.map_or(0.0, |glyph| glyph.pos.y);
+    let at = vec2(
+        VERSION - digits.mesh_bounds.left(),
+        wordmark::BASELINE - baseline,
+    );
+    ui.painter().galley(rect.min + at, digits, theme::muted());
+    let row = Rect::from_min_max(
+        rect.min + vec2(VERSION - 1.0, LINE - 17.0),
+        pos2(rect.right(), rect.top() + LINE + 17.0),
+    );
+    let layout = Layout::left_to_right(eframe::egui::Align::Center);
+    ui.scope_builder(UiBuilder::new().max_rect(row).layout(layout), |ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        update(ui, cx);
+    });
+}
+
+/// A picture with exactly as many pixels as the screen has there. It is only painted again for
+/// one of another scale.
+fn picture(ui: &Ui, name: &str, paint: impl FnOnce(f32) -> ColorImage) -> TextureHandle {
+    let id = Id::new(("picture", name));
+    let scale = ui.pixels_per_point();
+    let known: Option<(f32, TextureHandle)> = ui.data(|data| data.get_temp(id));
+    if let Some((_, picture)) = known.filter(|(of, _)| *of == scale) {
+        return picture;
+    }
+    let options = TextureOptions::LINEAR;
+    let picture = ui.ctx().load_texture(name, paint(scale), options);
+    ui.data_mut(|data| data.insert_temp(id, (scale, picture.clone())));
+    picture
 }
 
 /// How this version stands against the newest one, in a line, with what can be done about it.
@@ -223,19 +258,6 @@ fn update(ui: &mut Ui, cx: &mut Cx) {
     if has_page {
         web_button(ui, cx, tr!("릴리즈 페이지"), RELEASES);
     }
-}
-
-/// The logo that many pixels wide. It is only drawn again for a screen of another scale.
-fn logo_of(ui: &Ui, pixels: usize) -> TextureHandle {
-    let id = Id::new("logo in the settings");
-    let known: Option<TextureHandle> = ui.data(|data| data.get_temp(id));
-    if let Some(logo) = known.filter(|logo| logo.size() == [pixels; 2]) {
-        return logo;
-    }
-    let image = ColorImage::from_rgba_unmultiplied([pixels; 2], &logo::paint(pixels));
-    let logo = ui.ctx().load_texture("logo", image, TextureOptions::LINEAR);
-    ui.data_mut(|data| data.insert_temp(id, logo.clone()));
-    logo
 }
 
 /// Between the parts of a section.

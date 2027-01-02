@@ -77,7 +77,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | 시장, `지표` | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 시장, `종목 찾기` | How many stocks meet the conditions | All of them in a table, and what is ready-made beside the number. The conditions are the third column |
 | 뉴스 | The most important article | The others by theme, by field or by stock, and how many there are of each |
-| 설정 | How the account is connected | The logo with the version above it, and whether there is a newer one. Light or dark, the assistant, keys, limits, paper trading. What is kept where is told on a sheet behind `저장과 전송 안내` |
+| 설정 | How the account is connected | The logo with the name and the version above it, and whether there is a newer one. Light or dark, the assistant, keys, limits, paper trading. What is kept where is told on a sheet behind `저장과 전송 안내` |
 
 - The pages are in a floating bar at the bottom center. In a small window its tabs are a little narrower, as the corners need the room. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
@@ -161,6 +161,10 @@ What a stock pays stands on `상세` (`app/detail/dividends.rs`), and what has c
 - The stocks stand in the order of what is expected of them. While the first answers come they stay in that of their values, or the rows would jump with each of them. What was sold comes last, with what it has brought.
 - **Nothing of it is kept.** The terms of Tiingo only allow it to be there for who looks at it. However somebody leaves the two places, `app/looking.rs` tells the engine at the end of the same frame, and what was made from it goes as well.
 - Like `상세`, `배당` is a place of its own for the way back and forward, and `Esc`, the button in the upper left and the tab of `계좌` lead up.
+
+## The name
+
+`wordmark.rs` paints the name from `assets/wordmark.svg`: small letters in two lines of five, as high together as the V of the logo beside them. It is only for that place at the top of the settings and for the README. Everywhere else the name is plain text, `ValueScope`. The letters are outlines of our own, without a font, and the version beside them is as high as they are.
 
 ## Glass
 
