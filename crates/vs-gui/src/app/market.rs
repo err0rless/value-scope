@@ -684,6 +684,12 @@ fn group(ui: &mut Ui, cx: &mut Cx, state: &mut State, group: &Group, height: f32
     };
     page::section_about(ui, group.title, &about, false, |_| {});
     ui.add_space(-2.0);
+    // What stands behind the names is a column of its own, which doesn't move with the choice.
+    let widths = group.rows.iter().map(|(_, name)| {
+        let galley = text::elided(ui, name, theme::semibold(ROW_SIZE), f32::INFINITY);
+        galley.size().x
+    });
+    let names = widths.fold(0.0, f32::max);
     for (id, name) in group.rows {
         let indicator = find(store, id);
         let suffix = match indicator {
@@ -695,6 +701,7 @@ fn group(ui: &mut Ui, cx: &mut Cx, state: &mut State, group: &Group, height: f32
             ui,
             id,
             [name, &suffix],
+            names,
             indicator,
             state.chosen == *id,
             height,
@@ -716,16 +723,19 @@ fn sessions(store: &Store) -> String {
     parts.join(" · ")
 }
 
-/// Returns whether it was chosen.
+const ROW_SIZE: f32 = 14.5;
+
+/// `names` is how wide the widest name of the table is. Returns whether it was chosen.
 fn row(
     ui: &mut Ui,
     id: &str,
     [name, suffix]: [&str; 2],
+    names: f32,
     indicator: Option<&Indicator>,
     is_chosen: bool,
     height: f32,
 ) -> bool {
-    const SIZE: f32 = 14.5;
+    const SIZE: f32 = ROW_SIZE;
     const CHANGE: f32 = 74.0;
     const VALUE: f32 = 84.0;
     const LINE: f32 = 52.0;
@@ -738,8 +748,8 @@ fn row(
         let has_line = rect.width() > 330.0;
         let line = Rect::from_center_size(pos2(end - LINE / 2.0, y), vec2(LINE, 15.0));
         let room = if has_line { line.left() } else { end } - 10.0 - rect.left();
-        let (place, _) = text::paint_choice(ui, rect.left_center(), room, name, SIZE, on);
-        let at = pos2(place.right() + 7.0, y);
+        text::paint_choice(ui, rect.left_center(), room, name, SIZE, on);
+        let at = pos2(rect.left() + names + 7.0, y);
         let room = rect.left() + room - at.x;
         if !suffix.is_empty() && room > 20.0 {
             let font = theme::regular(13.0);

@@ -20,6 +20,11 @@ pub const TOUR: &[Stop] = &[
         "page 홈; markets closed",
     ),
     (
+        "rates of several days",
+        World::Sample,
+        "page 시장; markets closed",
+    ),
+    (
         "home before the first price",
         World::Empty,
         "page 홈; markets awaited",

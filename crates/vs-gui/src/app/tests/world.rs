@@ -290,8 +290,14 @@ pub fn closed() -> Vec<Event> {
     let days = (1..).map(|days| now.date_naive() - Days::new(days));
     let last = { days }.find(|day| day.weekday().number_from_monday() < 6);
     let mut indicators = sample::indicators();
+    // The broker tells the price of a dollar on every day.
     for indicator in &mut indicators {
-        indicator.date = last;
+        let is_dollar = indicator.id == "USDKRW";
+        indicator.date = if is_dollar {
+            Some(now.date_naive())
+        } else {
+            last
+        };
     }
     vec![Event::Hours(hours.into()), Event::Indicators(indicators)]
 }
