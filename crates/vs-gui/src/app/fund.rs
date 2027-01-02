@@ -2,7 +2,7 @@
 
 use eframe::egui::{Sense, Ui, vec2};
 use vs_core::chrono::NaiveDate;
-use vs_core::{Candle, Decimal, Fund, Interval, Origin, Past, Store, Symbol, Time};
+use vs_core::{Candle, Decimal, Interval, Origin, Past, Payouts, Store, Symbol, Time};
 
 use super::figures::Beside;
 use super::stock::{BELOW_CHART, BELOW_TOP};
@@ -23,7 +23,7 @@ pub(super) struct State {
 type Key = (Symbol, Option<NaiveDate>, usize, Option<Time>);
 
 impl State {
-    fn update(&mut self, fund: &Fund, candles: &[Candle]) {
+    fn update(&mut self, fund: &Payouts, candles: &[Candle]) {
         let last = fund.paid.last().map(|p| p.day);
         let end = candles.last().map(|c| c.at);
         let key = (fund.symbol.clone(), last, candles.len(), end);
@@ -57,7 +57,7 @@ pub(super) fn column(
     ui: &mut Ui,
     store: &Store,
     state: &mut State,
-    fund: &Fund,
+    fund: &Payouts,
     beside: &Beside,
     today: NaiveDate,
 ) {

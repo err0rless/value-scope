@@ -23,7 +23,7 @@ pub struct Store {
     pub hours: Vec<MarketHours>,
     pub fundamentals: HashMap<Symbol, Result<Fundamentals, String>>,
     /// What funds pay, which have no fundamentals.
-    pub funds: HashMap<Symbol, Fund>,
+    pub funds: HashMap<Symbol, Payouts>,
     pub filings: HashMap<Symbol, Vec<Filing>>,
     pub news: Vec<News>,
     pub notable: Vec<Notable>,
@@ -32,6 +32,12 @@ pub struct Store {
     pub screening: Screening,
     pub sectors: HashMap<Symbol, Vec<Business>>,
     pub pressure: HashMap<Symbol, Pressure>,
+    /// Of the stock whose deeper page is open.
+    pub payouts: Option<(Symbol, Result<Box<Payouts>, String>)>,
+    /// What everything that is owned pays in a year, while somebody looks at it.
+    pub yearly: HashMap<Symbol, Result<Yearly, String>>,
+    /// The dividends of the account. `None` until they are asked for.
+    pub received: Option<Result<Vec<Received>, String>>,
     pub orders: Vec<Order>,
     pub rules: Vec<Rule>,
     /// What goes on in accounts that aren't on screen.
@@ -67,6 +73,9 @@ impl Store {
                 }
             },
             Event::Accounts(accounts, chosen) => {
+                if self.account != chosen {
+                    self.received = None;
+                }
                 self.accounts = accounts;
                 self.account = chosen;
             }
@@ -76,6 +85,7 @@ impl Store {
             },
             Event::NoAccount => {
                 self.account_portfolio = None;
+                self.received = None;
                 self.accounts.clear();
                 self.account = None;
             }
@@ -124,6 +134,9 @@ impl Store {
             Event::Pressure(symbol, pressure) => {
                 self.pressure.insert(symbol, *pressure);
             }
+            Event::Payouts(payouts) => self.payouts = payouts,
+            Event::Yearly(yearly) => self.yearly = yearly,
+            Event::Received(received) => self.received = Some(received),
             Event::Orders(orders) => self.orders = orders,
             Event::Rules(rules) => self.rules = rules,
             Event::Elsewhere(elsewhere) => self.elsewhere = elsewhere,

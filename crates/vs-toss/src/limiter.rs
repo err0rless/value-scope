@@ -26,6 +26,7 @@ pub enum Group {
     ConditionalHistory,
     Strategy,
     StrategyHistory,
+    Transaction,
 }
 
 impl Group {
@@ -42,7 +43,8 @@ impl Group {
             | Self::IndicatorChart
             | Self::OrderHistory
             | Self::Conditional
-            | Self::Strategy => 5.0,
+            | Self::Strategy
+            | Self::Transaction => 5.0,
             Self::TradingTrend
             | Self::Indicator
             | Self::Order

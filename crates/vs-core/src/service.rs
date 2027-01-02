@@ -1,5 +1,7 @@
 //! How the screen and the engine talk. Neither ever waits for the other.
 
+use std::collections::HashMap;
+
 use crate::*;
 
 /// A secret the user typed. It can't be printed by accident.
@@ -41,6 +43,13 @@ pub enum Command {
     /// For the deeper page of a stock. Answered with [`Event::Sectors`] and, for Korean stocks,
     /// [`Event::Pressure`].
     LoadDetail(Symbol),
+    /// What a stock has paid, for as long as somebody looks at it. `None` when they don't any
+    /// more, as the terms of Tiingo let nobody keep it. Answered with [`Event::Payouts`].
+    LoadPayouts(Option<Symbol>),
+    /// The dividends of the account, and what these stocks pay in a year. Empty when nobody looks
+    /// at it any more. Answered with [`Event::Received`] and, one after the other, with
+    /// [`Event::Yearly`].
+    LoadIncome(Vec<Symbol>),
     Watch(Symbol, bool),
     /// The stocks that are watched, in the order that the user has put them in. Nothing comes or
     /// goes by that, see [`put_in_order`].
@@ -129,7 +138,7 @@ pub enum Event {
     Hours(Vec<MarketHours>),
     Fundamentals(Box<Fundamentals>),
     /// Instead of fundamentals.
-    Fund(Box<Fund>),
+    Fund(Box<Payouts>),
     /// There are none, and why.
     NoFundamentals(Symbol, String),
     /// All filings of a stock, newest first.
@@ -145,6 +154,12 @@ pub enum Event {
     /// The narrowest first. None if the broker knows none or doesn't answer.
     Sectors(Symbol, Vec<Business>),
     Pressure(Symbol, Box<Pressure>),
+    /// Or why they aren't known. `None` once nobody looks at them any more.
+    Payouts(Option<(Symbol, Result<Box<Payouts>, String>)>),
+    /// All that are known so far, or why not.
+    Yearly(HashMap<Symbol, Result<Yearly, String>>),
+    /// Every dividend that has come into the account, newest first, or why that isn't known.
+    Received(Result<Vec<Received>, String>),
 
     Ticket(Box<Ticket>),
     RuleTicket(Box<RuleTicket>),

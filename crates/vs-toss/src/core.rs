@@ -3,6 +3,7 @@
 
 mod detail;
 mod elsewhere;
+mod income;
 mod link;
 mod look;
 mod market;
@@ -308,6 +309,7 @@ pub struct Core {
     settings: Settings,
     market: Market,
     details: detail::Details,
+    income: income::Income,
     real: Real,
     mode: TradeMode,
     desk: Desk,
@@ -371,6 +373,7 @@ impl Core {
             settings: Settings::default(),
             market: Market::default(),
             details: detail::Details::default(),
+            income: income::Income::default(),
             real: Real::default(),
             mode: TradeMode::Paper,
             desk: Desk::default(),
@@ -525,6 +528,7 @@ impl Core {
             Command::Search(text) => self.search(text),
             Command::LoadScreening => self.list_all(),
             Command::LoadDetail(symbol) => self.load_detail(symbol),
+            Command::LoadIncome(symbols) => self.load_income(&symbols),
             Command::Watch(symbol, is_on) => self.watch(symbol, is_on),
             Command::SortWatched(order) => self.sort_watched(&order),
             Command::Refresh => self.refresh(),
@@ -540,7 +544,8 @@ impl Core {
             Command::DeleteRule(id) => self.delete_rule(&id),
             Command::ResetPaper => self.reset_paper(),
             // Of others.
-            Command::SaveDartKey(_)
+            Command::LoadPayouts(_)
+            | Command::SaveDartKey(_)
             | Command::DeleteDartKey
             | Command::SaveFundKey(_)
             | Command::DeleteFundKey

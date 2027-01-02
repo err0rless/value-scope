@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vs_core::{
-    Command, Country, Event, Filing, Fund, Link, Origin, Quote, Secret, Source, Stock, Symbol,
+    Command, Country, Event, Filing, Link, Origin, Payouts, Quote, Secret, Source, Stock, Symbol,
     Tone, sample,
 };
 
@@ -178,7 +178,7 @@ struct Desk<'a> {
     statements: HashMap<Symbol, (Instant, Result<Statements, String>)>,
     others: Option<Sender<Input>>,
     /// What funds pay, or why that isn't known.
-    funds: HashMap<Symbol, (Instant, Result<Fund, String>)>,
+    funds: HashMap<Symbol, (Instant, Result<Payouts, String>)>,
     filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
     american: HashMap<Symbol, (Instant, American)>,
     /// The stock and price on screen.
@@ -374,7 +374,7 @@ impl Desk<'_> {
         self.forget_funds();
     }
 
-    fn load_fund(&self, symbol: &Symbol) -> Result<Fund, String> {
+    fn load_fund(&self, symbol: &Symbol) -> Result<Payouts, String> {
         // Tiingo knows none from Korea.
         if symbol.country() != Country::Us {
             return Err(ETF.into());
@@ -395,7 +395,7 @@ impl Desk<'_> {
     }
 
     fn show_fund(&mut self, symbol: &Symbol) {
-        let is_fresh = |(at, found): &(Instant, Result<Fund, String>)| {
+        let is_fresh = |(at, found): &(Instant, Result<Payouts, String>)| {
             at.elapsed()
                 < if found.is_ok() {
                     STATEMENTS_LAST

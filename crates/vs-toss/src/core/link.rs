@@ -310,6 +310,7 @@ impl Core {
         self.epoch += 1;
         self.tasks.clear();
         self.real = Real::default();
+        self.income = Default::default();
         self.forget_registry();
         self.shown.real = None;
         self.stale.orders = true;

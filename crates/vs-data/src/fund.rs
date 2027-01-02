@@ -5,7 +5,7 @@ use chrono::{Duration, NaiveDate};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 use serde::Deserialize;
-use vs_core::{Fund, Origin, Payout, Secret, Symbol};
+use vs_core::{Origin, Payout, Payouts, Secret, Symbol};
 
 use crate::http::{Failure, Http, agent};
 
@@ -73,7 +73,12 @@ pub fn check(http: &Http, key: &Secret) -> Result<(), Trouble> {
     ask(http, key, "SPY").map(|_| ())
 }
 
-pub fn load(http: &Http, key: &Secret, symbol: &Symbol, today: NaiveDate) -> Result<Fund, Trouble> {
+pub fn load(
+    http: &Http,
+    key: &Secret,
+    symbol: &Symbol,
+    today: NaiveDate,
+) -> Result<Payouts, Trouble> {
     let ticker = symbol.as_str().replace(['.', '/'], "-");
     if !ticker
         .bytes()
@@ -86,7 +91,7 @@ pub fn load(http: &Http, key: &Secret, symbol: &Symbol, today: NaiveDate) -> Res
     read(symbol, &ask(http, key, &path)?)
 }
 
-fn read(symbol: &Symbol, bytes: &[u8]) -> Result<Fund, Trouble> {
+fn read(symbol: &Symbol, bytes: &[u8]) -> Result<Payouts, Trouble> {
     let days: Vec<Day> = serde_json::from_slice(bytes).map_err(|_| Failure::Malformed)?;
     let day = |day: &Day| day.date.get(..10)?.parse::<NaiveDate>().ok();
     let since = days.first().ok_or(Trouble::Empty)?;
@@ -100,6 +105,7 @@ fn read(symbol: &Symbol, bytes: &[u8]) -> Result<Fund, Trouble> {
         {
             paid.push(Payout {
                 day: day(known).ok_or(Failure::Malformed)?,
+                paid_on: None,
                 amount: amount.round_dp(6).normalize(),
             });
         }
@@ -108,7 +114,7 @@ fn read(symbol: &Symbol, bytes: &[u8]) -> Result<Fund, Trouble> {
         }
     }
     paid.reverse();
-    Ok(Fund {
+    Ok(Payouts {
         symbol: symbol.clone(),
         since,
         paid,

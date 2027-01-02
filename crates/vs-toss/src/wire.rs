@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
     Account, Candle, Country, Currency, DayPart, Filing, FilingKind, Flow, Holding, Level, Money,
-    OrderBook, OrderPrice, OrderSize, OrderState, Origin, Portfolio, Side, Stock, Symbol, Time,
-    TradeMode,
+    OrderBook, OrderPrice, OrderSize, OrderState, Origin, Portfolio, Received, Side, Stock, Symbol,
+    Time, TradeMode,
 };
 
 use crate::hours::trading_date;
@@ -685,6 +685,31 @@ pub fn next_page(result: &Value) -> Option<String> {
         return None;
     }
     result.text("nextCursor").map(Into::into)
+}
+
+/// Dividends among the transactions of an account. One that was taken back stands there instead
+/// of the first one, so both are as if they had never been.
+pub fn received(result: &Value) -> Vec<Received> {
+    let read = |v: &Value| {
+        let is_one =
+            v.text("transactionType") == Some("DIVIDEND") && v.flag("isCancellation") != Some(true);
+        let tax = v.number("tax").unwrap_or_default();
+        let (amount, net) = (v.number("amount"), v.number("netAmount"));
+        let net = net.or_else(|| amount?.checked_sub(tax))?;
+        is_one.then_some(Received {
+            symbol: symbol(v),
+            day: v.date("settlementDate")?,
+            currency: currency(v)?,
+            amount: amount.unwrap_or(net),
+            tax,
+            net,
+            usd_krw: v
+                .number("exchangeRate")
+                .filter(|rate| *rate > Decimal::ZERO),
+        })
+    };
+    let all = result.list("transactions").iter();
+    all.filter_map(read).collect()
 }
 
 #[cfg(test)]

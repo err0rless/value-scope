@@ -728,6 +728,7 @@ impl Core {
                     chart.day = NaiveDate::MIN;
                 }
                 self.market.notices.clear();
+                self.income = Default::default();
                 self.market.baseless.clear();
                 self.real.is_awaited = self.account.is_some();
                 self.shown.paper = None;

@@ -89,6 +89,7 @@ impl Statements {
                 interest,
                 taxes,
                 dividends,
+                dividend_per_share,
                 buybacks,
                 equity,
                 balance:
@@ -127,6 +128,10 @@ impl Statements {
             ] {
                 now(value);
             }
+            // Two places are too few for what is often only some cents.
+            *dividend_per_share = dividend_per_share
+                .and_then(|v| v.checked_mul(worth.now))
+                .map(|v| v.round_dp(6));
         }
         for value in [
             &mut self.equity,
@@ -181,6 +186,17 @@ impl Statements {
             return self;
         }
         self.is_depositary = true;
+        for f in self
+            .years
+            .iter_mut()
+            .chain(&mut self.quarters)
+            .chain([&mut self.latest])
+        {
+            f.dividend_per_share = f
+                .dividend_per_share
+                .zip(shares)
+                .and_then(|(each, shares)| each.checked_mul(shares));
+        }
         let all = self.years.iter_mut().chain(&mut self.quarters);
         let all = all.chain([&mut self.latest]).map(|f| &mut f.shares);
         let all = all.chain(self.history.iter_mut().map(|basis| &mut basis.shares));

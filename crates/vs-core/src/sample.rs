@@ -479,6 +479,7 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
             interest: n(debt * 0.045),
             taxes: n(income * 0.22),
             dividends: n(income * 0.28),
+            dividend_per_share: Some(number(income * 0.28 * scale / shares / 1e6, places + 2)),
             buybacks: n(income * 0.35),
             equity: None,
             balance: Balance::default(),
@@ -577,6 +578,111 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
         notes: vec!["화면 확인용으로 만든 수치이며 실제 재무제표가 아닙니다.".into()],
         origin: Origin::Sample,
     })
+}
+
+/// What a share has got, every quarter. The last year fits [`fundamentals`]. America goes back
+/// twenty years, and Korea four.
+pub fn payouts(symbol: &Symbol) -> Option<Payouts> {
+    let f = fundamentals(symbol)?;
+    let year = (f.latest.dividends? / f.latest.shares?).to_f64()?;
+    let today = now().date_naive();
+    let is_korean = symbol.country() == Country::Kr;
+    let mut random = Random::of(&format!("{symbol}payouts"));
+    let (count, places) = if is_korean { (4, 0) } else { (20, 3) };
+    // Most raise it every year. This one had a bad year.
+    let bad = (symbol.as_str() == "JPM").then_some(7);
+    let mut each = year / 4.0;
+    let mut paid = Vec::new();
+    for ago in 0..count {
+        let of = today.year() - ago;
+        for (month, day) in [(12, 9), (9, 12), (6, 13), (3, 14)] {
+            let day = if is_korean {
+                [31, 30][month as usize / 3 % 2]
+            } else {
+                day
+            };
+            let day = NaiveDate::from_ymd_opt(of, month, day)?;
+            if day > today {
+                continue;
+            }
+            paid.push(Payout {
+                day,
+                paid_on: is_korean.then(|| day + Duration::days(52)),
+                amount: number(each, places),
+            });
+        }
+        each /= if bad == Some(ago) {
+            0.7
+        } else {
+            1.02 + random.next() * 0.09
+        };
+    }
+    // Once there was much more than usual.
+    if symbol.as_str() == "MSFT"
+        && let Some(payment) = paid.get_mut(9)
+    {
+        payment.amount *= dec!(4);
+    }
+    paid.reverse();
+    Some(Payouts {
+        symbol: symbol.clone(),
+        since: NaiveDate::from_ymd_opt(today.year() - count + 1, 1, 2)?,
+        paid,
+        source: "예시 데이터".into(),
+        origin: Origin::Sample,
+    })
+}
+
+/// What a share gets in a year.
+pub fn yearly(symbol: &Symbol) -> Option<Yearly> {
+    let payouts = payouts(symbol)?;
+    let today = now().date_naive();
+    let paid = payouts.year(today)?;
+    Some(Yearly {
+        per_share: paid.iter().map(|p| p.amount).sum(),
+        until: paid.last().map_or(today, |p| p.day),
+        source: payouts.source.clone(),
+        origin: Origin::Sample,
+    })
+}
+
+/// What has come into the account of the samples in three years, and something of a stock that
+/// has been sold.
+pub fn received() -> Vec<Received> {
+    let today = now().date_naive();
+    let first = today - Duration::days(3 * 365);
+    let sold = ("JPM", 8, 0.0);
+    let mut all = Vec::new();
+    for (i, (symbol, quantity, _)) in OWNED.into_iter().chain([sold]).enumerate() {
+        let symbol = Symbol::new(symbol);
+        let Some(payouts) = payouts(&symbol) else {
+            continue;
+        };
+        let (tax, places, rate) = match symbol.country() {
+            Country::Kr => (dec!(0.154), 0, None),
+            Country::Us => (dec!(0.15), 2, Some(dec!(1_384.20))),
+        };
+        for payment in &payouts.paid {
+            let day = payment.paid_on.unwrap_or(payment.day + Duration::days(20));
+            let is_sold = i == OWNED.len() && day > today - Duration::days(500);
+            if day > today || day < first || is_sold {
+                continue;
+            }
+            let amount = (payment.amount * Decimal::from(quantity)).round_dp(places);
+            let tax = (amount * tax).round_dp(places);
+            all.push(Received {
+                symbol: Some(symbol.clone()),
+                day,
+                currency: symbol.country().currency(),
+                amount,
+                tax,
+                net: amount - tax,
+                usd_krw: rate,
+            });
+        }
+    }
+    all.sort_by_key(|r| std::cmp::Reverse(r.day));
+    all
 }
 
 /// Made-up companies next to the stocks of the samples, as many as it takes to have to choose.
@@ -1294,6 +1400,24 @@ impl Service for SampleService {
                     inner
                         .events
                         .push(Event::Pressure(symbol, Box::new(pressure)));
+                }
+            }
+            Command::LoadPayouts(symbol) => {
+                let found = symbol.map(|symbol| {
+                    let found = payouts(&symbol).map(Box::new);
+                    (symbol, found.ok_or("예시 데이터에 없는 종목입니다.".into()))
+                });
+                inner.events.push(Event::Payouts(found));
+            }
+            Command::LoadIncome(symbols) => {
+                let is_wanted = !symbols.is_empty();
+                let all = symbols.into_iter().map(|symbol| {
+                    let found = yearly(&symbol);
+                    (symbol, found.ok_or("예시 데이터에 없는 종목입니다.".into()))
+                });
+                inner.events.push(Event::Yearly(all.collect()));
+                if is_wanted {
+                    inner.events.push(Event::Received(Ok(received())));
                 }
             }
             Command::LoadScreening => inner.events.push(Event::Screening(screening())),

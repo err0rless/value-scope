@@ -109,6 +109,8 @@ pub struct World {
     pub accounts: Value,
     pub prices: BTreeMap<String, Decimal>,
     pub holdings: BTreeMap<String, (Decimal, Decimal)>,
+    /// Like the transactions in the documents.
+    pub dividends: Vec<Value>,
     pub cash: (Decimal, Decimal),
     pub orders: Vec<Order>,
     /// With an `account`, which is [`ACCOUNT`] if it is missing.
@@ -173,6 +175,7 @@ impl World {
             ]
             .into(),
             cash: (dec!(5_000_000), dec!(3_000)),
+            dividends: Vec::new(),
             orders: Vec::new(),
             conditionals: Vec::new(),
             strategies: Vec::new(),
@@ -653,6 +656,12 @@ impl World {
                 let is_usd = query("currency") == "USD";
                 let cash = if is_usd { self.cash.1 } else { self.cash.0 };
                 ok(json!({"currency": query("currency"), "cashBuyingPower": cash.to_string()}))
+            }
+            ("GET", ["transactions"]) => {
+                assert_eq!(query("transactionTypes"), "DIVIDEND");
+                let all = self.dividends.iter().filter(|_| account == ACCOUNT);
+                let all: Vec<Value> = all.cloned().collect();
+                ok(paged("transactions", &all, &query("cursor"), self.page))
             }
             ("GET", ["sellable-quantity"]) => {
                 let held = self.holdings.get(&query("symbol")).map(|h| h.0);

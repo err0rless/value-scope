@@ -506,9 +506,10 @@ pub fn paying(symbol: &Symbol, years: i32, months: i32) -> Event {
     let count = 12 * years / months.max(1);
     let paid = (0..count).rev().map(|i| vs_core::Payout {
         day: today - Duration::days(10 + i64::from(i * months) * 365 / 12),
+        paid_on: None,
         amount: dec!(1.2345) - Decimal::new(i.into(), 2),
     });
-    Event::Fund(Box::new(vs_core::Fund {
+    Event::Fund(Box::new(vs_core::Payouts {
         symbol: symbol.clone(),
         since: today - Duration::days(i64::from(years) * 365 + 1),
         paid: paid.collect(),

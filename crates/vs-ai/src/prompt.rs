@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    Filter, Fund, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Past, Range,
+    Filter, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Past, Payouts, Range,
     RuleDraft, Scope, Side, Store, Symbol, Topic, Trigger, Unit,
 };
 
@@ -308,7 +308,7 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
 
 /// `documents` are the texts of [`reports`], or why there is none.
 /// What a fund has paid within a year.
-fn payouts(store: &Store, fund: &Fund, today: NaiveDate) -> String {
+fn payouts(store: &Store, fund: &Payouts, today: NaiveDate) -> String {
     let mut text = String::from("ETF라서 재무제표가 없습니다.\n");
     let Some(year) = fund.year(today) else {
         text.push_str("기록이 1년이 안 되어 분배율을 계산할 수 없습니다.\n");
@@ -813,10 +813,11 @@ mod tests {
         let mut store = store();
         let symbol = Symbol::new("AAPL");
         let day = |text: &str| text.parse().unwrap();
-        store.apply(Event::Fund(Box::new(Fund {
+        store.apply(Event::Fund(Box::new(Payouts {
             symbol: symbol.clone(),
             since: day("2024-01-02"),
             paid: vec![vs_core::Payout {
+                paid_on: None,
                 day: day("2026-12-10"),
                 amount: "0.2782".parse().unwrap(),
             }],
