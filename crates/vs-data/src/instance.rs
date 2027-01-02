@@ -19,7 +19,7 @@ pub struct Context {
 pub struct Fact {
     /// With the short name of the collection it is from: `us-gaap:NetIncomeLoss`.
     pub name: String,
-    /// `iso4217:USD`. Nothing for what is a share of something else, such as dollars per share.
+    /// `iso4217:USD`, or `iso4217:USD/xbrli:shares` for what each share has.
     pub unit: Option<String>,
     pub context: Context,
     pub value: Decimal,
@@ -116,10 +116,9 @@ pub fn facts(text: &str, is_wanted: impl Fn(&str) -> bool) -> Vec<Fact> {
         }
     }
     let facts = found.into_iter().filter_map(|raw| {
-        let unit = raw.unit.and_then(|id| units.get(&id));
         Some(Fact {
             name: raw.name,
-            unit: unit.filter(|all| all.len() == 1).map(|all| all[0].clone()),
+            unit: raw.unit.and_then(|id| Some(units.get(&id)?.join("/"))),
             context: contexts.get(&raw.context)?.clone(),
             value: raw.value,
         })

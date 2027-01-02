@@ -117,6 +117,8 @@ pub enum Tone {
 #[derive(Clone, Debug)]
 pub enum Event {
     Link(Source, Link),
+    /// Whether one is kept, but never which. See [`Command::SetSecContact`].
+    SecContact(bool),
     /// [`Link::Missing`] means that the tool isn't installed.
     AiLink(AiTool, Link),
     AiSettings(AiSettings),
@@ -126,7 +128,8 @@ pub enum Event {
     Accounts(Vec<Account>, Option<i64>),
     /// Of the real account or of paper trading, see [`Portfolio::mode`].
     Portfolio(Portfolio),
-    /// The connection to the real account has gone. What is known of it is forgotten.
+    /// The connection to the real account has gone, or the samples end. What is known of it is
+    /// forgotten, and so is what is held in the samples.
     NoAccount,
     Stock(Stock),
     Quote(Quote),

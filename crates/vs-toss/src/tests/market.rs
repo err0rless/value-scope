@@ -12,7 +12,7 @@ use vs_core::{
 };
 
 use super::screen::{Screen, symbol, won};
-use super::server::{Act, EVENING, Seen, time};
+use super::server::{Act, EVENING, MORNING, Seen, refusal, time};
 
 fn base(store: &Store, text: &str) -> Option<Decimal> {
     store.quotes.get(&symbol(text))?.base
@@ -93,6 +93,44 @@ fn at_the_weekend_the_change_is_the_one_of_the_last_trading_day() {
         (hours[0].country, opens),
         (Country::Us, time("2026-07-06T09:00:00+09:00"))
     );
+}
+
+#[test]
+fn a_chart_that_ends_with_yesterday_doesnt_take_away_what_was_traded_today() {
+    let mut screen = Screen::off();
+    let mut world = screen.server.world();
+    world.set_clock(MORNING);
+    world.has_today = false;
+    drop(world);
+    screen.connect();
+    screen.send(Command::Open(symbol("AAPL")));
+    let traded = |s: &super::screen::Seen| {
+        let quote = s.store.quotes.get(&symbol("AAPL"))?;
+        Some((quote.volume?, quote.turnover?))
+    };
+    screen.wait("the ranking", |s| traded(s).is_some());
+    // From now on only the chart can say something about it.
+    let odd = Act::Say(400, refusal("odd"));
+    let mut world = screen.server.world();
+    world.trouble("GET", "/api/v1/rankings", odd, usize::MAX);
+    drop(world);
+    let charts = |calls: Vec<Seen>| {
+        let is_day = |s: &&Seen| s.query["symbol"] == "AAPL" && s.query["interval"] == "1d";
+        calls.iter().filter(is_day).count()
+    };
+    let before = charts(asked(&screen, "/api/v1/candles"));
+    screen.send(Command::Refresh);
+    screen.server.wait("another chart", |w| {
+        charts(w.calls("GET", "/api/v1/candles")) > before
+    });
+    screen.rest();
+    let mut world = screen.server.world();
+    world.prices.insert("AAPL".into(), dec!(201));
+    drop(world);
+    screen.wait("the next price", |s| {
+        s.store.quotes[&symbol("AAPL")].price == dec!(201)
+    });
+    assert_eq!(traded(&screen.seen()), Some((dec!(1_000), dec!(123_456))));
 }
 
 #[test]
@@ -213,6 +251,49 @@ fn stocks_have_names_and_funds_are_known_as_such() {
     assert_eq!(stock("AAPL").market, "NASDAQ");
 }
 
+fn shares(seen: &super::screen::Seen) -> Option<Decimal> {
+    seen.store.stocks.get(&symbol("AAPL"))?.shares_outstanding
+}
+
+#[test]
+fn asking_for_new_data_brings_new_shares_and_stocks_that_nobody_knew() {
+    let screen = Screen::connected();
+    screen.send(Command::Watch(symbol("SPLT"), true));
+    screen.wait("the shares", |s| shares(s) == Some(dec!(1_000_000)));
+    screen.server.wait("the question", |w| {
+        let has = |s: &Seen| s.query.values().any(|v| v.contains("SPLT"));
+        w.seen.iter().any(has)
+    });
+    screen.rest();
+    let mut world = screen.server.world();
+    world.shares = dec!(4_000_000);
+    world.prices.insert("SPLT".into(), dec!(50));
+    drop(world);
+    // Nobody asks for them all the time.
+    screen.rest();
+    assert_eq!(shares(&screen.seen()), Some(dec!(1_000_000)));
+    screen.send(Command::Refresh);
+    screen.wait("as many as there are now", |s| {
+        shares(s) == Some(dec!(4_000_000))
+    });
+    screen.wait("its price", |s| {
+        s.store.quotes.contains_key(&symbol("SPLT"))
+    });
+}
+
+#[test]
+fn an_app_that_runs_for_weeks_hears_of_new_shares() {
+    let mut screen = Screen::off();
+    // An hour lasts less than a second.
+    screen.pace.second = Duration::from_micros(200);
+    screen.connect();
+    screen.wait("the shares", |s| shares(s) == Some(dec!(1_000_000)));
+    screen.server.world().shares = dec!(4_000_000);
+    screen.wait("as many as there are now", |s| {
+        shares(s) == Some(dec!(4_000_000))
+    });
+}
+
 /// Searches until the list has come.
 #[track_caller]
 fn find(screen: &Screen, text: &str) -> Vec<String> {
@@ -318,6 +399,18 @@ fn what_is_borrowed_of_a_korean_stock_is_told() {
     assert_eq!(found.on_credit.len(), 1);
     assert_eq!(found.lent.len(), 1);
     assert!(found.lent[0].1 > 0.0);
+}
+
+#[test]
+fn what_is_lent_of_a_stock_doesnt_depend_on_what_was_open_before() {
+    let screen = Screen::connected();
+    screen.rest();
+    // It is neither held nor in a ranking.
+    let stock = symbol("196170");
+    assert!(!screen.seen().store.stocks.contains_key(&stock));
+    screen.send(Command::LoadDetail(stock.clone()));
+    screen.wait("the pressure", |s| s.store.pressure.contains_key(&stock));
+    assert_eq!(screen.seen().store.pressure[&stock].lent.len(), 1);
 }
 
 #[test]
@@ -559,6 +652,28 @@ fn the_stock_on_screen_follows_every_trade() {
 }
 
 #[test]
+fn a_book_is_read_once_more_when_the_socket_begins_to_tell_about_it() {
+    let screen = Screen::connected();
+    screen.server.set_deaf(true);
+    screen.server.cut();
+    screen.send(Command::Open(symbol("AAPL")));
+    screen.wait("the book", |s| best_ask(&s.store) == Some(dec!(200.01)));
+    // It changes before anybody tells about it, and can't be read for a while.
+    let odd = Act::Say(400, refusal("odd"));
+    let mut world = screen.server.world();
+    world.trouble("GET", "/api/v1/orderbook", odd, usize::MAX);
+    world.prices.insert("AAPL".into(), dec!(203));
+    drop(world);
+    screen.server.set_deaf(false);
+    wait_heard(&screen, "orderbook:us:AAPL");
+    screen.rest();
+    screen.server.world().calm();
+    screen.wait("the book of now", |s| {
+        best_ask(&s.store) == Some(dec!(203.01))
+    });
+}
+
+#[test]
 fn warnings_of_the_broker_are_notices() {
     let screen = Screen::connected();
     let stock = symbol("035420");
@@ -583,6 +698,33 @@ fn warnings_of_the_broker_are_notices() {
     // Once it is over, an empty list says so.
     screen.server.world().warnings.clear();
     screen.wait("no notice", |s| s.store.filings[&stock].is_empty());
+}
+
+#[test]
+fn a_warning_stays_while_the_broker_gets_too_many_requests() {
+    const PATH: &str = "/api/v1/stocks/035420/warnings";
+    let screen = Screen::connected();
+    let stock = symbol("035420");
+    let warning = json!([{"warningType": "INVESTMENT_WARNING", "exchange": "KRX",
+        "startDate": "2026-07-01", "endDate": null}]);
+    let mut world = screen.server.world();
+    world.warnings.insert("035420".into(), warning);
+    drop(world);
+    screen.send(Command::Open(stock.clone()));
+    let has_notice = |s: &super::screen::Seen| {
+        let filings = s.store.filings.get(&stock);
+        filings.is_some_and(|f| !f.is_empty())
+    };
+    screen.wait("the notice", has_notice);
+    let mut world = screen.server.world();
+    world.trouble("GET", PATH, Act::Busy("0"), usize::MAX);
+    let before = world.calls("GET", PATH).len();
+    drop(world);
+    // One question and three repetitions, and then the next one.
+    screen
+        .server
+        .wait("no answer", |w| w.calls("GET", PATH).len() > before + 4);
+    assert!(has_notice(&screen.seen()));
 }
 
 #[test]
@@ -656,13 +798,14 @@ fn asking_for_new_data_asks_for_everything_that_is_shown() {
         "/api/v1/conditional-orders",
     ];
     let before = paths.map(|path| asked(&screen, path).len());
+    let count = screen.seen().log.len();
     screen.send(Command::Refresh);
     screen.server.wait("new answers", |w| {
         let mut all = paths.iter().zip(before);
         all.all(|(path, before)| w.calls("GET", path).len() > before)
     });
     // Nothing goes dark meanwhile.
-    let log = &screen.seen().log;
+    let log = &screen.seen().log[count..];
     assert!(!log.iter().any(|e| matches!(e, Event::NoAccount)));
 }
 

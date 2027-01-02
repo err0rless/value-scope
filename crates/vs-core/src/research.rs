@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use serde::{Deserialize, Serialize};
 
+use crate::maths::{above_zero, add, growth, share, subtract};
 use crate::{Candle, Currency, Origin, Phrase, Symbol, Time, phrase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -334,35 +335,56 @@ const KNOWN_AFTER: Duration = Duration::days(45);
 /// After that a report says nothing about a price any more.
 const OLD_AFTER: Duration = Duration::days(500);
 
-pub(crate) fn share(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    Some(a?.checked_div(b?)?.round_dp(6))
-}
-
-pub(crate) fn above_zero(v: Option<Decimal>) -> Option<Decimal> {
-    v.filter(|v| *v > Decimal::ZERO)
-}
-
-pub(crate) fn growth(from: Option<Decimal>, to: Option<Decimal>) -> Option<Decimal> {
-    let from = above_zero(from)?;
-    share(to?.checked_sub(from), Some(from))
-}
-
 /// One amount of a period.
 pub type Part = fn(&Figures) -> Option<Decimal>;
 
+/// The one of them that ended a year before this one.
+pub fn a_year_before<'a>(all: &'a [Figures], now: &Figures) -> Option<&'a Figures> {
+    all.iter().find(|before| now.years_after(before) == Some(1))
+}
+
+/// The last one of them, behind the one of a year before.
+pub fn a_year_apart(all: &[Figures]) -> Option<[&Figures; 2]> {
+    let last = all.last()?;
+    Some([a_year_before(all, last)?, last])
+}
+
 impl Figures {
+    /// The year and the month that it ends with. A year alone ends with December. `None` for the
+    /// last four quarters, which don't tell it.
+    pub fn end(&self) -> Option<(i32, u32)> {
+        let (year, month) = self.period.split_once('.').unwrap_or((&self.period, "12"));
+        Some((year.parse().ok()?, month.parse().ok()?))
+    }
+
+    /// The same counted in months, which tells how far two of them are apart.
+    pub fn months(&self) -> Option<i32> {
+        let (year, month) = self.end()?;
+        year.checked_mul(12)?.checked_add_unsigned(month)
+    }
+
+    /// How many years later it ends than another one. `None` if that is no whole number of them,
+    /// as after the business year has been moved: then the two can't be compared.
+    pub fn years_after(&self, other: &Self) -> Option<i32> {
+        let months = self.months()?.checked_sub(other.months()?)?;
+        // Weeks may shift the end by a month.
+        let years = (months + 1).div_euclid(12);
+        ((months - 12 * years).abs() <= 1).then_some(years)
+    }
+
     /// The share of the revenue. 0.12 is 12 %.
     pub fn margin(&self, part: Part) -> Option<Decimal> {
-        share(part(self), above_zero(self.revenue))
+        share(part(self), self.revenue)
     }
 
     /// What was earned with the equity. Of a whole year, as quarters are shorter.
     pub fn roe(&self) -> Option<Decimal> {
-        share(self.net_income, above_zero(self.equity))
+        share(self.net_income, self.equity)
     }
 
+    /// With parts of a cent, as later splits may leave only a few cents of an earlier one.
     pub fn eps(&self) -> Option<Decimal> {
-        share(self.net_income, above_zero(self.shares)).map(|v| v.round_dp(2))
+        share(self.net_income, self.shares)
     }
 }
 
@@ -371,53 +393,52 @@ impl Fundamentals {
         self.latest.net_income.is_some_and(|v| v.is_sign_negative())
     }
 
+    /// Whether the last four quarters are the last business year, as right after it has ended.
+    pub fn is_year_over(&self) -> bool {
+        let sums = |f: &Figures| (f.revenue, f.net_income);
+        let last = self.years.last();
+        last.is_some_and(|last| sums(last) == sums(&self.latest))
+    }
+
     /// What is left of the earnings in cash, against the price of the whole company.
     pub fn cash_yield(&self) -> Option<Decimal> {
-        share(self.latest.free_cash_flow, above_zero(self.market_cap))
+        share(self.latest.free_cash_flow, self.market_cap)
     }
 
     /// What the business earns after taxes with the money of owners and lenders.
     pub fn roic(&self) -> Option<Decimal> {
-        let earned = self
-            .latest
-            .operating_income?
-            .checked_sub(self.latest.taxes?);
-        let invested = self
-            .equity?
-            .checked_add(self.debt?)?
-            .checked_sub(self.cash?);
-        share(earned, above_zero(invested))
+        let earned = subtract(self.latest.operating_income, self.latest.taxes);
+        share(earned, add(self.equity, self.net_debt()))
     }
 
     /// Below zero if there is more cash than debt.
     pub fn net_debt(&self) -> Option<Decimal> {
-        self.debt?.checked_sub(self.cash?)
+        subtract(self.debt, self.cash)
     }
 
     /// How many years of EBITDA the debt takes that the cash doesn't cover.
     pub fn net_debt_to_ebitda(&self) -> Option<Decimal> {
-        share(self.net_debt(), above_zero(self.latest.ebitda)).map(|v| v.round_dp(2))
+        share(self.net_debt(), self.latest.ebitda).map(|v| v.round_dp(2))
     }
 
     /// How many times the business earns the interest.
     pub fn interest_cover(&self) -> Option<Decimal> {
-        let interest = above_zero(self.latest.interest);
-        share(self.latest.operating_income, interest).map(|v| v.round_dp(1))
+        share(self.latest.operating_income, self.latest.interest).map(|v| v.round_dp(1))
     }
 
     /// The share of the earnings that is paid out.
     pub fn payout(&self) -> Option<Decimal> {
-        share(self.latest.dividends, above_zero(self.latest.net_income))
+        share(self.latest.dividends, self.latest.net_income)
     }
 
     pub fn buyback_yield(&self) -> Option<Decimal> {
-        share(self.latest.buybacks, above_zero(self.market_cap))
+        share(self.latest.buybacks, self.market_cap)
     }
 
     /// Dividends and own shares that were bought, against the market cap.
     pub fn shareholder_yield(&self) -> Option<Decimal> {
-        let paid = self.latest.dividends?.checked_add(self.latest.buybacks?);
-        share(paid, above_zero(self.market_cap))
+        let paid = add(self.latest.dividends, self.latest.buybacks);
+        share(paid, self.market_cap)
     }
 
     /// How the number of shares has changed within a year. Owners of a growing one have a
@@ -430,32 +451,33 @@ impl Fundamentals {
 
     /// The last quarter against the same one of the year before.
     pub fn quarter_growth(&self, part: Part) -> Option<Decimal> {
-        let [.., before, _, _, _, last] = self.quarters.as_slice() else {
-            return None;
-        };
-        // `2026.09` and `2025.09`. Weeks may shift the end by a month.
-        let months = |f: &Figures| {
-            let (year, month) = f.period.split_once('.')?;
-            Some(year.parse::<i32>().ok()? * 12 + month.parse::<i32>().ok()?)
-        };
-        let apart = months(last)? - months(before)?;
-        (11..=13).contains(&apart).then_some(())?;
+        let [before, last] = a_year_apart(&self.quarters)?;
         growth(part(before), part(last))
     }
 
-    /// The growth a year over all business years that are known, and how many steps that is.
-    pub fn yearly_growth(&self, part: Part) -> Option<(Decimal, usize)> {
-        let steps = self.years.len().checked_sub(1).filter(|n| *n >= 2)?;
-        let whole = share(part(self.years.last()?), above_zero(part(&self.years[0])))?;
-        let whole = above_zero(Some(whole))?.to_f64()?;
-        let rate = Decimal::from_f64(whole.powf(1.0 / steps as f64) - 1.0)?;
-        Some((rate.round_dp(6), steps))
+    /// The last business year, behind the oldest one that can be compared with it, and how many
+    /// years lie between them. At least two, as one is no average.
+    pub fn years_apart(&self) -> Option<([&Figures; 2], i32)> {
+        let last = self.years.last()?;
+        let mut all = self.years.iter();
+        all.find_map(|first| {
+            let years = last.years_after(first).filter(|years| *years >= 2)?;
+            Some(([first, last], years))
+        })
+    }
+
+    /// The growth a year over all business years that can be compared, and how many that is.
+    pub fn yearly_growth(&self, part: Part) -> Option<(Decimal, i32)> {
+        let ([first, last], years) = self.years_apart()?;
+        let whole = above_zero(share(part(last), part(first)))?.to_f64()?;
+        let rate = Decimal::from_f64(whole.powf(1.0 / f64::from(years)) - 1.0)?;
+        Some((rate.round_dp(6), years))
     }
 
     /// What the multiples and the yield were on earlier days, by what was known then. `days` are daily
     /// candles, oldest first, with prices as after the splits since then.
     pub fn multiples(&self, days: &[Candle]) -> Vec<Multiples> {
-        let Some(now) = share(self.market_cap, above_zero(Some(self.price))) else {
+        let Some(now) = share(self.market_cap, Some(self.price)) else {
             return Vec::new();
         };
         let last = self.history.last().and_then(|b| above_zero(b.shares));
@@ -479,16 +501,13 @@ impl Fundamentals {
                 _ => now,
             };
             let cap = candle.close.checked_mul(then);
-            let of = |part: Option<Decimal>| share(cap, above_zero(part)).map(|v| v.round_dp(2));
+            let of = |part: Option<Decimal>| share(cap, part).map(|v| v.round_dp(2));
+            let value = above_zero(add(cap, basis.net_debt));
             Some(Multiples {
                 date,
                 per: of(basis.net_income),
                 pbr: of(basis.equity),
-                ev_ebitda: cap
-                    .zip(basis.net_debt)
-                    .and_then(|(cap, debt)| cap.checked_add(debt))
-                    .and_then(|value| share(above_zero(Some(value)), above_zero(basis.ebitda)))
-                    .map(|v| v.round_dp(2)),
+                ev_ebitda: share(value, basis.ebitda).map(|v| v.round_dp(2)),
                 dividend_yield: share(above_zero(basis.dividends), cap).map(|v| v.round_dp(4)),
             })
         };
@@ -600,8 +619,47 @@ mod tests {
         f.quarters[last].revenue = Some(dec!(120));
         f.quarters[last - 4].revenue = Some(dec!(100));
         assert_eq!(f.quarter_growth(|f| f.revenue), Some(dec!(0.2)));
-        f.quarters.remove(last - 2);
+        f.quarters.remove(last - 4);
         assert_eq!(f.quarter_growth(|f| f.revenue), None);
+    }
+
+    fn periods(names: &[&str]) -> Vec<Figures> {
+        let period = |name: &&str| Figures {
+            period: (*name).into(),
+            ..Figures::default()
+        };
+        names.iter().map(period).collect()
+    }
+
+    #[test]
+    fn periods_are_years_apart_if_they_end_in_the_same_month() {
+        let apart = |now: &str, before: &str| {
+            let all = periods(&[before, now]);
+            all[1].years_after(&all[0])
+        };
+        assert_eq!(apart("2026.09", "2025.09"), Some(1));
+        // The last Saturday of a month may be one of the next.
+        assert_eq!(apart("2026.02", "2025.01"), Some(1));
+        assert_eq!(apart("2026.01", "2023.02"), Some(3));
+        assert_eq!(apart("2025", "2022.12"), Some(3));
+        assert_eq!(apart("2026.09", "2026.06"), None);
+        assert_eq!(apart("2025.12", "2024.06"), None);
+        assert_eq!(apart("최근 4분기", "2025.12"), None);
+        let all = periods(&["2024.12", "2025.03", "2025.12", "2026.03"]);
+        let [before, last] = a_year_apart(&all).unwrap();
+        assert_eq!((&*before.period, &*last.period), ("2025.03", "2026.03"));
+        assert!(a_year_apart(&all[..2]).is_none());
+        assert!(a_year_apart(&[]).is_none());
+    }
+
+    #[test]
+    fn earnings_per_share_grow_by_parts_of_a_cent() {
+        let [before, now] = [dec!(36), dec!(54)].map(|income| Figures {
+            net_income: Some(income),
+            shares: Some(dec!(1000)),
+            ..Figures::default()
+        });
+        assert_eq!(growth(before.eps(), now.eps()), Some(dec!(0.5)));
     }
 
     #[test]
@@ -613,6 +671,21 @@ mod tests {
         assert_eq!(f.yearly_growth(|f| f.revenue), Some((dec!(0.1), 2)));
         f.years[2].revenue = Some(dec!(-1));
         assert_eq!(f.yearly_growth(|f| f.revenue), None);
+    }
+
+    #[test]
+    fn years_that_are_missing_count_for_the_growth_over_them() {
+        let (mut f, _) = apple();
+        f.years = periods(&["2021.12", "2022.12", "2024.12"]);
+        f.years[0].revenue = Some(dec!(1000));
+        f.years[2].revenue = Some(dec!(1331));
+        assert_eq!(f.yearly_growth(|f| f.revenue), Some((dec!(0.1), 3)));
+        // Since then the business year ends half a year later.
+        f.years[2].period = "2025.06".into();
+        assert_eq!(f.yearly_growth(|f| f.revenue), None);
+        f.years.insert(2, f.years[2].clone());
+        f.years[2].period = "2023.06".into();
+        assert_eq!(f.yearly_growth(|f| f.revenue), Some((dec!(0), 2)));
     }
 }
 

@@ -88,7 +88,7 @@ pub(super) fn column(
     let facts = [
         (
             tr!("분배율"),
-            now.map_or_else(unknown, percent),
+            now.map_or_else(unknown, format::dividend_yield),
             tr!(
                 "최근 1년 동안의 주당 분배금(세전)을 지금 주가로 나눈 값입니다. 앞으로도 그만큼 준다는 \
              뜻은 아닙니다."
@@ -140,7 +140,7 @@ pub(super) fn column(
             gap: &|_| tr!("값 없음"),
             write: &|value| {
                 let value = Decimal::from_f64_retain(value / 100.0).unwrap_or_default();
-                percent(value.round_dp(4))
+                format::dividend_yield(value.round_dp(4))
             },
         };
         past::past(ui, ui.id().with(("yield", symbol)), rect, &line);
@@ -235,11 +235,4 @@ fn payments(ui: &mut Ui, state: &mut State, fund: &Payouts, in_year: usize, toda
         text::paragraph(ui, who, 13.5, theme::muted());
     }
     ui.add_space(BELOW_CHART);
-}
-
-fn percent(rate: Decimal) -> String {
-    match rate.is_zero() {
-        true => "0%".into(),
-        false => format::percent_fine(rate),
-    }
 }

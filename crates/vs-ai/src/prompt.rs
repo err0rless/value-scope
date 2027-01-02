@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    Filter, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Past, Payouts, Phrase,
-    Range, RuleDraft, Scope, Side, Store, Symbol, Topic, Trigger, Unit, is_english, phrase, tr,
-    trf,
+    Filter, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Origin, Past, Payouts,
+    Phrase, Range, RuleDraft, Scope, Side, Store, Symbol, Topic, Trigger, Unit, is_english, phrase,
+    tr, trf,
 };
 
 /// The rules below are in English for both. This is what differs in them.
@@ -245,6 +245,21 @@ fn amount(value: Option<Decimal>) -> String {
     })
 }
 
+fn unit(currency: Currency) -> &'static str {
+    match currency {
+        Currency::Krw => tr!("원" as prompt),
+        Currency::Usd => tr!("달러" as prompt),
+    }
+}
+
+/// Belongs behind a title, as what is made up looks real.
+fn mark(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Live => "",
+        Origin::Sample => tr!(" — 실제가 아닌 예시 수치"),
+    }
+}
+
 fn figures(kind: &str, f: &Figures) -> String {
     trf!(
         "{kind}{}: 매출 {}, 영업이익 {}, 순이익 {}, EBITDA {}, 영업현금흐름 {}, 설비투자 {}, 잉여현금흐름 {}",
@@ -263,7 +278,7 @@ fn figures(kind: &str, f: &Figures) -> String {
 /// annual report for what it does, and what came after it.
 pub fn reports<'a>(store: &'a Store, symbol: &Symbol) -> Vec<(&'a Filing, usize)> {
     let filings = store.filings.get(symbol).into_iter().flatten();
-    let real = filings.filter(|f| f.origin == vs_core::Origin::Live);
+    let real = filings.filter(|f| f.origin == Origin::Live);
     let newest = |is_wanted: &dyn Fn(&Filing) -> bool| {
         let wanted = real.clone().filter(|f| is_wanted(f));
         wanted.max_by_key(|f| f.date)
@@ -344,7 +359,6 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
     }
 }
 
-/// `documents` are the texts of [`reports`], or why there is none.
 /// What a fund has paid within a year.
 fn payouts(store: &Store, fund: &Payouts, today: NaiveDate) -> String {
     let mut text = String::from(tr!("ETF라서 재무제표가 없습니다.\n"));
@@ -379,6 +393,7 @@ fn payouts(store: &Store, fund: &Payouts, today: NaiveDate) -> String {
     text
 }
 
+/// `documents` are the texts of [`reports`], or why there is none.
 fn company(
     material: &mut Material,
     store: &Store,
@@ -395,12 +410,7 @@ fn company(
         material.add(&title, filing.url.as_ref(), text);
     }
     if let Some(Ok(f)) = store.fundamentals.get(symbol) {
-        // Ratios of a sample price would look real.
-        let is_sample = f.origin == vs_core::Origin::Sample;
-        let unit = match f.currency {
-            Currency::Krw => tr!("원" as prompt),
-            Currency::Usd => tr!("달러" as prompt),
-        };
+        let unit = unit(f.currency);
         let mut text = trf!("단위: {unit}\n{}\n", figures("", &f.latest));
         // Newest first. The last quarter of a year ends with it, so each says what it is.
         for period in f.quarters.iter().rev() {
@@ -469,11 +479,7 @@ fn company(
             let _ = writeln!(text, "{}", trf!("참고: {note}"));
         }
         let day = f.as_of.map(|d| d.to_string()).unwrap_or_default();
-        let sample = if is_sample {
-            tr!(" — 실제가 아닌 예시 수치")
-        } else {
-            ""
-        };
+        let sample = mark(f.origin);
         material.add(
             &trf!("재무제표 ({}, {day} 기준){sample}", f.source),
             None,
@@ -486,22 +492,17 @@ fn company(
             // The answer shouldn't say that there are none.
             false => tr!("ETF라서 재무제표가 없습니다. 분배율과 지난 분배금은 앱의 종목 화면에 나오지만, 사용자가 AI에 보내도록 켜지 않아 여기에는 없습니다.").into(),
         };
-        let sample = match fund.origin {
-            vs_core::Origin::Live => "",
-            vs_core::Origin::Sample => {
-                tr!(" — 실제가 아닌 예시 수치")
-            }
-        };
+        let sample = mark(fund.origin);
         material.add(&trf!("분배금 ({}){sample}", fund.source), None, &text);
     }
     if let Some(quote) = store.quotes.get(symbol) {
         let rate = amount(quote.change_rate());
         material.add(
             match quote.origin {
-                vs_core::Origin::Live => {
+                Origin::Live => {
                     tr!("현재 시세 (토스증권)")
                 }
-                vs_core::Origin::Sample => tr!("현재 시세 — 실제가 아닌 예시 수치"),
+                Origin::Sample => tr!("현재 시세 — 실제가 아닌 예시 수치"),
             },
             None,
             &trf!("{} 전일 대비 비율 {rate}", quote.price),
@@ -523,13 +524,15 @@ fn company(
 }
 
 fn briefing(material: &mut Material, store: &Store) {
-    let held = store.portfolio().into_iter().flat_map(|p| &p.holdings);
+    let portfolio = store.portfolio();
+    let held = portfolio.into_iter().flat_map(|p| &p.holdings);
     let held: Vec<String> = held
         .map(|h| {
             let name = format!("{} ({})", h.name, h.symbol);
             if store.ai.shares_amounts {
+                let unit = unit(h.currency);
                 trf!(
-                    "{name} {}주, 평가액 {}, 오늘 {}",
+                    "{name} {}주, 평가액 {} {unit}, 오늘 {} {unit}",
                     h.quantity,
                     h.value,
                     h.day_profit
@@ -540,8 +543,9 @@ fn briefing(material: &mut Material, store: &Store) {
         })
         .collect();
     let watched: Vec<&str> = store.watched.iter().map(|s| store.name(s)).collect();
+    let sample = portfolio.map_or("", |p| mark(p.origin));
     material.add(
-        tr!("내 종목" as prompt),
+        &format!("{}{sample}", tr!("내 종목" as prompt)),
         None,
         &trf!("보유: {}\n관심: {}", held.join(" / "), watched.join(" / ")),
     );
@@ -720,7 +724,12 @@ pub fn read_filter(answer: &Value) -> Result<(Filter, String), String> {
             continue;
         };
         let (scale, _) = scale(metric);
-        let number = |key: &str| condition[key].as_f64().map(|v| v * scale);
+        // No figure comes near, so nothing else is found, and no limit is infinite.
+        const MOST: f64 = 1e20;
+        let number = |key: &str| {
+            let value = condition[key].as_f64()?;
+            Some((value * scale).clamp(-MOST, MOST))
+        };
         let (least, most) = (number("least"), number("most"));
         // Nothing could meet the one without the other.
         if least.zip(most).is_some_and(|(least, most)| least > most) {
@@ -847,7 +856,7 @@ pub fn read_rule(answer: &Value, symbol: &Symbol, today: NaiveDate) -> Result<Ru
 
 #[cfg(test)]
 mod tests {
-    use vs_core::{Event, Service, sample};
+    use vs_core::{Event, Language, Service, sample, speak_here};
 
     use super::*;
 
@@ -883,6 +892,38 @@ mod tests {
     }
 
     #[test]
+    fn what_is_held_has_its_currency_and_says_if_it_is_made_up() {
+        for (language, units, sample) in [
+            (Language::Korean, ["원", "달러"], "예시 수치"),
+            (Language::English, ["won", "US dollars"], "sample"),
+        ] {
+            speak_here(language);
+            let mut store = store();
+            store.ai.shares_amounts = true;
+            let ask = |store: &Store| {
+                let prompt = write(&AiTask::Briefing, store, &[], today()).unwrap();
+                assert!(prompt.question.contains(&prompt.sources[0].title));
+                (prompt.question, prompt.sources[0].title.clone())
+            };
+            let (question, title) = ask(&store);
+            assert!(title.contains(sample), "{title}");
+            for (country, unit) in [Country::Kr, Country::Us].into_iter().zip(units) {
+                let held = &store.portfolio().unwrap().holdings;
+                let held = held.iter().find(|h| h.country == country).unwrap();
+                for amount in [held.value, held.day_profit] {
+                    assert!(
+                        question.contains(&format!(" {amount} {unit}")),
+                        "{question}"
+                    );
+                }
+            }
+            store.paper_portfolio.as_mut().unwrap().origin = Origin::Live;
+            let (_, title) = ask(&store);
+            assert!(!title.contains(sample), "{title}");
+        }
+    }
+
+    #[test]
     fn what_a_fund_pays_is_only_told_to_a_tool_that_learns_nothing() {
         let mut store = store();
         let symbol = Symbol::new("AAPL");
@@ -896,7 +937,7 @@ mod tests {
                 amount: "0.2782".parse().unwrap(),
             }],
             source: "Tiingo".into(),
-            origin: vs_core::Origin::Live,
+            origin: Origin::Live,
         })));
         store.ai.tool = Some(vs_core::AiTool::Codex);
         let task = AiTask::Company(symbol);
@@ -936,6 +977,14 @@ mod tests {
         assert_eq!(filter.range(Metric::MarketCap), Range::from(1e12));
         assert_eq!(filter.ranges.len(), 3);
         assert_eq!(note, "차트는 볼 수 없습니다.");
+        let (filter, _) = read_filter(&answer(json!([condition(
+            "MarketCap",
+            json!(-1e305),
+            json!(1e305)
+        ),])))
+        .unwrap();
+        let range = filter.range(Metric::MarketCap);
+        assert_eq!((range.least, range.most), (Some(-1e20), Some(1e20)));
         assert!(read_filter(&answer(json!([]))).is_err());
         assert!(read_filter(&json!("nonsense")).is_err());
     }
@@ -946,7 +995,7 @@ mod tests {
 
     #[test]
     fn nothing_korean_is_asked_in_english() {
-        vs_core::speak_here(vs_core::Language::English);
+        speak_here(Language::English);
         let mut store = store();
         let apple = Symbol::new("AAPL");
         store.ai.shares_amounts = true;
@@ -1012,7 +1061,7 @@ mod tests {
             form: Some(form.into()),
             kind,
             date: day.parse().unwrap(),
-            origin: vs_core::Origin::Live,
+            origin: Origin::Live,
             source: "SEC".into(),
             title: "보고".into(),
             ..sample::filings(&Symbol::new("AAPL")).remove(0)

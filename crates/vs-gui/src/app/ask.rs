@@ -2,14 +2,14 @@
 //! of the user. It also leads back to everything that has been answered since the start.
 
 use eframe::egui::{
-    Align, Align2, Color32, Context, CursorIcon, Id, Key, Layout, Rect, Response, Sense, Ui,
-    WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, Context, CursorIcon, Id, Layout, Rect, Response, Sense, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
 use vs_core::{
     AiJob, AiJobId, AiState, AiTask, Phrase, Store, Symbol, is_english, phrase, tr, trf,
 };
 
-use super::{Act, Cx, ai};
+use super::{Act, Cx, ai, is_entered};
 use crate::format::{self, own};
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
@@ -75,8 +75,7 @@ impl State {
     fn ask(&mut self, cx: &mut Cx, question: &str) {
         let task = AiTask::Ask(self.subject(), self.seen.clone(), question.to_owned());
         let job = ai::find(cx.store, &task);
-        // The same again would only take time.
-        if !job.is_some_and(|job| matches!(job.state, AiState::Working | AiState::Done(_))) {
+        if !job.is_some_and(|job| ai::is_current(job, cx.now)) {
             cx.act(Act::Explain(task.clone()));
         }
         self.shown = Some(task);
@@ -158,8 +157,7 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     if is_first {
         response.request_focus();
     }
-    // Only now is the last syllable there that was still being put together.
-    let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let is_entered = is_entered(ui, &response);
     let at = pos2(rect.left() + 21.0, rect.center().y);
     paint_icon(ui.painter(), at, 18.0, Icon::Sparkle, theme::muted());
     let question = state.text.trim().to_owned();

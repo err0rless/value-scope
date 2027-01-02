@@ -40,7 +40,7 @@ fn korean(hand: &Hand) -> Vec<String> {
 fn nothing_on_the_page_is_in_korean() {
     for symbol in STOCKS {
         let mut hand = deep(World::Sample, symbol, WHOLE);
-        for step in ["rest", "click Quarterly; rest", "click Yearly; rest"] {
+        for step in ["rest", "click Quarterly; rest", "click Annual; rest"] {
             hand.play(step);
             assert_eq!(korean(&hand), [""; 0], "{symbol}: {step}");
         }

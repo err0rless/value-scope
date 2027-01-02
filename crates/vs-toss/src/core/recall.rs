@@ -10,7 +10,8 @@ use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use vs_core::{OrderDraft, OrderSize, Phrase, RuleDraft, RuleState, Time, phrase, tr, trf};
 
-use super::rules::{DELETED, GRACE, Kept, note, pause_all};
+use super::paper::pause_all;
+use super::rules::{DELETED, GRACE, Kept, note};
 use super::trade::{ARRIVAL, cancel_call};
 use super::{Core, Task};
 use crate::auto::{Listed, Remote, Run, read_conditional, read_runs};
@@ -888,8 +889,7 @@ impl Core {
     /// Takes all rules of this app back from the broker.
     fn stop_rules(&mut self, tally: &Shared) {
         let is_connected = self.connected_client().is_some();
-        let open = self.kept.iter().filter(|k| k.is_open());
-        for kept in open.cloned().collect::<Vec<Kept>>() {
+        for kept in self.open_rules().cloned().collect::<Vec<Kept>>() {
             let text = trf!("규칙 {}", self.name_of(&kept));
             let note = match &kept.remote {
                 None => trf!(
@@ -935,7 +935,11 @@ impl Core {
         if tally.left > 0 {
             return;
         }
-        let mut text = String::from(tr!("모의투자로 전환하고 모의 규칙을 멈췄습니다."));
+        // While trading is off the user sees nothing of what is on paper.
+        let mut text = match self.setup.trades {
+            true => tr!("모의투자로 전환하고 모의 규칙을 멈췄습니다.").to_owned(),
+            false => String::new(),
+        };
         if tally.orders > 0 {
             let count = tally.orders;
             let said = counted(count, "live order");
@@ -965,9 +969,13 @@ impl Core {
                 tally.unreached.join(" / ")
             );
         }
+        if text.is_empty() {
+            text += tr!("토스증권에 중지할 주문이나 규칙이 없습니다.");
+        }
+        let text = text.trim_start();
         match tally.failed.is_empty() && tally.unreached.is_empty() {
-            true => self.done(tr!("전체 중지"), &text),
-            false => self.problem(tr!("일부를 중지하지 못함"), &text),
+            true => self.done(tr!("전체 중지"), text),
+            false => self.problem(tr!("일부를 중지하지 못함"), text),
         }
     }
 
@@ -1016,8 +1024,7 @@ impl Core {
         }
         let orders = self.journal.open_orders(self.now());
         let orders = orders.filter(|e| e.is_unwanted).count();
-        let rules = self.kept.iter().filter(|k| k.is_unwanted && k.is_open());
-        let rules = rules.count();
+        let rules = self.open_rules().filter(|k| k.is_unwanted).count();
         let (said, kept) = (counted(orders, "order"), counted(rules, "rule"));
         let left = match (orders, rules) {
             (0, 0) => return,

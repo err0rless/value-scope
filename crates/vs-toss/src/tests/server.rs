@@ -13,11 +13,11 @@ use rust_decimal::{Decimal, dec};
 use serde_json::{Value, json};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
-use vs_core::{Country, INDICATORS, Secret, Time};
+use vs_core::{Country, INDICATORS, Secret, Time, new_york};
 
 use super::schema;
 use crate::client::{Addresses, Keys};
-use crate::hours::{new_york, trading_date};
+use crate::hours::trading_date;
 use crate::wire::{Fields, seoul};
 
 pub const ID: &str = "test-client-id";
@@ -120,9 +120,13 @@ pub struct World {
     pub rate: Option<Decimal>,
     pub warnings: HashMap<String, Value>,
     pub halted: HashSet<String>,
+    /// How many there are of every stock.
+    pub shares: Decimal,
     pub holidays: HashSet<(Country, NaiveDate)>,
     /// Daily closes, oldest first, the last one is today.
     pub daily: HashMap<String, Vec<Decimal>>,
+    /// The daily candle of today is there.
+    pub has_today: bool,
     /// How many candles of a minute there are.
     pub minutes: i64,
     /// When a stock was traded last, if not now.
@@ -183,8 +187,10 @@ impl World {
             rate: Some(dec!(1_400)),
             warnings: HashMap::new(),
             halted: HashSet::new(),
+            shares: dec!(1_000_000),
             holidays: [(Country::Us, "2026-07-03".parse().unwrap())].into(),
             daily: HashMap::new(),
+            has_today: true,
             minutes: 30,
             traded: HashMap::new(),
             page: 100,
@@ -368,7 +374,7 @@ impl World {
             },
             "status": "ACTIVE",
             "currency": Self::currency(symbol),
-            "sharesOutstanding": "1000000",
+            "sharesOutstanding": self.shares.to_string(),
             "koreanMarketDetail": (!is_us).then(|| json!({
                 "liquidationTrading": false, "nxtSupported": true,
                 "krxTradingSuspended": is_halted, "nxtTradingSuspended": is_halted})),
@@ -430,7 +436,7 @@ impl World {
                 let at = date.and_hms_opt(hour, 0, 0).unwrap();
                 candle(at.and_local_timezone(seoul()).unwrap(), *close)
             });
-            days.collect()
+            days.skip(usize::from(!self.has_today)).collect()
         } else {
             let end = before.unwrap_or(self.now()).timestamp() / 60 * 60;
             let end = DateTime::from_timestamp(end, 0).unwrap();

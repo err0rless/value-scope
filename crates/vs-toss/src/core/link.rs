@@ -59,18 +59,26 @@ impl Core {
         self.hurry(&[Task::Probe]);
     }
 
-    /// Ends the connection. Answers that are still on their way are dropped.
+    /// Ends the connection.
     fn leave(&mut self) {
-        self.epoch += 1;
+        self.drop_answers();
         self.line += 1;
         self.socket = None;
         self.heard = None;
-        self.tasks.clear();
-        self.desk.void();
         self.phase = Phase::Idle;
         if let Some(client) = self.client.take() {
             client.close();
         }
+    }
+
+    /// Nothing comes back of what was asked for until now, so it may all be asked for again.
+    fn drop_answers(&mut self) {
+        self.epoch += 1;
+        self.tasks.clear();
+        self.desk.void();
+        self.market.forget_questions();
+        self.details.forget_questions();
+        self.income = Default::default();
     }
 
     /// Made-up prices, and made-up money that only belongs to them.
@@ -94,7 +102,14 @@ impl Core {
     fn enter_live(&mut self) {
         self.keep_ledger();
         self.is_sample = false;
+        // Who buys and sells doesn't say of itself that it is made up.
+        for (symbol, _) in std::mem::take(&mut self.market.samples) {
+            self.tell(Event::Flows(symbol, Vec::new()));
+        }
         self.change_world();
+        // That ends what is held in the samples, too. Nothing else would take its place as long as
+        // the account can't be read and nobody trades on paper.
+        self.tell(Event::NoAccount);
         self.tell(Event::Indicators(Vec::new()));
         self.tell(Event::Notable(Vec::new()));
         self.tell_watched();
@@ -147,7 +162,7 @@ impl Core {
         }
         self.trial = None;
         let orders = self.journal.open_orders(self.now()).count();
-        let rules = self.kept.iter().filter(|k| k.is_open()).count();
+        let rules = self.open_rules().count();
         self.enter_samples(Link::Missing);
         let left = [
             (tr!("미체결 주문" as count), orders, tr!("건" as count)),
@@ -278,8 +293,14 @@ impl Core {
         let usual = accounts.iter().find(|a| a.kind == wire::BROKERAGE.get());
         let chosen = self.settings.account.filter(is_known);
         let chosen = chosen.or(usual.or(accounts.first()).map(|a| a.id));
+        // With other keys the same id can stand for the account of somebody else.
+        let number = |accounts: &[Account], id: Option<i64>| {
+            let account = accounts.iter().find(|a| Some(a.id) == id);
+            account.map(|a| (a.id, a.label.clone()))
+        };
+        let is_same = number(&self.accounts, self.account) == number(&accounts, chosen);
         self.accounts = accounts;
-        if self.account.is_some() && self.account != chosen {
+        if self.account.is_some() && !is_same {
             self.change_account(chosen);
         } else {
             self.account = chosen;
@@ -315,11 +336,8 @@ impl Core {
                 tr!("계좌가 바뀌어 모의투자로 전환했습니다."),
             );
         }
-        self.desk.void();
-        self.epoch += 1;
-        self.tasks.clear();
+        self.drop_answers();
         self.real = Real::default();
-        self.income = Default::default();
         self.forget_registry();
         self.shown.real = None;
         self.stale.orders = true;
@@ -358,7 +376,7 @@ impl Core {
     pub(super) fn hear(&mut self, news: News) {
         match news {
             News::Up(topics) => {
-                self.heard = Some(topics);
+                self.heard = Some((topics, Instant::now()));
                 // Whatever has happened before isn't told.
                 self.hurry(&[Task::Prices, Task::Book, Task::Orders, Task::Conditionals]);
                 if self.phase == Phase::Down {

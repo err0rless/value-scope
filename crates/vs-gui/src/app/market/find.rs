@@ -13,14 +13,14 @@ use eframe::egui::{
 };
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{
-    Command, Country, Decimal, Filter, Metric, Origin, Preset, Row, ScreenState, is_english, tr,
-    trf,
+    Command, Country, Decimal, Filter, Metric, Origin, Preset, Row, ScreenState, Store, is_english,
+    tr, trf,
 };
 
 use self::conditions::Typing;
 use self::wish::Wish;
 use super::{Part, choose_part, turn};
-use crate::app::Cx;
+use crate::app::{Cx, is_cut_off};
 use crate::format::{self, particle};
 use crate::theme;
 use crate::ui::clicks;
@@ -438,6 +438,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, part: &mut Part,
     });
 }
 
+/// Whether no figures are on their way: the broker has to tell first which stocks there are.
+fn is_stuck(store: &Store) -> bool {
+    store.screening.state == ScreenState::Idle && is_cut_off(store)
+}
+
 /// How many meet the conditions, and of how many. Returns the place of the last line.
 fn count(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &State) -> Rect {
     let screening = &cx.store.screening;
@@ -445,7 +450,7 @@ fn count(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &State) -> Rect {
     let (found, filter) = (&state.found, &state.wanted.filter);
     let has_rows = !found.is_unknown(filter.country);
     let below = match &screening.state {
-        ScreenState::Idle | ScreenState::Loading(_) if !has_rows => {
+        ScreenState::Idle | ScreenState::Loading(_) if !has_rows && !is_stuck(cx.store) => {
             page::waiting(ui, grid, state.title(), "", 0.0).below
         }
         _ => {
@@ -483,8 +488,10 @@ fn count(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &State) -> Rect {
             let percent = (100.0 * part).floor();
             (Some(part), Some(trf!("재무 정보 모으는 중 {percent}%")))
         }
-        ScreenState::Idle if !has_rows => (None, Some(tr!("재무 정보를 기다리는 중").into())),
-        ScreenState::Failed(_) if !has_rows => {
+        ScreenState::Idle if !has_rows && !is_stuck(cx.store) => {
+            (None, Some(tr!("재무 정보를 기다리는 중").into()))
+        }
+        ScreenState::Idle | ScreenState::Failed(_) if !has_rows => {
             (None, Some(tr!("재무 정보를 받지 못했습니다").into()))
         }
         ScreenState::Ready if !has_rows => (None, None),

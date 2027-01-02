@@ -2,7 +2,7 @@
 //! need an answer before something is switched or taken away.
 
 use eframe::egui::{
-    Align2, Context, Id, Key, Layout, Rect, RectAlign, Response, Sense, Ui, WidgetInfo, WidgetType,
+    Align2, Context, Id, Layout, Rect, RectAlign, Response, Sense, Ui, WidgetInfo, WidgetType,
     pos2, text_edit::TextEditState, vec2,
 };
 use vs_core::{
@@ -10,7 +10,7 @@ use vs_core::{
     Store, Tone, TradeMode, phrase, tr, trf,
 };
 
-use super::{Act, Cx, Dialog, Page, ai, trade};
+use super::{Act, Cx, Dialog, Page, ai, is_entered, trade};
 use crate::choices::Appearance;
 use crate::format::{self, own};
 use crate::theme;
@@ -70,11 +70,15 @@ impl LimitFields {
     }
 }
 
-/// Takes a secret out of its field. Nothing of it stays in the field or in what egui keeps
+/// Takes what was typed out of its field. Nothing of it stays in the field or in what egui keeps
 /// for undoing.
-fn take_secret(ctx: &Context, id: Id, text: &mut String) -> Secret {
+fn take_typed(ctx: &Context, id: Id, text: &mut String) -> String {
     TextEditState::default().store(ctx, id);
-    let typed = std::mem::take(text);
+    std::mem::take(text)
+}
+
+fn take_secret(ctx: &Context, id: Id, text: &mut String) -> Secret {
+    let typed = take_typed(ctx, id, text);
     let secret = Secret(typed.trim().to_owned());
     let mut bytes = typed.into_bytes();
     bytes.fill(0);
@@ -160,7 +164,7 @@ fn labeled(ui: &mut Ui, id: Id, label: &str, field: Field, text: &mut String) ->
     text::paint(ui, at, Align2::LEFT_CENTER, label, font, theme::muted());
     let place = rect.with_min_y(rect.top() + LABEL);
     let response = field.put(ui, id, place, text);
-    response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+    is_entered(ui, &response)
 }
 
 const HOW_TO_GET_KEYS: Phrase = phrase!(
@@ -264,7 +268,14 @@ fn accounts(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
     page::section(ui, tr!("계좌"), |_| {});
     if store.accounts.is_empty() {
-        text::paragraph(ui, tr!("계좌를 불러오고 있습니다."), 14.0, theme::muted());
+        // They come together with the connection.
+        let text = match store.link(Source::Toss) {
+            Link::Connected => tr!(
+                "연결되었지만 사용할 수 있는 계좌가 없습니다. 토스증권 앱에서 종합매매 계좌를 확인해 주세요."
+            ),
+            _ => tr!("계좌를 불러오고 있습니다."),
+        };
+        text::paragraph(ui, text, 14.0, theme::muted());
         return;
     }
     for account in &store.accounts {
@@ -279,50 +290,113 @@ fn accounts(ui: &mut Ui, cx: &mut Cx) {
     }
 }
 
-fn dart(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let link = cx.store.link(Source::Dart);
-    let title = ["OpenDART", tr!("국내 공시와 재무제표")];
-    section(ui, title, Some(link), |ui| {
-        if let Link::Failed(why) = link {
-            note(ui, why, Note::Problem);
-        }
-        if matches!(link, Link::Connected | Link::Connecting) {
-            let text = tr!("국내 기업의 공시와 재무제표를 받고 있습니다.");
-            text::paragraph(ui, text, 14.0, theme::muted());
-            if forget_button(ui, tr!("OpenDART 키 삭제")) {
-                cx.act(Act::Ask(Dialog::ForgetDart));
-            }
-            return;
-        }
-        let text =
-            tr!("금융감독원이 무료로 주는 인증키를 넣으면 국내 종목의 공시와 지표가 보입니다.");
-        text::paragraph(ui, text, 14.0, theme::muted());
-        let id = Id::new("dart key");
-        let field = Field {
-            is_secret: true,
-            hint: tr!("40자리 인증키 붙여 넣기"),
-            ..Field::new(tr!("OpenDART 인증키"), ui.available_width())
-        };
-        let is_entered = labeled(ui, id, tr!("인증키"), field, &mut state.dart);
-        let is_ready = !state.dart.trim().is_empty();
-        ui.horizontal(|ui| {
-            let save = Button::new(tr!("저장")).named(tr!("OpenDART 키 저장"));
-            let is_clicked = save.enabled(is_ready).width(110.0).show(ui).clicked();
-            if is_ready && (is_clicked || is_entered) {
-                let key = take_secret(ui.ctx(), id, &mut state.dart);
-                cx.send(Command::SaveDartKey(key));
-            }
-            web_button(ui, cx, tr!("인증키 신청"), DART_GUIDE);
-        });
-    });
+/// A source that only answers with a key of the user.
+struct Keyed {
+    source: Source,
+    title: [&'static str; 2],
+    /// What comes from it.
+    brings: &'static str,
+    /// The button that deletes the key.
+    forget: (&'static str, Dialog),
+    how_to: &'static str,
+    label: &'static str,
+    /// For screen readers.
+    name: &'static str,
+    hint: &'static str,
+    save: (&'static str, fn(Secret) -> Command),
+    guide: (&'static str, &'static str),
 }
 
+impl Keyed {
+    fn show(self, ui: &mut Ui, cx: &mut Cx, key: &mut String) {
+        let link = cx.store.link(self.source);
+        section(ui, self.title, Some(link), |ui| {
+            if let Link::Failed(why) = link {
+                note(ui, why, Note::Problem);
+            }
+            if matches!(link, Link::Connected | Link::Connecting) {
+                text::paragraph(ui, self.brings, 14.0, theme::muted());
+                let (name, question) = self.forget;
+                if forget_button(ui, name) {
+                    cx.act(Act::Ask(question));
+                }
+                return;
+            }
+            text::paragraph(ui, self.how_to, 14.0, theme::muted());
+            let id = Id::new(("key", self.source));
+            let field = Field {
+                is_secret: true,
+                hint: self.hint,
+                ..Field::new(self.name, ui.available_width())
+            };
+            let is_entered = labeled(ui, id, self.label, field, key);
+            let is_ready = !key.trim().is_empty();
+            ui.horizontal(|ui| {
+                let (name, command) = self.save;
+                let save = Button::new(tr!("저장")).named(name).width(110.0);
+                let is_clicked = save.enabled(is_ready).show(ui).clicked();
+                if is_ready && (is_clicked || is_entered) {
+                    cx.send(command(take_secret(ui.ctx(), id, key)));
+                }
+                let (name, address) = self.guide;
+                web_button(ui, cx, name, address);
+            });
+        });
+    }
+}
+
+fn dart(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let source = Keyed {
+        source: Source::Dart,
+        title: ["OpenDART", tr!("국내 공시와 재무제표")],
+        brings: tr!("국내 기업의 공시와 재무제표를 받고 있습니다."),
+        forget: (tr!("OpenDART 키 삭제"), Dialog::ForgetDart),
+        how_to: tr!("금융감독원이 무료로 주는 인증키를 넣으면 국내 종목의 공시와 지표가 보입니다."),
+        label: tr!("인증키"),
+        name: tr!("OpenDART 인증키"),
+        hint: tr!("40자리 인증키 붙여 넣기"),
+        save: (tr!("OpenDART 키 저장"), Command::SaveDartKey),
+        guide: (tr!("인증키 신청"), DART_GUIDE),
+    };
+    source.show(ui, cx, &mut state.dart);
+}
+
+fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let source = Keyed {
+        source: Source::Tiingo,
+        title: ["Tiingo", tr!("미국 배당 기록")],
+        brings: tr!("미국 주식의 배당과 ETF의 분배금을 받고 있습니다."),
+        forget: (tr!("Tiingo 토큰 삭제"), Dialog::ForgetTiingo),
+        how_to: tr!("무료로 가입해 받은 토큰을 넣으면 미국 주식의 배당과 ETF의 분배금이 보입니다."),
+        label: tr!("토큰"),
+        name: tr!("Tiingo 토큰"),
+        hint: tr!("토큰 붙여 넣기"),
+        save: (tr!("Tiingo 토큰 저장"), Command::SaveFundKey),
+        guide: (tr!("토큰 발급"), TIINGO_GUIDE),
+    };
+    source.show(ui, cx, &mut state.tiingo);
+}
+
+/// It works without a contact. The one that is kept is never shown, only that there is one.
 fn sec(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Sec);
     let title = ["SEC EDGAR", tr!("미국 공시와 재무제표")];
+    let tell = |cx: &mut Cx, title: &str| {
+        cx.act(Act::Tell(Tone::Done, title.into(), String::new()));
+    };
     section(ui, title, Some(link), |ui| {
         if let Link::Failed(why) = link {
             note(ui, why, Note::Problem);
+        }
+        if cx.store.has_sec_contact {
+            let text = tr!("연락처를 저장해 두었습니다. SEC에만 보냅니다.");
+            text::paragraph(ui, text, 14.0, theme::muted());
+            let button = Button::new(tr!("연락처 삭제")).named(tr!("SEC 연락처 삭제"));
+            if button.icon(Icon::Trash).show(ui).clicked() {
+                cx.send(Command::SetSecContact(String::new()));
+                tell(cx, tr!("SEC 연락처를 지웠습니다"));
+            }
+            return;
         }
         let text = tr!(
             "키 없이 쓸 수 있습니다. 다만 SEC는 요청에 연락처를 적어 달라고 하며, 없으면 일부 요청을 거절합니다. 적은 이메일은 SEC에만 보냅니다."
@@ -334,64 +408,17 @@ fn sec(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             ..Field::new(tr!("SEC에 보낼 이메일"), ui.available_width())
         };
         let is_entered = labeled(ui, id, tr!("연락처 이메일"), field, &mut state.contact);
-        let contact = state.contact.trim();
-        let is_ready = contact.is_empty() || contact.contains('@');
+        let is_ready = state.contact.contains('@');
         let save = Button::new(tr!("저장"))
             .named(tr!("SEC 연락처 저장"))
             .width(110.0);
         let is_clicked = save.enabled(is_ready).show(ui).clicked();
         if is_ready && (is_clicked || is_entered) {
-            cx.send(Command::SetSecContact(contact.to_owned()));
-            let title = if contact.is_empty() {
-                tr!("SEC 연락처를 지웠습니다")
-            } else {
-                tr!("SEC 연락처를 저장했습니다")
-            };
-            cx.act(Act::Tell(Tone::Done, title.into(), String::new()));
+            let contact = take_typed(ui.ctx(), id, &mut state.contact);
+            cx.send(Command::SetSecContact(contact.trim().to_owned()));
+            tell(cx, tr!("SEC 연락처를 저장했습니다"));
         }
     });
-}
-
-fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let link = cx.store.link(Source::Tiingo);
-    section(
-        ui,
-        ["Tiingo", tr!("미국 배당 기록")],
-        Some(link),
-        |ui| {
-            if let Link::Failed(why) = link {
-                note(ui, why, Note::Problem);
-            }
-            if matches!(link, Link::Connected | Link::Connecting) {
-                let text = tr!("미국 주식의 배당과 ETF의 분배금을 받고 있습니다.");
-                text::paragraph(ui, text, 14.0, theme::muted());
-                if forget_button(ui, tr!("Tiingo 토큰 삭제")) {
-                    cx.act(Act::Ask(Dialog::ForgetTiingo));
-                }
-                return;
-            }
-            let text =
-                tr!("무료로 가입해 받은 토큰을 넣으면 미국 주식의 배당과 ETF의 분배금이 보입니다.");
-            text::paragraph(ui, text, 14.0, theme::muted());
-            let id = Id::new("tiingo token");
-            let field = Field {
-                is_secret: true,
-                hint: tr!("토큰 붙여 넣기"),
-                ..Field::new(tr!("Tiingo 토큰"), ui.available_width())
-            };
-            let is_entered = labeled(ui, id, tr!("토큰"), field, &mut state.tiingo);
-            let is_ready = !state.tiingo.trim().is_empty();
-            ui.horizontal(|ui| {
-                let save = Button::new(tr!("저장")).named(tr!("Tiingo 토큰 저장"));
-                let is_clicked = save.enabled(is_ready).width(110.0).show(ui).clicked();
-                if is_ready && (is_clicked || is_entered) {
-                    let key = take_secret(ui.ctx(), id, &mut state.tiingo);
-                    cx.send(Command::SaveFundKey(key));
-                }
-                web_button(ui, cx, tr!("토큰 발급"), TIINGO_GUIDE);
-            });
-        },
-    );
 }
 
 /// Whether everything is light or dark.

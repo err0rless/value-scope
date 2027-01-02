@@ -22,7 +22,6 @@ impl Core {
         self.learn_rate(Rate {
             buying: RATE,
             middle: RATE,
-            at: None,
         });
         let stocks = sample::stocks();
         self.set_directory(&stocks);

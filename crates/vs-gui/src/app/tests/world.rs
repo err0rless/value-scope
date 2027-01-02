@@ -160,9 +160,6 @@ impl Service for Engine {
                 self.push(Event::NoFundamentals(symbol.clone(), OFFLINE.into()));
                 self.push(Event::Filings(symbol.clone(), Vec::new()));
             }
-            (World::Broken, Command::LoadScreening) => {
-                self.push(Event::Screening(screening("failed")));
-            }
             (World::Empty | World::Broken, _) => {}
             (_, Command::LoadPayouts(Some(_)) | Command::LoadIncome(Some(_)))
                 if self.0.is_stalled.get() => {}
@@ -497,6 +494,7 @@ fn live() -> Vec<Event> {
         Event::Link(Source::Toss, Link::Connected),
         Event::Link(Source::Dart, Link::Connected),
         Event::Link(Source::Sec, Link::Connected),
+        Event::SecContact(true),
         Event::Accounts(
             vec![Account {
                 id: 1,

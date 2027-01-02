@@ -5,10 +5,11 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, FixedOffset};
+use chrono::{DateTime, Duration};
 use quick_xml::events::Event;
 use vs_core::{
-    News, Origin, Phrase, Scope, Sector, Symbol, Theme, Time, Topic, is_english, phrase, tr, trf,
+    News, Origin, Phrase, Scope, Sector, Symbol, Theme, Time, Topic, is_english, phrase, seoul, tr,
+    trf,
 };
 
 use crate::english;
@@ -235,13 +236,12 @@ fn unescaped(text: &str) -> String {
 
 fn time(text: &str) -> Option<Time> {
     let text = text.trim();
-    let korean = FixedOffset::east_opt(9 * 3600)?;
     DateTime::parse_from_rfc2822(text)
         // `+09:00` in place of `+0900`.
         .or_else(|_| DateTime::parse_from_str(text, "%a, %d %b %Y %H:%M:%S %:z"))
         .or_else(|_| DateTime::parse_from_rfc3339(text))
         .ok()
-        .map(|at| at.with_timezone(&korean))
+        .map(|at| at.with_timezone(&seoul()))
 }
 
 /// Not news, whatever it says.

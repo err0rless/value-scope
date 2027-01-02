@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 use vs_core::chrono::NaiveDate;
 use vs_core::{Business, Country, DayPart, Decimal, Event, Pressure, Symbol, sample};
 
-use super::market::{is_askable, or_none};
+use super::market::{is_askable, or_none, read_listings};
 use super::{Core, Phase};
 use crate::client::{Call, Client, encoded};
 use crate::failure::Failure;
 use crate::limiter::Group;
 use crate::sectors;
-use crate::wire::{self, Branch};
+use crate::wire::{self, Branch, country_code};
 
 const FILE: &str = "sectors.json";
 /// Days after which everything about the sectors is asked for again.
@@ -33,7 +33,7 @@ struct Tree {
 
 impl Tree {
     fn key(country: Country, id: &str) -> String {
-        format!("{}:{id}", code(country))
+        format!("{}:{id}", country_code(country))
     }
 
     /// All sectors with this stock, the narrowest first. Asks for what isn't known.
@@ -53,7 +53,8 @@ impl Tree {
             let key = Self::key(country, &branch.id);
             if !self.members.contains_key(&key) {
                 let path = format!("/api/v1/sectors/{}/stocks", encoded(&branch.id));
-                let call = Call::get(Group::Sector, path).with("marketCountry", code(country));
+                let call = Call::get(Group::Sector, path);
+                let call = call.with("marketCountry", country_code(country));
                 let result = or_none(client.read(&call))?.unwrap_or_default();
                 self.members.insert(key.clone(), wire::members(&result));
             }
@@ -72,25 +73,34 @@ impl Tree {
     }
 }
 
-fn code(country: Country) -> &'static str {
-    match country {
-        Country::Kr => "KR",
-        Country::Us => "US",
-    }
-}
-
 #[derive(Default)]
 pub struct Details {
     tree: Option<Tree>,
     asked: HashMap<Symbol, Instant>,
 }
 
-/// What is borrowed of a stock, and short sales. `shares` is how many there are.
+impl Details {
+    /// No answer comes any more to what was asked for.
+    pub fn forget_questions(&mut self) {
+        self.asked.clear();
+    }
+}
+
+/// What is borrowed of a stock, and short sales. `shares` is how many there are, as far as that
+/// is known already.
 fn pressure(
     client: &Client,
     symbol: &Symbol,
     shares: Option<Decimal>,
 ) -> Result<Pressure, Failure> {
+    let shares = match shares {
+        Some(_) => shares,
+        None => {
+            let listings = or_none(read_listings(client, std::slice::from_ref(symbol)))?;
+            let listing = listings.into_iter().flatten().next();
+            listing.and_then(|l| l.stock.shares_outstanding)
+        }
+    };
     let read = |what: &str| {
         let path = format!("/api/v1/stocks/{}/{what}", encoded(symbol.as_str()));
         let call = Call::get(Group::TradingTrend, path).with("count", "100");

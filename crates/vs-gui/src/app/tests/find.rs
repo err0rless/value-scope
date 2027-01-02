@@ -126,7 +126,7 @@ impl Hand {
     }
 
     /// As if so many seconds had passed, in which nothing has happened.
-    fn wait(&mut self, seconds: f64) {
+    pub(super) fn wait(&mut self, seconds: f64) {
         let now = self.harness.ctx.input(|i| i.time);
         self.harness.input_mut().time = Some(now + seconds);
         self.harness.step();
@@ -929,9 +929,19 @@ fn the_figures_are_asked_for_while_somebody_looks() {
     assert_eq!(hand.loads(), 3);
 }
 
+/// The broker tells first which stocks there are, and nothing else would answer.
+#[test]
+fn without_a_connection_nobody_waits_for_the_figures() {
+    let mut hand = finder(World::Broken, "");
+    assert!(hand.sees("재무 정보를 받지 못했습니다"));
+    assert!(!hand.sees("1분쯤 걸립니다."));
+    hand.play("click 연결 설정 보기; rest");
+    assert_eq!(hand.app().page, Page::Settings);
+}
+
 #[test]
 fn figures_that_dont_come_can_be_asked_for_again() {
-    let mut hand = finder(World::Broken, "");
+    let mut hand = finder(World::Empty, "figures failed");
     assert!(hand.sees("재무 정보를 받지 못했습니다"));
     assert!(hand.sees("인터넷에 연결할 수 없습니다."));
     let before = hand.loads();

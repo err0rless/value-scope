@@ -5,8 +5,7 @@
 use eframe::egui::{Id, Rect, Sense, Ui, WidgetInfo, WidgetType, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{
-    Country, Currency, Decimal, Fundamentals, Origin, Payout, Payouts, Record, Symbol, is_english,
-    tr, trf,
+    Country, Currency, Decimal, Fundamentals, Payouts, Record, Symbol, is_english, tr, trf,
 };
 
 use crate::chart::bars::{self, About, Figure, Unit};
@@ -140,7 +139,7 @@ impl History {
     fn of_reports(f: &Fundamentals) -> Option<Self> {
         let mut years: Vec<Year> = Vec::new();
         for figures in f.years.iter().rev() {
-            let year = figures.period.split('.').next()?.parse().ok()?;
+            let (year, _) = figures.end()?;
             let Some(total) = figures.dividend_per_share else {
                 if years.is_empty() {
                     continue;
@@ -181,11 +180,9 @@ impl History {
 
     /// In how many of the years that can be compared it was more than the year before.
     pub fn rises(&self) -> [usize; 2] {
-        /// Rounding after a split is no change.
-        const SAME: Decimal = Decimal::from_parts(3, 0, 0, false, 3);
         let steps = (1..self.years.len()).filter_map(|i| self.step(i));
         let steps: Vec<Decimal> = steps.collect();
-        let rises = steps.iter().filter(|by| **by > SAME).count();
+        let rises = steps.iter().filter(|by| **by > Record::SAME).count();
         [rises, steps.len()]
     }
 
@@ -254,29 +251,10 @@ impl History {
 
 // --- The next one -------------------------------------------------------------
 
-/// The day of the last payment, if the next one should have come long ago.
-pub(super) fn quiet_since(payouts: &Payouts, today: NaiveDate) -> Option<NaiveDate> {
-    let paid = &payouts.paid;
-    let known = paid.partition_point(|p| p.day <= today);
-    let last = paid[..known].last()?.day;
-    if known < paid.len() {
-        // Another one has been announced.
-        return None;
-    }
-    let days = paid[known.saturating_sub(5)..].windows(2);
-    let gaps = days.map(|pair| (pair[1].day - pair[0].day).num_days());
-    // Korean companies may decide months after the day that counts. Who pays once a year doesn't
-    // do so on the same day.
-    let is_korean = payouts.symbol.country() == Country::Kr;
-    let most = if is_korean { 500 } else { 430 };
-    let usual = gaps.max().map_or(most, |gap| (gap * 3 / 2 + 15).min(most));
-    ((today - last).num_days() > usual).then_some(last)
-}
-
 /// When something comes next: what has been decided, or else only when it came a year before.
 /// `what` is the name of the day that decides who gets it.
 pub(super) fn next(payouts: &Payouts, today: NaiveDate, what: &str) -> Option<String> {
-    if quiet_since(payouts, today).is_some() {
+    if payouts.quiet_since(today).is_some() {
         return None;
     }
     let day = |day: NaiveDate| match day.year() == today.year() {
@@ -338,39 +316,15 @@ fn ends_of(years: &[Year]) -> Option<[i32; 2]> {
     Some([years.first()?.year, years.last()?.year])
 }
 
-/// The same that [`Payouts::record`] tells of payments, for years of which only the sums are
-/// known.
 fn record_of(years: &[Year]) -> Record {
-    const MONTHS: u32 = 12;
-    let whole: Vec<&Year> = years.iter().filter(|year| year.is_whole).collect();
-    let (Some(first), Some(last)) = (whole.first(), whole.last()) else {
-        return Record::default();
-    };
-    let day = |year: i32, month: u32| NaiveDate::from_ymd_opt(year, month, 1);
-    let paid = whole.iter().flat_map(|year| {
-        let amount = year.usual / Decimal::from(MONTHS);
-        (1..=MONTHS).filter_map(move |month| {
-            Some(Payout {
-                day: day(year.year, month)?,
-                paid_on: None,
-                amount,
-            })
-        })
-    });
-    let payouts = Payouts {
-        symbol: Symbol::new("A"),
-        since: day(first.year, 1).unwrap_or_default(),
-        paid: paid.collect(),
-        source: String::new(),
-        origin: Origin::Live,
-    };
-    payouts.record(day(last.year + 1, 7).unwrap_or_default())
+    let whole = years.iter().filter(|year| year.is_whole);
+    Record::of(whole.map(|year| (year.year, year.usual)))
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use vs_core::rust_decimal::dec;
-    use vs_core::sample;
+    use vs_core::{Origin, Payout, sample};
 
     use super::*;
 
@@ -622,27 +576,6 @@ pub(super) mod tests {
             next(&samsung, day("2027-01-02"), "record date").unwrap(),
             "Holders on Dec 31, 2026 get ₩361 per share on Apr 17. Whoever buys now doesn't get it."
         );
-    }
-
-    #[test]
-    fn who_is_only_late_has_not_stopped() {
-        let ko = quarterly("KO", 2023, &[dec!(0.5); 4]);
-        let since = |payouts: &Payouts, today: &str| quiet_since(payouts, day(today));
-        assert_eq!(since(&ko, "2027-04-15"), None);
-        assert_eq!(since(&ko, "2027-06-15"), Some(day("2026-12-01")));
-        // Once a year is never on the same day.
-        let mut sap = quarterly("SAP", 2019, &[]);
-        for year in 2019..2027 {
-            sap.paid.push(Payout {
-                day: NaiveDate::from_ymd_opt(year, 5, 12).unwrap(),
-                paid_on: None,
-                amount: dec!(1),
-            });
-        }
-        assert_eq!(since(&sap, "2027-06-20"), None);
-        assert_eq!(since(&sap, "2027-08-20"), Some(day("2026-05-12")));
-        sap.paid.clear();
-        assert_eq!(since(&sap, "2027-08-20"), None);
     }
 
     #[test]

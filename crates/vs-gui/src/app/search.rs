@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use eframe::egui::{Align2, Context, Id, Rect, Ui, pos2, vec2};
+use eframe::egui::{Context, Id, Rect, Ui, pos2, vec2};
 use vs_core::{Command, Country, Stock, Store, Symbol, tr, trf};
 
+use super::stock::paint_price;
 use super::{Act, Cx};
 use crate::format;
 use crate::theme;
@@ -12,7 +13,7 @@ use crate::ui::lookup::{self, Lookup};
 use crate::ui::page;
 use crate::ui::sheet;
 use crate::ui::text;
-use crate::ui::widgets::{Trend, paint_change, star_button};
+use crate::ui::widgets::star_button;
 
 const ROW: f32 = 50.0;
 /// The engine is asked when the user pauses for that long.
@@ -23,6 +24,8 @@ pub(super) struct State {
     /// What the engine has been asked for.
     asked: String,
     changed_at: f64,
+    /// The first stock opens as soon as there is an answer to what was typed.
+    is_entered: bool,
     recent: Vec<Symbol>,
     /// Keeps the page and only changes the stock of the order panel.
     is_for_order: bool,
@@ -34,6 +37,7 @@ impl State {
             lookup: Lookup::new(),
             asked: String::new(),
             changed_at: 0.0,
+            is_entered: false,
             recent,
             is_for_order,
         }
@@ -68,18 +72,30 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx, state: &mut State, from: Rect) ->
         })
         .collect();
     let keys = state.lookup.keys(ctx, stocks.len());
+    let mut has_changed = false;
     let shown = state.lookup.show(ctx, "search", Some(from), |ui, lookup| {
-        if lookup.field(ui, tr!("종목 검색"), tr!("종목 이름이나 코드")) {
-            state.changed_at = ui.input(|i| i.time);
-        }
+        has_changed = lookup.field(ui, tr!("종목 검색"), tr!("종목 이름이나 코드"));
         list(ui, cx, lookup, &lines, keys.has_moved)
     });
-    let entered = stocks.get(state.lookup.chosen).filter(|_| keys.is_entered);
+    if has_changed {
+        state.changed_at = ctx.input(|i| i.time);
+    }
+    state.is_entered = keys.is_entered || (state.is_entered && !has_changed);
+    let is_known = !has_changed && is_answered(store, &wanted);
+    let is_entered = is_known && std::mem::take(&mut state.is_entered);
+    let entered = stocks.get(state.lookup.chosen).filter(|_| is_entered);
     if let Some(symbol) = shown.inner.as_ref().or(entered.copied()) {
         state.open(cx, symbol);
         return false;
     }
     !shown.is_left
+}
+
+/// Whether the list is about that. Until the engine has answered, it still shows what an older
+/// search has found.
+fn is_answered(store: &Store, wanted: &str) -> bool {
+    let found = store.found.as_ref();
+    wanted.is_empty() || found.is_some_and(|(text, _)| text == wanted)
 }
 
 /// Asks the engine once the user pauses.
@@ -146,15 +162,9 @@ fn list(
 ) -> Option<Symbol> {
     let wanted = lookup.text.trim();
     if lines.is_empty() {
-        let is_waiting = !wanted.is_empty()
-            && cx
-                .store
-                .found
-                .as_ref()
-                .is_none_or(|(text, _)| text != wanted);
-        let text = match (wanted.is_empty(), is_waiting) {
+        let text = match (wanted.is_empty(), is_answered(cx.store, wanted)) {
             (true, _) => tr!("종목 이름, 코드, 미국 티커로 찾을 수 있습니다.").into(),
-            (_, true) => tr!("찾고 있습니다.").into(),
+            (_, false) => tr!("찾고 있습니다.").into(),
             _ => trf!("'{wanted}'에 맞는 종목이 없습니다."),
         };
         page::empty(ui, &text, None);
@@ -216,16 +226,10 @@ fn row(
         let Some(quote) = store.quotes.get(symbol) else {
             return;
         };
-        let right = Align2::RIGHT_CENTER;
-        let price = format::money(symbol.country().currency(), quote.price);
+        let at = [first, second].map(|y| pos2(end, y));
+        let price = (symbol.country().currency(), Some(quote.price));
         let room = end - rect.left() - width - 8.0;
-        let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, room);
-        text::put(ui.painter(), pos2(end, first), right, galley, theme::text());
-        if let Some(rate) = quote.change_rate() {
-            let text = format::percent_fine(rate.abs());
-            let trend = Trend::of(rate.round_dp(4));
-            paint_change(ui, pos2(end, second), right, &text, trend, 13.5);
-        }
+        paint_price(ui, at, price, quote.change_rate(), [15.0, 10.0], room);
     });
     let is_watched = store.is_watched(symbol);
     let label = match is_watched {

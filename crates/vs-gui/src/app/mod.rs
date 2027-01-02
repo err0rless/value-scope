@@ -32,10 +32,11 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{
     self, CentralPanel, Color32, Context, FocusDirection, Frame, Id, Key, Modifiers, Order, Popup,
-    Rect, Sense, Theme, Ui,
+    Rect, Response, Sense, Theme, Ui,
 };
 use vs_core::{
     AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Phrase,
@@ -165,8 +166,8 @@ pub(crate) struct Cx<'a> {
     /// Whether anything may lead to an order.
     pub trades: bool,
     pub choices: &'a Choices,
-    /// Answers that may tell how much the user has.
-    pub private: &'a [AiJobId],
+    /// What the assistant was asked with.
+    pub requests: &'a [ai::Request],
     pub now: Time,
     pub acts: Vec<Act>,
 }
@@ -184,6 +185,22 @@ impl Cx<'_> {
 /// Nothing of the broker is on its way any more.
 fn is_cut_off(store: &Store) -> bool {
     matches!(store.link(Source::Toss), Link::Failed(_))
+}
+
+/// Whether an answer doesn't come any more that the engine was asked for then. Until that is
+/// known, the screen is drawn again in time.
+fn is_overdue(ctx: &Context, asked_at: f64) -> bool {
+    const PATIENCE: f64 = 10.0;
+    let left = asked_at + PATIENCE - ctx.input(|i| i.time);
+    if left > 0.0 {
+        ctx.request_repaint_after(Duration::from_secs_f64(left + 0.01));
+    }
+    left <= 0.0
+}
+
+/// Whether the user has finished what is in a field. Before that it may lack the last syllable.
+fn is_entered(ui: &Ui, field: &Response) -> bool {
+    field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 /// What the window needs before its first frame.
@@ -241,8 +258,7 @@ pub struct App {
     asked: AiJobId,
     /// Answers that nobody has looked at yet.
     unread: Vec<AiJobId>,
-    /// Answers that may tell how much the user has, as the assistant was told.
-    private: Vec<AiJobId>,
+    requests: Vec<ai::Request>,
     /// Missing when the graphics card cannot do it.
     glass: Option<Arc<Glass>>,
     /// When to ask again whether anything may move.
@@ -322,7 +338,7 @@ impl App {
             notices: notices::Notices::default(),
             asked: 0,
             unread: Vec::new(),
-            private: Vec::new(),
+            requests: Vec::new(),
             glass: None,
             animations_at: 0.0,
             still: None,
@@ -403,6 +419,7 @@ impl App {
     /// Nothing that was prepared for one kind of money may be used with the other.
     fn mode_changed(&mut self) {
         self.order.forget_question();
+        self.trade.mode_changed();
         if matches!(
             self.dialog,
             Some(Dialog::Ticket(_) | Dialog::Mode | Dialog::Rule(_) | Dialog::ResumeRule { .. })
@@ -457,6 +474,9 @@ impl App {
                     Command::SortWatched(order) => {
                         put_in_order(&mut self.store.watched, order, |symbol| symbol);
                         self.sorted = Some(order.clone());
+                    }
+                    Command::SetSecContact(contact) => {
+                        self.store.has_sec_contact = !contact.is_empty();
                     }
                     _ => {}
                 }
@@ -543,11 +563,8 @@ impl App {
 
     fn explain(&mut self, task: AiTask) {
         self.asked += 1;
-        // They may choose otherwise before they read the answer.
-        let is_told = matches!(task, AiTask::Briefing | AiTask::Ask(..));
-        if is_told && self.store.ai.shares_amounts {
-            self.private.push(self.asked);
-        }
+        let request = ai::Request::new(&self.store, self.asked, &task);
+        self.requests.push(request);
         let job = AiJob {
             id: self.asked,
             task: task.clone(),
@@ -844,6 +861,7 @@ impl App {
         self.places.visit(place);
         self.look();
         motion::fade(ctx, Order::Foreground);
+        motion::fade(ctx, Order::Tooltip);
     }
 
     fn forget_read(&mut self) {
@@ -902,7 +920,7 @@ impl App {
             store: &self.store,
             trades: self.trades,
             choices: &self.choices,
-            private: &self.private,
+            requests: &self.requests,
             now: crate::now(),
             acts: Vec::new(),
         };
@@ -1046,7 +1064,7 @@ impl App {
             store: &self.store,
             trades: self.trades,
             choices: &self.choices,
-            private: &self.private,
+            requests: &self.requests,
             now: crate::now(),
             acts: Vec::new(),
         };

@@ -13,16 +13,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use vs_core::{Country, OrderPrice, RuleDraft, RuleState, Side, Symbol, Time, Trigger, tr, trf};
 
-use crate::check::bad_price;
+use crate::check::{MARGIN, bad_price};
 use crate::client::{Call, encoded};
 use crate::failure::Failure;
 use crate::limiter::Group;
 use crate::signals::{Averages, rsi};
 use crate::ticks::Scale;
-use crate::wire::{Fields, counted, money, number, shares, side, side_name, side_word};
+use crate::wire::{
+    Fields, counted, country_code, money, number, shares, side, side_name, side_word,
+};
 
-/// What the broker may charge more for a market order than the price that starts it.
-const MARGIN: Decimal = dec!(1.01);
 /// How far a daily rule that buys at the market price follows the one of its start. Its signal
 /// may come months later, and so much of the limits is kept free for it all the time.
 const ROOM: Decimal = dec!(1.3);
@@ -127,7 +127,7 @@ pub fn bad_rule(
         return Some(tr!("기한은 오늘부터 1년 안으로 정해 주세요.").into());
     }
     let wrong = |price| bad_price(price, scale, currency, (None, None));
-    let limit = limit_of(draft.price);
+    let limit = draft.price.limit();
     if let Some(why) = limit.and_then(wrong) {
         return Some(trf!("주문 가격: {why}"));
     }
@@ -315,19 +315,17 @@ pub fn out_of_range(
     let (Some(highest), Some(lowest)) = (highest, lowest) else {
         return Vec::new();
     };
-    let profit = limit_of(draft.profit_price());
+    let (limit, profit) = (draft.price.limit(), draft.profit_price().limit());
     let orders = match draft.trigger {
-        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
-            vec![("", Some(at), limit_of(draft.price))]
-        }
+        Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => vec![("", Some(at), limit)],
         Trigger::Bracket {
             stop_loss,
             take_profit,
         } => vec![
-            (tr!("손절 "), Some(stop_loss), limit_of(draft.price)),
+            (tr!("손절 "), Some(stop_loss), limit),
             (tr!("익절 "), Some(take_profit), profit),
         ],
-        _ => vec![("", price, limit_of(draft.price))],
+        _ => vec![("", price, limit)],
     };
     let check = |(what, start, limit): (&str, Option<Decimal>, Option<Decimal>)| {
         let (start, limit) = (start?, limit?);
@@ -361,13 +359,6 @@ pub fn out_of_range(
         ))
     };
     orders.into_iter().filter_map(check).collect()
-}
-
-fn limit_of(price: OrderPrice) -> Option<Decimal> {
-    match price {
-        OrderPrice::Limit(price) => Some(price),
-        OrderPrice::Market => None,
-    }
 }
 
 /// What the order of a rule is made for when the price is this. A bracket has two.
@@ -599,14 +590,10 @@ fn strategy(draft: &RuleDraft, key: &str, guard: Guard, is_large: bool) -> Value
     if let OrderPrice::Limit(price) = draft.price {
         order["price"] = constant(price);
     }
-    let market = match draft.symbol.country() {
-        Country::Kr => "KR",
-        Country::Us => "US",
-    };
     json!({
         "clientStrategyId": key,
         "name": draft.name.trim(),
-        "baseMarket": market,
+        "baseMarket": country_code(draft.symbol.country()),
         "endDate": draft.until,
         "confirmHighValueOrder": is_large,
         "tradingRules": {"rules": [{
@@ -766,8 +753,8 @@ pub fn read_guard(v: &Value) -> Option<Guard> {
     };
     let (shares, next) = (at(SHARES, "GTE")?, at(SHARES, "LT")?);
     let cap = at(CLOSE, "LTE");
-    let is_open = (draft.side, draft.price) == (Side::Buy, OrderPrice::Market);
-    let is_enough = next - shares == Decimal::ONE && (cap.is_some() || !is_open);
+    let is_capped = cap.is_some() || !is_open_ended(&draft);
+    let is_enough = next - shares == Decimal::ONE && is_capped;
     is_enough.then_some(Guard { shares, cap })
 }
 

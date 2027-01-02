@@ -15,7 +15,7 @@ mod instance;
 mod news;
 mod newsroom;
 mod quarterly;
-pub mod sec;
+mod sec;
 pub mod statements;
 mod subject;
 mod xbrl;
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use vs_core::{Command, Event, Filing, Link, Secret, Source, Symbol, tr};
+use vs_core::{Command, Event, Filing, Link, Listed, Secret, Source, Symbol, tr};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 /// Keeps the key of a source in a safe place, or forgets it.
@@ -127,6 +127,13 @@ impl Research {
         let is_connected = matches!(event, Event::Link(Source::Toss, Link::Connected));
         if is_connected || matches!(event, Event::Listed(..)) {
             let _ = self.census.send(Input::Seen(event.clone()));
+        }
+        if let Event::Listed(all, _) = event {
+            // The page of one of these needs both. Others tell how many shares there are in all.
+            let is_wanted = |stock: &&Listed| company::BERKSHIRE.contains(&stock.symbol.as_str());
+            let both = all.iter().filter(is_wanted).cloned().collect();
+            let both = Event::Listed(both, None);
+            let _ = self.company.send(Input::Seen(both));
         }
         let (company, news) = match event {
             Event::Stock(_) => (true, true),

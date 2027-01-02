@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+pub use vs_core::now;
 use vs_core::{
-    Command, Event, Link, Sector, Source, Stock, Symbol, Theme, Time, Topic, TradeMode, tr,
+    Command, Event, Link, Origin, Sector, Source, Stock, Symbol, Theme, Topic, TradeMode, tr,
 };
 
 use crate::http::{Failure, Http, agent};
@@ -22,18 +23,18 @@ const SECTORS_EVERY: Duration = Duration::from_secs(30 * 60);
 const THEMES_EVERY: Duration = Duration::from_secs(15 * 60);
 /// After Google refuses.
 const REST: Duration = Duration::from_secs(30 * 60);
+/// Without an answer there may be no internet, which comes back soon.
+const SHORT_REST: Duration = Duration::from_secs(60);
 /// So that a busy market doesn't become a flood of requests.
 const MOST_PER_TOPIC: usize = 30;
-
-pub fn now() -> Time {
-    chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap())
-}
 
 #[derive(Default)]
 struct Room {
     stocks: HashMap<Symbol, Stock>,
     real: Vec<(Symbol, String)>,
     paper: Vec<(Symbol, String)>,
+    /// What is held on paper belongs to the samples.
+    is_sample: bool,
     watched: Vec<Symbol>,
     notable: Vec<(Symbol, String)>,
     open: Option<Symbol>,
@@ -41,6 +42,8 @@ struct Room {
     articles: HashMap<String, Vec<Article>>,
     /// When each company was searched for.
     searched: HashMap<String, Instant>,
+    /// Since when nothing is searched for, and for how long.
+    resting: Option<(Instant, Duration)>,
     has_changed: bool,
 }
 
@@ -58,6 +61,9 @@ impl Room {
                 self.has_changed |= is_new;
             }
             Input::Seen(Event::Portfolio(portfolio)) => {
+                if portfolio.mode == TradeMode::Paper {
+                    self.is_sample = portfolio.origin == Origin::Sample;
+                }
                 let held = portfolio
                     .holdings
                     .into_iter()
@@ -75,6 +81,9 @@ impl Room {
             }
             Input::Seen(Event::NoAccount) => {
                 self.real.clear();
+                if self.is_sample {
+                    self.paper.clear();
+                }
                 self.has_changed = true;
             }
             Input::Seen(Event::Watched(watched)) => {
@@ -176,6 +185,43 @@ impl Room {
             .max_by_key(|(late, i)| (Some(&i.symbol) == self.open.as_ref(), *late));
         next.map(|(_, i)| i.name.clone())
     }
+
+    fn may_search(&self) -> bool {
+        self.resting
+            .is_none_or(|(since, rest)| since.elapsed() > rest)
+    }
+
+    /// Takes what came of a search.
+    fn learn(&mut self, name: String, found: Result<Vec<Article>, Failure>) {
+        let now = Instant::now();
+        let rest = match &found {
+            Ok(_) | Err(Failure::Malformed) => None,
+            Err(Failure::Status(_)) => Some(REST),
+            Err(Failure::Offline) => Some(SHORT_REST),
+        };
+        self.resting = rest.map(|rest| (now, rest));
+        // Who got no answer has to ask again.
+        if !matches!(found, Err(Failure::Offline)) {
+            self.searched.insert(name.clone(), now);
+        }
+        if let Ok(articles) = found {
+            self.articles.insert(name, articles);
+            self.has_changed = true;
+        }
+    }
+
+    /// Lets go of what nobody is interested in any more. It is searched for again once
+    /// somebody is.
+    fn tidy(&mut self, interests: &[Interest]) {
+        let is_wanted = |place: &str| {
+            place.starts_with("https://")
+                || Sector::ALL.iter().any(|sector| sector.name() == place)
+                || Theme::ALL.iter().any(|theme| theme.name() == place)
+                || interests.iter().any(|i| i.name == *place)
+        };
+        self.articles.retain(|place, _| is_wanted(place));
+        self.searched.retain(|place, _| is_wanted(place));
+    }
 }
 
 pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
@@ -183,7 +229,6 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
     let agent = agent("");
     let mut room = Room::default();
     let mut feeds_at: Option<Instant> = None;
-    let mut resting: Option<Instant> = None;
     let mut is_connected = None;
     emit(Event::Link(Source::News, Link::Connecting));
     loop {
@@ -226,36 +271,23 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
         }
 
         let interests = room.interests();
-        let may_search = resting.is_none_or(|since| since.elapsed() > REST);
         let company = room.due(&interests).map(|name| (search(&name), name));
         let sector = || {
             let sector = room.due_sector()?;
             Some((search_sector(sector), sector.name().to_owned()))
         };
         let wanted = || room.due_theme().or(company).or_else(sector);
-        if may_search && let Some((url, name)) = wanted() {
-            resting = None;
-            room.searched.insert(name.clone(), Instant::now());
-            match http.get(&url, &agent) {
-                Ok(bytes) => {
-                    let articles = read(&bytes, tr!("Google 뉴스"), false);
-                    room.articles.insert(name, articles);
-                    room.has_changed = true;
-                }
-                Err(Failure::Status(_)) => resting = Some(Instant::now()),
-                Err(_) => {}
-            }
+        if room.may_search()
+            && let Some((url, name)) = wanted()
+        {
+            let found = http.get(&url, &agent);
+            let found = found.map(|bytes| read(&bytes, tr!("Google 뉴스"), false));
+            room.learn(name, found);
         }
 
         if room.has_changed {
             room.has_changed = false;
-            // What nobody is interested in any more goes.
-            room.articles.retain(|place, _| {
-                place.starts_with("https://")
-                    || Sector::ALL.iter().any(|sector| sector.name() == place)
-                    || Theme::ALL.iter().any(|theme| theme.name() == place)
-                    || interests.iter().any(|i| i.name == *place)
-            });
+            room.tidy(&interests);
             let articles: Vec<Article> = room.articles.values().flatten().cloned().collect();
             if !articles.is_empty() {
                 emit(Event::News(rank(&articles, &interests, now())));
@@ -266,7 +298,7 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
 
 #[cfg(test)]
 mod tests {
-    use vs_core::{Currency, sample};
+    use vs_core::{Currency, Portfolio, sample};
 
     use super::*;
 
@@ -295,6 +327,64 @@ mod tests {
             room.searched.insert(name.into(), Instant::now());
         }
         assert_eq!(room.due(&room.interests()), None);
+    }
+
+    #[test]
+    fn a_stock_that_is_opened_again_is_searched_for_again() {
+        let mut room = Room::default();
+        room.take(stock("000010", "가나"));
+        room.take(stock("000020", "다라"));
+        let open = |room: &mut Room, code: &str| {
+            room.take(Input::Command(Command::Open(Symbol::new(code))));
+        };
+        open(&mut room, "000010");
+        room.learn("가나".into(), Ok(Vec::new()));
+        assert_eq!(room.due(&room.interests()), None);
+        // Its articles go with it.
+        open(&mut room, "000020");
+        room.tidy(&room.interests());
+        assert!(room.articles.is_empty());
+        open(&mut room, "000010");
+        assert_eq!(room.due(&room.interests()).as_deref(), Some("가나"));
+    }
+
+    #[test]
+    fn a_search_without_an_answer_is_made_again() {
+        let mut room = Room::default();
+        room.take(stock("000010", "가나"));
+        room.take(Input::Command(Command::Open(Symbol::new("000010"))));
+        room.learn("가나".into(), Err(Failure::Offline));
+        assert_eq!(room.due(&room.interests()).as_deref(), Some("가나"));
+        assert!(!room.may_search());
+        let rest = |room: &Room| room.resting.map(|(_, rest)| rest);
+        assert_eq!(rest(&room), Some(SHORT_REST));
+        // Who refuses gets more time, and then others have their turn.
+        room.learn("가나".into(), Err(Failure::Status(429)));
+        assert_eq!(room.due(&room.interests()), None);
+        assert_eq!(rest(&room), Some(REST));
+        room.learn("가나".into(), Ok(Vec::new()));
+        assert!(room.may_search());
+    }
+
+    #[test]
+    fn nobody_reads_about_the_samples_once_they_are_over() {
+        let paper = |origin| {
+            let held = Portfolio {
+                mode: TradeMode::Paper,
+                origin,
+                ..sample::portfolio(&HashMap::new())
+            };
+            Input::Seen(Event::Portfolio(held))
+        };
+        let mut room = Room::default();
+        room.take(paper(Origin::Sample));
+        assert!(!room.interests().is_empty());
+        room.take(Input::Seen(Event::NoAccount));
+        assert!(room.interests().is_empty());
+        // What is traded on paper at real prices stays when the account changes.
+        room.take(paper(Origin::Live));
+        room.take(Input::Seen(Event::NoAccount));
+        assert!(!room.interests().is_empty());
     }
 
     #[test]

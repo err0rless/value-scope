@@ -4,16 +4,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, FixedOffset, Months, NaiveDate, Utc};
+use chrono::{Datelike, Duration, Months, NaiveDate};
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal::{Decimal, dec};
 
+pub use crate::now;
 use crate::*;
-
-/// Korean time.
-pub fn now() -> Time {
-    Utc::now().with_timezone(&FixedOffset::east_opt(9 * 3600).expect("a valid offset"))
-}
 
 /// The same numbers for the same seed.
 struct Random(u64);

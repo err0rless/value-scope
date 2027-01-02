@@ -7,6 +7,7 @@ use rust_decimal::prelude::FromPrimitive;
 use serde::Deserialize;
 use vs_core::{Origin, Payout, Payouts, Phrase, Secret, Symbol, phrase, tr, trf};
 
+use crate::company::plain;
 use crate::http::{Failure, Http, agent};
 
 const BASE: &str = "https://api.tiingo.com/tiingo/daily";
@@ -87,7 +88,7 @@ pub fn load(
     symbol: &Symbol,
     today: NaiveDate,
 ) -> Result<Payouts, Trouble> {
-    let ticker = symbol.as_str().replace(['.', '/'], "-");
+    let ticker = plain(symbol.as_str());
     if !ticker
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-')

@@ -2,7 +2,7 @@
 
 use super::tour::{WAITING, tour};
 use super::*;
-use crate::ui::motion;
+use crate::ui::{motion, widgets};
 
 /// What asks for a frame earlier than that still moves. The clock of a ticket and a cursor
 /// that blinks wait longer.
@@ -58,6 +58,27 @@ fn the_clock_of_a_question_waits_for_the_next_second() {
         assert!(pause >= SOON, "{pause:?} after {passed} milliseconds");
         assert!(pause <= Duration::from_secs(1));
     }
+}
+
+#[test]
+fn what_is_on_its_way_moves_only_where_it_can_be_seen() {
+    let pause = |top: f32| {
+        let ctx = Context::default();
+        let mut pause = Duration::ZERO;
+        // A new context asks for frames of its own at first.
+        for _ in 0..4 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    widgets::skeleton(ui, egui::pos2(20.0, top), 80.0, 12.0);
+                });
+            });
+            pause = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+        }
+        pause
+    };
+    assert!(pause(100.0) < SOON);
+    // The page has been scrolled on.
+    assert!(pause(-100.0) > Duration::from_secs(60));
 }
 
 /// A bar that only stands there looks like something that stays empty.
@@ -207,6 +228,18 @@ fn a_message_goes_away_by_itself() {
     hand.steps(SECOND * 5);
     assert!(!hand.has("알림: 주문했습니다"));
     hand.settle("the end of a message");
+}
+
+/// It would be kept with everything that was on it, for as long as the app runs.
+#[test]
+fn nothing_is_left_of_what_has_gone() {
+    let mut hand = Hand::new(World::Live);
+    let count = |hand: &Hand| motion::ghosts(&hand.harness.ctx);
+    hand.play("open NVDA; hover PER; rest; say 주문했습니다/엔비디아 1주 매수; rest");
+    assert_eq!(count(&hand), 2);
+    hand.play("gone; run 360");
+    assert!(!hand.has("알림: 주문했습니다"));
+    assert_eq!(count(&hand), 0);
 }
 
 #[test]

@@ -352,11 +352,12 @@ fn near<'a>(symbol: &Symbol, members: &[&'a Row]) -> Vec<&'a Row> {
     sized[end.saturating_sub(NEAR + 1)..end].to_vec()
 }
 
-/// Whether the company had a loss, which is why it has no PER.
+/// Whether the company had a loss, which is why it has no PER. What its business earns only counts
+/// where nobody knows what was left in the end.
 pub fn is_loss(row: &Row) -> bool {
-    let is_below = |metric| row.values.get(metric).is_some_and(|value| value < 0.0);
-    row.values.get(Metric::Per).is_none()
-        && (is_below(Metric::Roe) || is_below(Metric::OperatingMargin))
+    let value = |metric| row.values.get(metric);
+    let earned = value(Metric::Roe).or_else(|| value(Metric::OperatingMargin));
+    value(Metric::Per).is_none() && earned.is_some_and(|earned| earned < 0.0)
 }
 
 #[cfg(test)]
@@ -631,6 +632,11 @@ mod tests {
         // What nobody knows is no loss.
         all[3].values.set(Metric::Per, None);
         assert!(!is_loss(&all[3]));
+        // Something else has made up for what its business lost.
+        all[3].values.set(Metric::OperatingMargin, Some(-0.1));
+        assert!(!is_loss(&all[3]));
+        all[3].values.set(Metric::Roe, None);
+        assert!(is_loss(&all[3]));
     }
 
     #[test]

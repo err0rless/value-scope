@@ -117,7 +117,15 @@ pub fn has_amounts(text: &str) -> bool {
     covered(text) != text
 }
 
+/// What makes a number large in Korean.
+const SIZES: [char; 6] = ['십', '백', '천', '만', '억', '조'];
+
+/// Nobody knows for sure what a user means by `5천만`, so rather too much is covered.
 fn covered(text: &str) -> String {
+    cover_words(&cover_digits(text))
+}
+
+fn cover_digits(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
@@ -127,7 +135,7 @@ fn covered(text: &str) -> String {
             None => (before, false),
         };
         let after = after_number(number);
-        let (end, is_sum) = after_unit(after).unwrap_or((after, has_sign));
+        let (end, is_sum) = after_unit(after, has_sign).unwrap_or((after, has_sign));
         let is_shares = !is_sum && end.len() < after.len();
         if is_shares || (is_sum && !is_price(words, end)) {
             result += words;
@@ -140,6 +148,29 @@ fn covered(text: &str) -> String {
     result + rest
 }
 
+/// The same for sums without a digit: `천만원`, `이천만 원`.
+fn cover_words(text: &str) -> String {
+    // Without 조, as the reason for a structure is `구조 원인`.
+    const NUMBERS: &str = "수몇일이삼사오육칠팔구십백천만억";
+    /// Other words begin like the currency: `오만 원유` is crude oil of Oman.
+    const OTHERS: [char; 7] = ['유', '화', '자', '전', '하', '해', '래'];
+    let mut result = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(['원', '달']) {
+        let end = after_currency(&text[at..]).filter(|end| !end.starts_with(OTHERS));
+        let Some(end) = end else { continue };
+        let number = text[from..at].trim_end();
+        let words = number.trim_end_matches(|c| NUMBERS.contains(c));
+        let is_sum = number[words.len()..].contains(SIZES);
+        if is_sum && !words.ends_with(char::is_alphanumeric) && !is_price(words, end) {
+            result += words;
+            result += MASK;
+            from = text.len() - end.len();
+        }
+    }
+    result + &text[from..]
+}
+
 /// What follows the number that a text begins with. A comma or a full stop right behind it
 /// belongs to the sentence.
 fn after_number(text: &str) -> &str {
@@ -149,20 +180,63 @@ fn after_number(text: &str) -> &str {
 }
 
 /// What follows the unit behind a number, and whether that is one of money: `원`, `만 5천 원`,
-/// `달러` or `주`.
-fn after_unit(text: &str) -> Option<(&str, bool)> {
+/// `달러`, `주` or `million won`. In Korean a large sum often has none: `5천만`, `1억`.
+fn after_unit(text: &str, has_sign: bool) -> Option<(&str, bool)> {
     /// Other words begin like shares, such as weeks and orders.
     const OTHERS: [char; 8] = ['간', '년', '일', '차', '째', '문', '요', '식'];
-    let is_number = |c: char| c.is_ascii_digit() || "십백천만억조 ,.".contains(c);
+    let is_number = |c: char| c.is_ascii_digit() || SIZES.contains(&c) || " ,.".contains(c);
     let unit = text.trim_start_matches(is_number);
-    if let Some(end) = unit.strip_prefix("원").or(unit.strip_prefix("달러")) {
+    if let Some(end) = after_currency(unit) {
         return Some((end, true));
     }
-    if let Some(end) = unit.strip_prefix("shares").or(unit.strip_prefix("share")) {
+    let is_apart = text[..text.len() - unit.len()].ends_with(' ');
+    if let Some(end) = unit.strip_prefix('불').filter(|_| !is_apart) {
+        return Some((end, true));
+    }
+    if let Some(end) = unit.strip_prefix('주').filter(|e| !e.starts_with(OTHERS)) {
         return Some((end, false));
     }
-    let end = unit.strip_prefix('주')?;
-    (!end.starts_with(OTHERS)).then_some((end, false))
+    if let Some(found) = after_english_unit(unit, has_sign) {
+        return Some(found);
+    }
+    let end = after_sizes(text);
+    // `5만큼` and `3천%`.
+    let is_sum = end.len() < text.len() && !end.starts_with(['큼', '%']);
+    is_sum.then_some((end, true))
+}
+
+fn after_currency(text: &str) -> Option<&str> {
+    text.strip_prefix('원').or(text.strip_prefix("달러"))
+}
+
+fn after_english_unit(text: &str, has_sign: bool) -> Option<(&str, bool)> {
+    let text = text.trim_start();
+    let end = text.find(|c: char| !c.is_ascii_alphabetic());
+    let (word, end) = text.split_at(end.unwrap_or(text.len()));
+    match word {
+        "k" | "thousand" | "million" | "billion" => {
+            after_english_unit(end, has_sign).or(Some((end, true)))
+        }
+        // Without a sign they are a report and a company: `10K`, `3M`.
+        "K" | "M" | "m" | "B" | "b" if has_sign => Some((end, true)),
+        "share" | "shares" => Some((end, false)),
+        "dollar" | "dollars" | "won" | "USD" | "KRW" | "usd" | "krw" => Some((end, true)),
+        _ => None,
+    }
+}
+
+/// What follows the sizes right behind a number: of `억 5천만 넣고` that is ` 넣고`.
+fn after_sizes(text: &str) -> &str {
+    let end = text.trim_start_matches(SIZES);
+    let next = end.trim_start();
+    if end.len() == text.len() || !next.starts_with(|c: char| c.is_ascii_digit()) {
+        return end;
+    }
+    let after = after_number(next);
+    match after_sizes(after) {
+        last if last.len() < after.len() => last,
+        _ => end,
+    }
 }
 
 /// Whether the words around a sum say that it is the price of a share. Whoever writes an English
@@ -275,6 +349,22 @@ mod tests {
                 "This order is about ₩50,001, and 1 share is left.",
                 "This order is about ••••, and •••• is left.",
             ),
+            // By the user, who writes as they like.
+            (
+                "NVDA에 5천만 넣었는데 1억 5천 더 있어요",
+                "NVDA에 •••• 넣었는데 •••• 더 있어요",
+            ),
+            ("1억 2026년 3월에 생겨요", "•••• 2026년 3월에 생겨요"),
+            (
+                "천만원 있는데 이천만 원 더 생기면?",
+                "•••• 있는데 •••• 더 생기면?",
+            ),
+            ("3천 주식에, 5000불 현금", "•••• 주식에, •••• 현금"),
+            (
+                "I have 5000 dollars in KO, 3 million won and 10k more.",
+                "I have •••• in KO, •••• and •••• more.",
+            ),
+            ("$1.2M, $3 million or 200 USD", "••••, •••• or ••••"),
         ] {
             assert_eq!(hidden(|| told(text).into_owned()), seen);
             assert_eq!(told(text), text);
@@ -287,6 +377,11 @@ mod tests {
             "RSI(14) 28.3, 기준 30 이하",
             "2026년 1분기 매출이 12% 늘었습니다.",
             "3주간 거래량 1,234",
+            "RSI 30 조건, 지난 5일 주가",
+            "배당만 원해요. 5만큼, 3천% 올라요?",
+            "적자 구조 원인과 오만 원유 가격",
+            "3 wonderful stocks and 2 shareholders",
+            "What does the 10-K of 3M say?",
         ] {
             assert_eq!(hidden(|| told(text).into_owned()), text);
             assert!(!has_amounts(text));

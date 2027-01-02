@@ -1,11 +1,9 @@
 //! The form for a new rule, and what a rule for real money is confirmed with. The form only
 //! makes a draft, and nothing trades before it is created.
 
-use std::time::Duration;
-
 use eframe::egui::{
-    Align, Align2, Color32, Context, Id, Key, Layout, Pos2, Rect, RectAlign, Sense, Shape, Stroke,
-    Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Color32, Context, Id, Layout, Pos2, Rect, RectAlign, Sense, Shape, Stroke, Ui,
+    WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{
@@ -13,7 +11,8 @@ use vs_core::{
     Store, Symbol, TradeMode, Trigger, tr, trf,
 };
 
-use super::{Act, Cx, ai, order_name};
+use super::order::unit;
+use super::{Act, Cx, ai, is_entered, is_overdue, order_name};
 use crate::format::{self, own, particle};
 use crate::theme;
 use crate::ui::chrome;
@@ -24,9 +23,6 @@ use crate::ui::page::{self, Note, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
 use crate::ui::widgets::{AROUND_WORD, Button, Choice, Emphasis, Field, slide_to_confirm, words};
-
-/// Seconds after which an answer doesn't come any more.
-const PATIENCE: f64 = 10.0;
 
 /// What can start an order, in everyday words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,20 +151,14 @@ impl Proposal {
 
     /// Asks once what there is to know. Returns whether the answer doesn't come any more.
     fn ask(&mut self, ui: &Ui, cx: &mut Cx) -> bool {
-        let now = ui.input(|i| i.time);
         if self.ticket.is_some() {
             return false;
         }
         let asked_at = *self.asked_at.get_or_insert_with(|| {
             cx.send(Command::CheckRule(self.draft.clone()));
-            now
+            ui.input(|i| i.time)
         });
-        let left = asked_at + PATIENCE - now;
-        if left > 0.0 {
-            let wait = Duration::from_secs_f64(left + 0.01);
-            ui.ctx().request_repaint_after(wait);
-        }
-        left <= 0.0
+        is_overdue(ui.ctx(), asked_at)
     }
 }
 
@@ -567,7 +557,7 @@ fn form(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
 fn fields(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
     let store = cx.store;
     let today = cx.now.date_naive();
-    stock(ui, store, editor);
+    stock(ui, cx, editor);
     if ai::is_on(store) {
         wish(ui, cx, editor);
     }
@@ -617,7 +607,7 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
         ..Field::new(tr!("규칙을 말로 적기"), place.width())
     };
     let response = field.put(ui, Id::new("rule wish"), place, &mut editor.wish.text);
-    let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let is_entered = is_entered(ui, &response);
     let at = pos2(place.left() + 20.0, place.center().y);
     let color = match job {
         Some(_) => theme::text(),
@@ -854,7 +844,8 @@ const HEAD: f32 = 40.0;
 
 /// Which stock the rule is about. Only those that the user has to do with are offered, as
 /// any other one can be chosen on the page below.
-fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
+fn stock(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
+    let store = cx.store;
     let name = store.name(&editor.symbol);
     let label = trf!("규칙의 종목: {name}");
     let response = page::row(ui, "stock", HEAD, &label, |ui, rect, _| {
@@ -896,6 +887,7 @@ fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
                 if menus::choice(ui, store.name(symbol), note, is_chosen).clicked() && !is_chosen {
                     let template = editor.template;
                     let text = std::mem::take(&mut editor.wish.text);
+                    editor.cancel(cx);
                     *editor = Editor::new(store, symbol);
                     editor.choose(template);
                     editor.wish.text = text;
@@ -1109,10 +1101,7 @@ fn distance(store: &Store, editor: &Editor, text: &str) -> String {
 fn money_field<'a>(name: &'a str, currency: Currency, width: f32) -> Field<'a> {
     Field {
         is_number: true,
-        unit: match currency {
-            Currency::Krw => tr!("원" as sign),
-            Currency::Usd => "$",
-        },
+        unit: unit(currency),
         ..Field::new(name, width)
     }
 }

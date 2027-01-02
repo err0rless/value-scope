@@ -13,6 +13,7 @@ pub mod dividends;
 pub mod indicator;
 pub mod language;
 pub mod market;
+pub mod maths;
 pub mod research;
 pub mod sample;
 pub mod screen;

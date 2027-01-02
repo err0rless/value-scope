@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use vs_core::{Event, Filing, Indicator, News, Notable, Origin, Reason, ReasonKind, Symbol};
+use vs_core::{Event, Filing, Indicator, News, Notable, Origin, Reason, ReasonKind, Symbol, tr};
 
 /// News below this don't make a stock notable.
 const IMPORTANT: u8 = 45;
@@ -122,7 +122,8 @@ impl Merge {
             if !has(stock, ReasonKind::Filing)
                 && let Some(filing) = critical
             {
-                let text = format!("{} ({})", filing.title, filing.date.format("%m.%d"));
+                let day = filing.date.format(tr!("%m.%d"));
+                let text = format!("{} ({day})", filing.title);
                 stock.reasons.push(Reason {
                     kind: ReasonKind::Filing,
                     text,
@@ -135,7 +136,7 @@ impl Merge {
 
 #[cfg(test)]
 mod tests {
-    use vs_core::{Origin, sample};
+    use vs_core::{Language, Origin, sample, speak_here};
 
     use super::*;
 
@@ -179,6 +180,29 @@ mod tests {
             };
             let reasons = all[0].reasons.iter().filter(|r| r.kind == ReasonKind::News);
             assert_eq!(reasons.count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_filing_becomes_a_reason_with_its_day() {
+        for (language, day) in [
+            (Language::Korean, " (01.02)"),
+            (Language::English, " (Jan 2)"),
+        ] {
+            speak_here(language);
+            let mut merge = Merge::default();
+            let mut stock = sample::notable().remove(0);
+            stock.reasons.clear();
+            merge.broker(Event::Notable(vec![stock.clone()]));
+            let mut filing = sample::filings(&Symbol::new("AAPL")).remove(0);
+            filing.is_critical = true;
+            filing.date = "2027-01-02".parse().unwrap();
+            let events = merge.research(Event::Filings(stock.symbol, vec![filing]));
+            let Event::Notable(all) = &events[1] else {
+                panic!("{events:?}");
+            };
+            let reason = &all[0].reasons[0].text;
+            assert!(reason.ends_with(day), "{reason}");
         }
     }
 

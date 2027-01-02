@@ -1,13 +1,15 @@
 //! Keys, the connection, the account and the files, as the user meets them.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rust_decimal::dec;
 use serde_json::json;
 use vs_core::{Command, Event, Link, OrderState, Origin, Secret, Source, TradeMode, Trigger};
 
-use super::screen::{Screen, buy, rule, symbol};
-use super::server::{ACCOUNT, Act, ID, NUMBER, SECRET, keys, refusal};
+use super::screen::{Screen, Seen, buy, rule, symbol};
+use super::server::{ACCOUNT, Act, ID, NUMBER, OTHER, SECRET, keys, refusal};
 use crate::{disk, vault};
 
 fn save(screen: &Screen, id: &str, secret: &str) {
@@ -69,6 +71,38 @@ fn keys_are_stored_once_they_have_worked() {
             .holdings
             .is_empty()
     );
+}
+
+#[test]
+fn the_holdings_of_the_samples_end_with_them_while_trading_is_off() {
+    let mut screen = Screen::off();
+    screen.trades = false;
+    screen.start();
+    screen.wait("the samples", |s| s.store.portfolio().is_some());
+    let odd = Act::Say(400, refusal("odd"));
+    let mut world = screen.server.world();
+    world.trouble("GET", "/api/v1/holdings", odd, usize::MAX);
+    drop(world);
+    save(&screen, ID, SECRET);
+    screen.wait("the connection", |s| link(s) == &Link::Connected);
+    screen.rest();
+    assert!(screen.seen().store.portfolio().is_none());
+}
+
+#[test]
+fn who_buys_a_stock_in_the_samples_isnt_told_of_the_real_one() {
+    let screen = Screen::samples();
+    let stock = symbol("005930");
+    screen.send(Command::Open(stock.clone()));
+    let has_flows = |s: &Seen| s.store.flows.get(&stock).is_some_and(|f| !f.is_empty());
+    screen.wait("made-up investors", has_flows);
+    let path = "/api/v1/stocks/005930/investor-trading";
+    let mut world = screen.server.world();
+    world.trouble("GET", path, Act::Page(502), usize::MAX);
+    drop(world);
+    save(&screen, ID, SECRET);
+    screen.wait("the connection", |s| link(s) == &Link::Connected);
+    assert!(!has_flows(&screen.seen()));
 }
 
 #[test]
@@ -275,6 +309,78 @@ fn a_second_window_leaves_the_account_alone() {
     assert!(screen.server.world().seen.is_empty());
     let files: Vec<_> = std::fs::read_dir(&*screen.dir).unwrap().collect();
     assert_eq!(files.len(), 1, "{files:?}");
+}
+
+/// What arrives after that is dropped, so nobody may go on waiting for it.
+#[test]
+fn what_was_on_its_way_before_a_change_can_be_asked_for_again() {
+    let apple = symbol("AAPL");
+    let questions = [
+        ("/api/v1/sectors", Command::LoadDetail(apple.clone())),
+        (
+            "/api/v1/transactions",
+            Command::LoadIncome(Some(Vec::new())),
+        ),
+        ("/api/v1/stocks", Command::LoadScreening),
+    ];
+    for change in [Command::Reconnect, Command::SelectAccount(OTHER)] {
+        let screen = Screen::with_two_accounts();
+        screen.rest();
+        let gate = Arc::new(AtomicBool::new(false));
+        for (path, question) in &questions {
+            let late = Act::Late(gate.clone());
+            let mut world = screen.server.world();
+            world.trouble("GET", path, late, usize::MAX);
+            let before = world.calls("GET", path).len();
+            drop(world);
+            screen.send(question.clone());
+            screen
+                .server
+                .wait(path, |w| w.calls("GET", path).len() > before);
+        }
+        let answers = |s: &Seen| {
+            let is_listed = s.log.iter().any(|e| matches!(e, Event::Listed(..)));
+            let has_sectors = s.store.sectors.contains_key(&apple);
+            [has_sectors, s.store.received.is_some(), is_listed]
+        };
+        screen.rest();
+        assert_eq!(answers(&screen.seen()), [false; 3]);
+        let count = screen.seen().log.len();
+        screen.send(change);
+        screen.wait("the change", |s| {
+            let is_over = |e: &Event| match e {
+                Event::Link(_, link) => *link == Link::Connected,
+                Event::Accounts(_, chosen) => *chosen == Some(OTHER),
+                _ => false,
+            };
+            s.log[count..].iter().any(is_over)
+        });
+        screen.server.world().calm();
+        gate.store(true, Ordering::Relaxed);
+        screen.rest();
+        assert_eq!(answers(&screen.seen()), [false; 3]);
+        for (_, question) in &questions {
+            screen.send(question.clone());
+        }
+        screen.wait("the answers", |s| answers(s) == [true; 3]);
+    }
+}
+
+#[test]
+fn an_account_of_somebody_else_isnt_taken_for_the_one_before() {
+    let screen = Screen::connected();
+    screen.send(Command::LoadIncome(Some(Vec::new())));
+    screen.wait("the dividends", |s| s.store.received.is_some());
+    // Other keys may lead to an account with the same id.
+    screen.server.world().accounts = json!([
+        {"accountNo": "00000009999", "accountSeq": ACCOUNT, "accountType": "BROKERAGE"}
+    ]);
+    save(&screen, ID, SECRET);
+    screen.wait("the other account", |s| {
+        let accounts = &s.store.accounts;
+        accounts.iter().any(|a| a.label == "···· 9999")
+    });
+    assert!(screen.seen().store.received.is_none());
 }
 
 #[test]

@@ -7,19 +7,19 @@ mod prompt;
 mod tool;
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
 use serde::{Deserialize, Serialize};
-use vs_core::chrono::{FixedOffset, Utc};
 use vs_core::{
     AiAnswer, AiEffort, AiJob, AiJobId, AiModel, AiModels, AiSettings, AiState, AiTask, AiTool,
-    Command, Event, Filing, Link, Store, Symbol, Time, tr,
+    Command, Event, Filing, Interval, Link, Store, Symbol, now, tr,
 };
 
-use tool::Trouble;
+use tool::{Tools, Trouble};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 /// Fetches the text of a filing, with at most about so many letters. May take a while.
@@ -66,30 +66,53 @@ enum Input {
     Ended(AiJobId),
 }
 
-/// Ends its jobs when dropped.
+/// Whether a question may need it. See [`prompt::write`].
+fn is_useful(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Stock(_)
+            | Event::Quote(_)
+            | Event::Candles(_, Interval::Day, ..)
+            | Event::Indicators(_)
+            | Event::Portfolio(_)
+            | Event::NoAccount
+            | Event::Watched(_)
+            | Event::Fundamentals(_)
+            | Event::Fund(_)
+            | Event::NoFundamentals(..)
+            | Event::Filings(..)
+            | Event::News(_)
+    )
+}
+
+/// Closes when dropped.
 pub struct Assistant {
     sender: Sender<Input>,
+    tools: Arc<Tools>,
 }
 
 impl Assistant {
     pub fn start(dir: PathBuf, read_filing: ReadFiling, emit: Emit) -> Self {
         let (sender, inbox) = channel();
-        let back = sender.clone();
-        std::thread::spawn(move || {
+        let tools = Arc::new(Tools::new(dir.join("ai")));
+        let mut office = Office {
+            tools: tools.clone(),
+            file: dir.join("ai.json"),
+            store: Store::default(),
+            jobs: HashMap::new(),
+            read_filing,
+            emit,
             // The jobs hold a sender, too, so closing is a message of its own.
-            let mut office = Office {
-                // Of its own, as the tools look around where they start.
-                folder: dir.join("ai"),
-                file: dir.join("ai.json"),
-                store: Store::default(),
-                jobs: HashMap::new(),
-                read_filing,
-                emit,
-                back,
-            };
-            office.run(&inbox);
-        });
-        Self { sender }
+            back: sender.clone(),
+        };
+        std::thread::spawn(move || office.run(&inbox));
+        Self { sender, tools }
+    }
+
+    /// Ends the jobs and the tools, which takes a moment at most.
+    pub fn close(&self) {
+        let _ = self.sender.send(Input::Command(Command::StopAll));
+        self.tools.close();
     }
 
     /// Returns whether the command was for the assistant.
@@ -109,20 +132,7 @@ impl Assistant {
     }
 
     pub fn observe(&self, event: &Event) {
-        let is_useful = matches!(
-            event,
-            Event::Stock(_)
-                | Event::Quote(_)
-                | Event::Portfolio(_)
-                | Event::NoAccount
-                | Event::Watched(_)
-                | Event::Fundamentals(_)
-                | Event::Fund(_)
-                | Event::NoFundamentals(..)
-                | Event::Filings(..)
-                | Event::News(_)
-        );
-        if is_useful {
+        if is_useful(event) {
             let _ = self.sender.send(Input::Seen(event.clone()));
         }
     }
@@ -130,12 +140,12 @@ impl Assistant {
 
 impl Drop for Assistant {
     fn drop(&mut self) {
-        let _ = self.sender.send(Input::Command(Command::StopAll));
+        self.close();
     }
 }
 
 struct Office {
-    folder: PathBuf,
+    tools: Arc<Tools>,
     file: PathBuf,
     store: Store,
     jobs: HashMap<AiJobId, Arc<AtomicBool>>,
@@ -144,18 +154,13 @@ struct Office {
     back: Sender<Input>,
 }
 
-fn now() -> Time {
-    let korean = FixedOffset::east_opt(9 * 3600).unwrap_or(FixedOffset::east_opt(0).unwrap());
-    Utc::now().with_timezone(&korean)
-}
-
 fn load(file: &Path) -> Option<Kept> {
     serde_json::from_slice(&std::fs::read(file).ok()?).ok()
 }
 
 impl Office {
     fn run(&mut self, inbox: &Receiver<Input>) {
-        let _ = std::fs::create_dir_all(&self.folder);
+        let _ = std::fs::create_dir_all(&self.tools.folder);
         let mut kept = load(&self.file).unwrap_or_default();
         self.store.ai = kept.settings;
         for tool in AiTool::ALL {
@@ -255,14 +260,14 @@ impl Office {
     /// Takes a second or two, so it happens on the side.
     fn check(&self) {
         for tool in AiTool::ALL {
-            let (folder, emit) = (self.folder.clone(), self.emit.clone());
+            let (tools, emit) = (self.tools.clone(), self.emit.clone());
             let back = self.back.clone();
             std::thread::spawn(move || {
-                let link = tool::check(tool, &folder);
+                let link = tools.check(tool);
                 let is_there = link != Link::Missing;
                 let _ = back.send(Input::Link(tool, link.clone()));
                 emit(Event::AiLink(tool, link));
-                let models = is_there.then(|| tool::models(tool, &folder));
+                let models = is_there.then(|| tools.models(tool));
                 let _ = back.send(Input::Models(tool, models.unwrap_or_default()));
             });
         }
@@ -316,7 +321,7 @@ impl Office {
             _ => None,
         };
         let (ready, store) = match about {
-            Some(symbol) => (None, self.store_of(symbol)),
+            Some(symbol) => (None, store_of(&self.store, symbol)),
             None => match prompt::write(&task, &self.store, &[], today) {
                 Ok(prompt) => (Some(prompt), Store::default()),
                 Err(why) => return tell(AiState::Failed(why)),
@@ -325,7 +330,7 @@ impl Office {
         tell(AiState::Working);
         let is_canceled = Arc::new(AtomicBool::new(false));
         self.jobs.insert(id, is_canceled.clone());
-        let (folder, back) = (self.folder.clone(), self.back.clone());
+        let (tools, back) = (self.tools.clone(), self.back.clone());
         let read_filing = self.read_filing.clone();
         let models = self.store.ai_models.get(&tool);
         // The list may still be on its way.
@@ -349,25 +354,15 @@ impl Office {
                     None => {
                         let mut documents = Vec::new();
                         for (filing, most) in wanted {
-                            if is_canceled.load(Ordering::Relaxed) {
-                                return Err(Trouble::Canceled);
-                            }
-                            let text = read_filing(&filing, most);
+                            let text = read(&read_filing, &filing, most, &is_canceled);
+                            let text = text.ok_or(Trouble::Canceled)?;
                             documents.push(prompt::Document { filing, text });
                         }
                         prompt::write(&task, &store, &documents, today).map_err(Trouble::Failed)?
                     }
                 };
-                let reply = tool::ask(
-                    tool,
-                    model.as_ref().map(|model| model.id.as_str()),
-                    effort,
-                    &folder,
-                    &prompt.rules,
-                    &prompt.question,
-                    &prompt.schema,
-                    &is_canceled,
-                )?;
+                let id = model.as_ref().map(|model| model.id.as_str());
+                let reply = tools.ask(tool, id, effort, &prompt, &is_canceled)?;
                 let mut answer = finish(tool, &task, &reply.answer, prompt)?;
                 let named = |id: String| {
                     let known = all.iter().find(|model| id.starts_with(&model.id));
@@ -388,38 +383,49 @@ impl Office {
             let _ = back.send(Input::Ended(id));
         });
     }
+}
 
-    /// Only what is about one stock, as the whole store is large.
-    fn store_of(&self, symbol: &Symbol) -> Store {
-        let mut store = Store {
-            ai: self.store.ai,
-            ..Store::default()
-        };
-        let stock = self.store.stocks.get(symbol).cloned();
-        store
-            .stocks
-            .extend(stock.map(|stock| (symbol.clone(), stock)));
-        let filings = self.store.filings.get(symbol).cloned();
-        store
-            .filings
-            .extend(filings.map(|filings| (symbol.clone(), filings)));
-        let figures = self.store.fundamentals.get(symbol).cloned();
-        store
-            .fundamentals
-            .extend(figures.map(|figures| (symbol.clone(), figures)));
-        let fund = self.store.funds.get(symbol).cloned();
-        store.funds.extend(fund.map(|fund| (symbol.clone(), fund)));
-        let quote = self.store.quotes.get(symbol).cloned();
-        store
-            .quotes
-            .extend(quote.map(|quote| (symbol.clone(), quote)));
-        let news = self.store.news.iter();
-        store.news = news
-            .filter(|n| n.symbols.contains(symbol))
-            .cloned()
-            .collect();
-        store
+/// Only what is about one stock, as the whole store is large.
+fn store_of(all: &Store, symbol: &Symbol) -> Store {
+    fn only<K: Clone + Eq + Hash, V: Clone>(all: &HashMap<K, V>, key: &K) -> HashMap<K, V> {
+        let found = all.get(key).map(|value| (key.clone(), value.clone()));
+        found.into_iter().collect()
     }
+    let news = all.news.iter().filter(|n| n.symbols.contains(symbol));
+    Store {
+        ai: all.ai,
+        stocks: only(&all.stocks, symbol),
+        quotes: only(&all.quotes, symbol),
+        candles: only(&all.candles, &(symbol.clone(), Interval::Day)),
+        fundamentals: only(&all.fundamentals, symbol),
+        funds: only(&all.funds, symbol),
+        filings: only(&all.filings, symbol),
+        news: news.cloned().collect(),
+        ..Store::default()
+    }
+}
+
+/// The text of a filing, or why there is none. `None` if the user doesn't wait for it: a server
+/// may take minutes, and the reading goes on by itself until then.
+fn read(
+    read_filing: &ReadFiling,
+    filing: &Filing,
+    most: usize,
+    is_canceled: &AtomicBool,
+) -> Option<Result<String, String>> {
+    let (sender, text) = channel();
+    let (read_filing, filing) = (read_filing.clone(), filing.clone());
+    std::thread::spawn(move || sender.send(read_filing(&filing, most)));
+    while !is_canceled.load(Ordering::Relaxed) {
+        match text.recv_timeout(tool::PAUSE) {
+            Ok(text) => return Some(text),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Some(Err(tr!("공시 원문에서 글을 찾지 못했습니다.").into()));
+            }
+        }
+    }
+    None
 }
 
 fn finish(
@@ -428,51 +434,37 @@ fn finish(
     answer: &serde_json::Value,
     prompt: prompt::Prompt,
 ) -> Result<AiAnswer, Trouble> {
-    let at = now();
-    if let AiTask::Rule(symbol, _) = task {
-        let rule = prompt::read_rule(answer, symbol, at.date_naive()).map_err(Trouble::Failed)?;
-        return Ok(AiAnswer {
-            tool,
-            model: None,
-            effort: None,
-            summary: tr!("문장을 규칙 양식에 옮겼습니다. 내용을 확인한 뒤 직접 만들어 주세요.")
-                .into(),
-            sections: Vec::new(),
-            sources: Vec::new(),
-            rule: Some(rule),
-            filter: None,
-            at,
-        });
-    }
-    if let AiTask::Screen(_) = task {
-        let (filter, summary) = prompt::read_filter(answer).map_err(Trouble::Failed)?;
-        return Ok(AiAnswer {
-            tool,
-            model: None,
-            effort: None,
-            summary,
-            sections: Vec::new(),
-            sources: Vec::new(),
-            rule: None,
-            filter: Some(filter),
-            at,
-        });
-    }
-    let unreadable =
-        || Trouble::Failed(tr!("AI의 답을 읽지 못했습니다. 다시 시도해 주세요.").into());
-    let (summary, sections) =
-        prompt::read_text(answer, prompt.sources.len()).ok_or_else(unreadable)?;
-    Ok(AiAnswer {
+    let mut done = AiAnswer {
         tool,
         model: None,
         effort: None,
-        summary,
-        sections,
-        sources: prompt.sources,
+        summary: String::new(),
+        sections: Vec::new(),
+        sources: Vec::new(),
         rule: None,
         filter: None,
-        at,
-    })
+        at: now(),
+    };
+    match task {
+        AiTask::Rule(symbol, _) => {
+            let rule = prompt::read_rule(answer, symbol, done.at.date_naive());
+            done.rule = Some(rule.map_err(Trouble::Failed)?);
+            done.summary =
+                tr!("문장을 규칙 양식에 옮겼습니다. 내용을 확인한 뒤 직접 만들어 주세요.").into();
+        }
+        AiTask::Screen(_) => {
+            let (filter, summary) = prompt::read_filter(answer).map_err(Trouble::Failed)?;
+            (done.filter, done.summary) = (Some(filter), summary);
+        }
+        _ => {
+            let unreadable =
+                || Trouble::Failed(tr!("AI의 답을 읽지 못했습니다. 다시 시도해 주세요.").into());
+            let found = prompt::read_text(answer, prompt.sources.len());
+            (done.summary, done.sections) = found.ok_or_else(unreadable)?;
+            done.sources = prompt.sources;
+        }
+    }
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -480,9 +472,66 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    use vs_core::{Service, sample};
+    use vs_core::{Language, Service, sample, speak_here};
 
     use super::*;
+
+    #[test]
+    fn nothing_that_a_question_needs_is_left_out() {
+        // Only this language needs the price of a dollar.
+        speak_here(Language::English);
+        let apple = Symbol::new("AAPL");
+        let service = sample::SampleService::new();
+        service.send(Command::Open(apple.clone()));
+        let (mut all, mut seen) = (Store::default(), Store::default());
+        for event in service.poll() {
+            if is_useful(&event) {
+                seen.apply(event.clone());
+            }
+            all.apply(event);
+        }
+        seen.ai = all.ai;
+        let today = now().date_naive();
+        let ask = |task: &AiTask, store: &Store| {
+            let prompt = prompt::write(task, store, &[], today).unwrap();
+            prompt.question
+        };
+        let question = "Is it cheap?".to_owned();
+        let company = AiTask::Company(apple.clone());
+        let screen = AiTask::Screen("cheap companies".into());
+        for task in [
+            &company,
+            &screen,
+            &AiTask::Briefing,
+            &AiTask::Ask(None, None, question.clone()),
+            &AiTask::Rule(apple.clone(), "Buy 1 share below $100".into()),
+        ] {
+            assert_eq!(ask(task, &seen), ask(task, &all));
+        }
+        let of_apple = store_of(&seen, &apple);
+        for task in [&company, &AiTask::Ask(Some(apple), None, question)] {
+            assert_eq!(ask(task, &of_apple), ask(task, &all));
+        }
+        assert!(ask(&company, &all).contains("Past P/E"));
+        assert!(ask(&screen, &all).contains("1 US dollar is"));
+    }
+
+    #[test]
+    fn a_cancel_does_not_wait_for_a_server() {
+        let filing = sample::filings(&Symbol::new("AAPL")).remove(0);
+        let is_canceled = Arc::new(AtomicBool::new(false));
+        let quick: ReadFiling = Arc::new(|_, most| Ok("x".repeat(most)));
+        let text = read(&quick, &filing, 3, &is_canceled);
+        assert_eq!(text, Some(Ok("xxx".into())));
+        let flag = is_canceled.clone();
+        let slow: ReadFiling = Arc::new(move |_, _| {
+            // The user gives up meanwhile.
+            flag.store(true, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(20));
+            Ok("too late".into())
+        });
+        assert_eq!(read(&slow, &filing, 3, &is_canceled), None);
+    }
 
     /// Uses the plan of whoever runs it: `cargo test -p vs-ai real -- --ignored --nocapture`
     #[test]

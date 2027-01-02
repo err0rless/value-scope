@@ -13,7 +13,7 @@ use vs_core::{
 
 use super::find::{Entry, Turn};
 use super::peers::{self, Group, Peers, Standing};
-use crate::app::{Act, Cx, is_cut_off};
+use crate::app::{Act, Cx, figures, is_cut_off};
 use crate::chart::past;
 use crate::format;
 use crate::theme;
@@ -312,7 +312,7 @@ fn row(ui: &mut Ui, group: &Group, s: &Standing, columns: &Columns, is_chosen: b
         let at = pos2(x(columns.own), y);
         let room = at.x - name.right() - 8.0;
         let galley = text::fitted_number(ui, &own, theme::semibold, 15.5, 10.0, room);
-        text::put(ui.painter(), at, right, galley, color_of(&own));
+        text::put(ui.painter(), at, right, galley, figures::color_of(&own));
         let [start, end] = columns.line.map(x);
         let line = Rect::from_x_y_ranges(start..=end, y - 1.5..=y + 1.5);
         let place = s.own.map(|own| {
@@ -341,13 +341,6 @@ fn row(ui: &mut Ui, group: &Group, s: &Standing, columns: &Columns, is_chosen: b
 
 fn is_own_loss(group: &Group) -> bool {
     group.own.as_ref().is_some_and(peers::is_loss)
-}
-
-fn color_of(text: &str) -> eframe::egui::Color32 {
-    match text {
-        format::UNKNOWN => theme::muted(),
-        _ => theme::text(),
-    }
 }
 
 fn write(metric: Metric, value: f64) -> String {
@@ -491,7 +484,7 @@ fn one(
         at,
         Align2::RIGHT_CENTER,
         number,
-        color_of(text),
+        figures::color_of(text),
     );
     let track = Rect::from_min_size(
         pos2(rect.left(), rect.top() + 29.0),

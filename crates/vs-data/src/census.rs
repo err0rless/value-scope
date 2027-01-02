@@ -14,6 +14,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
+use vs_core::maths::subtract;
 use vs_core::{
     Command, Country, Event, Figures, Listed, Metric, Origin, Phrase, ScreenState, Screening,
     Secret, Symbol, Values, phrase, screen, tr, trf,
@@ -21,7 +22,7 @@ use vs_core::{
 
 use crate::company::{Cache, american_companies, korean_companies, plain, sec_contact, trouble};
 use crate::dart::all::Owned;
-use crate::dart::{Dart, Trouble};
+use crate::dart::{self, Dart, Trouble};
 use crate::http::{Http, agent};
 use crate::newsroom::now;
 use crate::statements::Statements;
@@ -31,7 +32,7 @@ const DAY: Duration = Duration::from_secs(20 * 3600);
 /// Old figures are better than none while new ones are on the way.
 const MONTH: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Go up when more is made of the reports, as what was kept lacks it.
-const AMERICAN: &str = "census-us-2";
+const AMERICAN: &str = "census-us-3";
 const KOREAN: &str = "census-kr-1";
 
 const NO_KEY: Phrase =
@@ -113,9 +114,11 @@ impl Measured {
             float(quarters.iter().map(part).sum::<Option<Decimal>>())
         };
         let long_growth = || {
-            let [.., then, _, _, now] = s.years.as_slice() else {
-                return None;
-            };
+            let now = s.years.last()?;
+            let then = s
+                .years
+                .iter()
+                .find(|year| now.years_after(year) == Some(3))?;
             let (now, then) = (float(now.revenue)?, float(then.revenue)?);
             (now > 0.0 && then > 0.0).then(|| (now / then).cbrt() - 1.0)
         };
@@ -139,7 +142,7 @@ impl Measured {
             liabilities: float(s.liabilities),
             current_assets: float(s.current_assets),
             current_liabilities: float(s.current_liabilities),
-            net_debt: float(statements::subtract(s.debt, s.cash)),
+            net_debt: float(subtract(s.debt, s.cash)),
             shares: float(shares),
             long_growth: long_growth(),
         })
@@ -153,9 +156,6 @@ fn divide(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 /// What all shares of the company cost, in the currency of the stock. `classes` is the sum of
 /// all its stocks, if there are several.
 fn market_cap(stock: &Listed, company: &Measured, classes: Option<f64>) -> Option<f64> {
-    /// A company that tells more than this many times the shares of the broker has made a slip,
-    /// or joined its shares since then.
-    const MOST: f64 = 6.0;
     let price = stock.price.to_f64()?;
     if stock.is_depositary {
         // Only if it is known how many shares a receipt stands for.
@@ -165,12 +165,6 @@ fn market_cap(stock: &Listed, company: &Measured, classes: Option<f64>) -> Optio
     // Berkshire tells its shares only by class.
     if let (None, Some(all)) = (company.shares, classes) {
         return Some(all);
-    }
-    let broker = float(stock.shares);
-    if let (Some(broker), Some(company)) = (broker, company.shares)
-        && company > broker * MOST
-    {
-        return None;
     }
     let told = company.shares.and_then(Decimal::from_f64_retain);
     Some(float(statements::shares(stock.shares, told))? * price)
@@ -260,6 +254,9 @@ struct Census<'a> {
     results: Sender<(Country, Progress)>,
     /// Whose other owners nobody has asked for yet, with the day of the report.
     unowned: Vec<(String, NaiveDate)>,
+    /// What DART calls the Korean companies, by the code of the stock. Read for the first of
+    /// those above.
+    numbers: HashMap<String, String>,
 }
 
 impl<'a> Census<'a> {
@@ -281,6 +278,7 @@ impl<'a> Census<'a> {
             parts: HashMap::new(),
             results,
             unowned: Vec::new(),
+            numbers: HashMap::new(),
         }
     }
 
@@ -383,12 +381,10 @@ impl<'a> Census<'a> {
                 self.rate = float(rate).or(self.rate);
             }
             Input::Command(Command::SaveDartKey(key)) => {
-                let key = key.0.trim().to_owned();
+                let key = Secret(key.0.trim().to_owned());
                 // Another part tells the user what is wrong with it.
-                let is_plausible =
-                    key.len() == 40 && key.bytes().all(|b| b.is_ascii_alphanumeric());
-                if is_plausible {
-                    self.setup.dart_key = Some(Secret(key));
+                if dart::is_plausible(&key) {
+                    self.setup.dart_key = Some(key);
                 }
             }
             Input::Command(Command::DeleteDartKey) => self.setup.dart_key = None,
@@ -599,6 +595,7 @@ impl<'a> Census<'a> {
                 large.push((cap, code.to_owned(), company.end));
             }
         }
+        self.numbers.clear();
         // The largest one is the last, which is the first to be taken.
         large.sort_by(|a, b| a.0.total_cmp(&b.0));
         self.unowned = large
@@ -616,8 +613,10 @@ impl<'a> Census<'a> {
                 key,
                 agent: &agent(""),
             };
-            let companies = korean_companies(&dart, &self.cache).ok()?;
-            let number = companies.get(&code);
+            if self.numbers.is_empty() {
+                self.numbers = korean_companies(&dart, &self.cache).ok()?;
+            }
+            let number = self.numbers.get(&code);
             Some(number.map(|number| dart.owned(number, end)))
         });
         match found {
@@ -790,6 +789,33 @@ mod tests {
     }
 
     #[test]
+    fn growth_over_three_years_takes_a_year_three_years_before() {
+        let growth = |years: &[(&str, i64)]| {
+            let year = |(period, revenue): &(&str, i64)| Figures {
+                period: (*period).into(),
+                revenue: Some((*revenue).into()),
+                ..Figures::default()
+            };
+            let statements = Statements {
+                years: years.iter().map(year).collect(),
+                as_of: Some("2026-09-30".parse().unwrap()),
+                ..statements::empty()
+            };
+            let found = Measured::of(&statements, &Symbol::new("KO")).unwrap();
+            found.long_growth.map(|growth| (growth * 100.0).round())
+        };
+        let all = [("2022", 1_000), ("2023", 1_500), ("2024", 1_200)];
+        assert_eq!(growth(&[&all[..], &[("2025", 1_331)]].concat()), Some(10.0));
+        // A year is missing, so the one three places before is four years old.
+        assert_eq!(growth(&[&all[..], &[("2026", 1_331)]].concat()), Some(-4.0));
+        assert_eq!(
+            growth(&[all[0], all[1], all[2], ("2027", 1_331)]),
+            Some(4.0)
+        );
+        assert_eq!(growth(&[all[0], ("2026", 1_331)]), None);
+    }
+
+    #[test]
     fn a_company_that_was_looked_at_is_compared_by_what_is_newer() {
         let quarter = |income: i64| Figures {
             revenue: Some(dec!(100)),
@@ -797,30 +823,16 @@ mod tests {
             ..Figures::default()
         };
         let statements = Statements {
-            currency: vs_core::Currency::Usd,
             latest: Figures {
                 revenue: Some(dec!(440)),
                 net_income: Some(dec!(40)),
                 ..Figures::default()
             },
-            years: Vec::new(),
             quarters: [5; 4].into_iter().chain([10; 4]).map(quarter).collect(),
-            history: Vec::new(),
             equity: Some(dec!(200)),
-            assets: None,
-            liabilities: None,
-            current_assets: None,
-            current_liabilities: None,
-            debt: None,
-            cash: None,
-            dividend_per_share: None,
-            splits: Vec::new(),
             shares: Some(dec!(10)),
-            source: "SEC EDGAR".into(),
             as_of: Some("2026-09-30".parse().unwrap()),
-            notes: Vec::new(),
-            is_behind: false,
-            is_depositary: false,
+            ..statements::empty()
         };
         let citi = Symbol::new("C");
         let new = Measured::of(&statements, &citi).unwrap();

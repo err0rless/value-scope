@@ -5,8 +5,8 @@
 use eframe::egui::{Align, Align2, Layout, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{
-    Command, Country, Indicator, Interval, Language, Link, News, Origin, Phrase, Source, Store,
-    Symbol, Time, language, phrase, tr, trf,
+    Command, Country, Indicator, Interval, Language, Link, Origin, Phrase, Source, Store, Symbol,
+    Time, language, phrase, tr, trf,
 };
 
 use super::lists::{self, Change, List, Names};
@@ -422,18 +422,10 @@ fn headlines(ui: &mut Ui, cx: &mut Cx, grid: &Grid, is_sample: bool) {
     for two in list.chunks(2) {
         page::columns(ui, grid, [1, 1], |columns| {
             for (ui, news) in columns.into_iter().zip(two) {
-                news::cell(ui, cx, &for_everybody(news), false);
+                news::cell(ui, cx, news, false);
             }
         });
     }
-}
-
-/// Without the reasons that are about what the user owns.
-fn for_everybody(news: &News) -> News {
-    let mut news = news.clone();
-    // Only ever written in Korean.
-    news.reasons.retain(|reason| !reason.contains("보유"));
-    news
 }
 
 // --- The watch list ----------------------------------------------------------
@@ -553,9 +545,9 @@ fn stock_row(ui: &Ui, store: &Store, rect: Rect, symbol: &Symbol, wait: bool) {
 
 #[cfg(test)]
 mod tests {
-    use vs_core::chrono::{FixedOffset, TimeZone};
+    use vs_core::chrono::TimeZone;
     use vs_core::rust_decimal::dec;
-    use vs_core::{Decimal, Event, MarketHours, Session, sample};
+    use vs_core::{Decimal, Event, MarketHours, Session, sample, seoul};
 
     use super::*;
 
@@ -565,8 +557,7 @@ mod tests {
 
     /// In Korea. The fifth of January is a Tuesday.
     fn at(day: u32, hour: u32) -> Time {
-        let korea = FixedOffset::east_opt(9 * 3600).unwrap();
-        korea.with_ymd_and_hms(2027, 1, day, hour, 30, 0).unwrap()
+        seoul().with_ymd_and_hms(2027, 1, day, hour, 30, 0).unwrap()
     }
 
     /// Nothing but these indicators: by how much each has changed, and on which day.

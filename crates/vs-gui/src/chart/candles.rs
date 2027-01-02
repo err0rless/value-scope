@@ -8,7 +8,10 @@ use eframe::egui::{
     Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, Duration, NaiveDate, Timelike};
-use vs_core::{Candle, Currency, Decimal, Interval, Language, Symbol, Time, language, tr, trf};
+use vs_core::{
+    Candle, Country, Currency, Decimal, Interval, Language, Symbol, Time, language, tr,
+    trading_date, trf,
+};
 
 use super::{Scale, curve, dashed, places, step};
 use crate::format;
@@ -38,7 +41,7 @@ pub struct Mark {
 /// How much of the past can be seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Range {
-    /// Minutes of the newest day.
+    /// Minutes of the newest trading day, which has two dates in Korea if it is an American one.
     Day,
     Month,
     Quarter,
@@ -46,6 +49,15 @@ pub enum Range {
     Year,
     /// As many [`years`] as there are.
     Years,
+}
+
+/// `1.2 09:30`, `Jan 2 09:30`.
+fn minute(at: Time) -> String {
+    let day = match language() {
+        Language::Korean => format!("{}.{}", at.month(), at.day()),
+        Language::English => format::month_day(at.date_naive()),
+    };
+    format!("{day} {}", format::clock(at))
 }
 
 /// How many whole years these days go back, five at most. A few days may be missing.
@@ -64,10 +76,10 @@ impl Range {
     }
 
     /// How many candles it has.
-    fn count(self, candles: &[Candle]) -> usize {
+    fn count(self, candles: &[Candle], country: Country) -> usize {
         match self {
             Self::Day => {
-                let day = |c: &Candle| c.at.date_naive();
+                let day = |c: &Candle| trading_date(country, c.at);
                 let last = candles.last().map(day);
                 candles
                     .iter()
@@ -229,9 +241,11 @@ impl Chart {
     }
 
     /// Starts over with the latest candles.
-    fn reset(&mut self, candles: &[Candle]) {
-        let count = candles.len() as f32;
-        self.span = (self.range.count(candles) as f32).min(count).max(12.0);
+    fn reset(&mut self, subject: &Subject) {
+        let country = subject.symbol.country();
+        let chosen = self.range.count(subject.candles, country) as f32;
+        let count = subject.candles.len() as f32;
+        self.span = chosen.min(count).max(12.0);
         self.right = count + self.span * 0.008;
         self.is_moved = false;
     }
@@ -257,17 +271,17 @@ impl Chart {
             // New candles move the view along, and what was chosen gets all of its own.
             let more = known.map_or(0, |k| key.count as i64 - k.count as i64);
             if is_other {
-                self.reset(subject.candles);
+                self.reset(subject);
                 self.scale = None;
             } else if more != 0 && !self.is_moved {
-                self.reset(subject.candles);
+                self.reset(subject);
             } else if more != 0 {
                 self.right = (self.right + more as f32).max(1.0);
             }
             self.series = Some(Series::new(key, subject.candles));
         }
         if self.span == 0.0 {
-            self.reset(subject.candles);
+            self.reset(subject);
         }
         let plot = Rect::from_min_max(
             pos2(rect.left(), rect.top() + LEGEND),
@@ -281,7 +295,7 @@ impl Chart {
         });
         let count = subject.candles.len();
         if count > 0 {
-            self.control(ui, &response, plot, subject.candles);
+            self.control(ui, &response, plot, subject);
         }
         let Some(series) = &self.series else {
             return;
@@ -338,8 +352,8 @@ impl Chart {
     }
 
     /// The wheel zooms around the pointer, dragging moves.
-    fn control(&mut self, ui: &Ui, response: &Response, plot: Rect, candles: &[Candle]) {
-        let count = candles.len();
+    fn control(&mut self, ui: &Ui, response: &Response, plot: Rect, subject: &Subject) {
+        let count = subject.candles.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let width = |chart: &Self| plot.width() / chart.span.max(1.0);
         if response.drag_started()
@@ -381,7 +395,7 @@ impl Chart {
             self.is_moved = true;
         }
         if response.double_clicked() {
-            self.reset(candles);
+            self.reset(subject);
         }
     }
 }
@@ -543,7 +557,7 @@ impl Drawing<'_> {
         let time = self.series.bars[index].at;
         let text = match self.interval {
             Interval::Day => format::short_day(time.date_naive()),
-            Interval::Minute => format!("{}.{} {}", time.month(), time.day(), format::clock(time)),
+            Interval::Minute => minute(time),
         };
         let galley = text::number(self.ui, &text, theme::semibold(SMALL));
         let size = vec2(galley.size().x + 18.0, 24.0);
@@ -1141,11 +1155,42 @@ mod tests {
         // There is one for every day, and a few of them may be missing.
         let newest = |count: usize| years(&days[days.len() - count..]);
         assert_eq!([0, 1, 300, 360, 725, 1300].map(newest), [0, 0, 0, 1, 2, 3]);
-        assert_eq!(Range::Years.count(&days), 3 * 365 + 1);
+        assert_eq!(Range::Years.count(&days, Country::Kr), 3 * 365 + 1);
         // All there is, if that is less than one.
-        assert_eq!(Range::Years.count(&days[1200..]), 100);
+        assert_eq!(Range::Years.count(&days[1200..], Country::Kr), 100);
         days[0].at -= Duration::days(4000);
         assert_eq!(years(&days), 5);
+    }
+
+    #[test]
+    fn a_day_goes_on_past_midnight_while_america_trades() {
+        let minute = |text: &str| Candle {
+            at: text.parse().unwrap(),
+            ..sample::candles(&Symbol::new("AAPL"), Interval::Minute).remove(0)
+        };
+        let minutes: Vec<Candle> = [
+            // The end of the session before, and one that has begun at 23:30.
+            "2026-12-10T05:58:00+09:00",
+            "2026-12-10T05:59:00+09:00",
+            "2026-12-10T23:30:00+09:00",
+            "2026-12-10T23:59:00+09:00",
+            "2026-12-11T00:00:00+09:00",
+        ]
+        .map(minute)
+        .into();
+        assert_eq!(Range::Day.count(&minutes, Country::Us), 3);
+        assert_eq!(Range::Day.count(&minutes[..4], Country::Us), 2);
+        // Korea never trades at that time.
+        assert_eq!(Range::Day.count(&minutes, Country::Kr), 1);
+        assert_eq!(Range::Day.count(&[], Country::Us), 0);
+    }
+
+    #[test]
+    fn a_minute_says_its_day_in_both_languages() {
+        let at = "2027-01-02T09:30:00+09:00".parse().unwrap();
+        assert_eq!(minute(at), "1.2 09:30");
+        vs_core::speak_here(Language::English);
+        assert_eq!(minute(at), "Jan 2 09:30");
     }
 
     #[test]

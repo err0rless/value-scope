@@ -64,6 +64,19 @@ impl What {
             Cost | Research | Depreciation | Worn | Amortized | Invested | Dividends | Buybacks
         )
     }
+
+    /// The value with the sign that everybody here goes by. Who writes costs with a minus does
+    /// so with taxes, too.
+    fn signed(self, value: Decimal, is_cost_negative: &mut Option<bool>) -> Decimal {
+        if self == Self::Cost {
+            is_cost_negative.get_or_insert(value.is_sign_negative());
+        }
+        match self {
+            Self::Taxes if *is_cost_negative == Some(true) => -value,
+            what if what.is_spent() => value.abs(),
+            _ => value,
+        }
+    }
 }
 
 /// A number with its period.
@@ -843,14 +856,7 @@ fn from_table(table: &Table, is_dollar: bool, found: &mut Vec<Found>) {
             let Some((months, end)) = reading.period(cell, what) else {
                 continue;
             };
-            if what == What::Cost {
-                is_cost_negative.get_or_insert(value.is_sign_negative());
-            }
-            let value = match what {
-                What::Taxes if is_cost_negative == Some(true) => -value,
-                what if what.is_spent() => value.abs(),
-                _ => value,
-            };
+            let value = what.signed(value, &mut is_cost_negative);
             // How shares are counted is told elsewhere, so others have to find out.
             let unit = match what {
                 What::Shares => own,
@@ -918,13 +924,9 @@ fn from_picture(text: &str, found: &mut Vec<Found>) {
             if let Some((what, rank)) = known.next() {
                 for ((end, months), value) in ends.iter().zip(&months).zip(values) {
                     let Some(value) = *value else { continue };
-                    if what == What::Cost {
-                        is_cost_negative.get_or_insert(value.is_sign_negative());
-                    }
-                    let value = match what {
-                        What::Taxes if is_cost_negative == Some(true) => -value,
-                        what if what.is_spent() => value.abs(),
-                        _ => value,
+                    let value = what.signed(value, &mut is_cost_negative);
+                    let Some(value) = value.checked_mul(unit) else {
+                        continue;
                     };
                     let months = if what.is_level() { None } else { *months };
                     if months.is_none() != what.is_level() {
@@ -936,7 +938,7 @@ fn from_picture(text: &str, found: &mut Vec<Found>) {
                             what,
                             months,
                             end: *end,
-                            value: value * unit,
+                            value,
                             is_bare: false,
                         },
                     });

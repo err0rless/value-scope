@@ -7,6 +7,7 @@ mod income;
 mod link;
 mod look;
 mod market;
+mod paper;
 mod recall;
 mod rules;
 mod samples;
@@ -133,6 +134,12 @@ impl<T> Known<T> {
     }
 }
 
+impl<T: Default> Default for Known<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
 /// What is asked again and again while there is a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Task {
@@ -189,13 +196,14 @@ impl Task {
         Self::English,
     ];
     /// What the user wants to see new when they ask for it.
-    const SHOWN: [Self; 16] = [
+    const SHOWN: [Self; 17] = [
         Self::Calendars,
         Self::Rate,
         Self::Holdings,
         Self::Cash,
         Self::Orders,
         Self::Prices,
+        Self::Listings,
         Self::Charts,
         Self::Book,
         Self::Conditionals,
@@ -299,8 +307,8 @@ pub struct Core {
     socket: Option<Socket>,
     /// Counts sockets, for the same reason.
     line: u64,
-    /// What the socket tells everything about.
-    heard: Option<Topics>,
+    /// What the socket tells everything about, and since when.
+    heard: Option<(Topics, Instant)>,
     accounts: Vec<Account>,
     account: Option<i64>,
     tasks: HashMap<Task, Plan>,
@@ -483,12 +491,13 @@ impl Core {
         self.halts.fetch_add(1, Ordering::SeqCst);
         self.go_paper();
         if is_new {
-            self.problem(
-                tr!("내부 오류"),
-                tr!(
+            let text = match self.setup.trades {
+                true => tr!(
                     "예상하지 못한 오류가 발생해 모의투자로 전환했습니다. 앱을 다시 시작해 주세요."
                 ),
-            );
+                false => tr!("예상하지 못한 오류가 발생했습니다. 앱을 다시 시작해 주세요."),
+            };
+            self.problem(tr!("내부 오류"), text);
         }
     }
 

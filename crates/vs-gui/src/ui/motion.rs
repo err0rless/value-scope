@@ -658,6 +658,12 @@ impl Ghosts {
     }
 }
 
+/// How many panels are there, or on their way back.
+#[cfg(test)]
+pub fn ghosts(ctx: &Context) -> usize {
+    Ghosts::with(ctx, |all| all.len())
+}
+
 /// Lets something fade away. Around that point it gets that much larger or smaller meanwhile, as
 /// if it came nearer or went farther away.
 pub fn leave(ctx: &Context, picture: Picture, center: Pos2, scale: f32) {

@@ -12,14 +12,15 @@ use chrono::{Datelike, Duration, NaiveDate};
 use quick_xml::events::Event;
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use vs_core::maths::{add, subtract};
 use vs_core::{
-    Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol, is_english, tr,
-    trf,
+    Balance, Basis, Country, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol,
+    is_english, tr, trf,
 };
 
 use crate::document;
 use crate::http::{Failure, Http};
-use crate::statements::{Statements, UNKNOWN_EBITDA, derive, subtract};
+use crate::statements::{NO_SALES, PREFERRED, Statements, UNKNOWN_EBITDA, derive};
 use crate::xbrl::{Notes, Span};
 
 const BASE: &str = "https://opendart.fss.or.kr/api";
@@ -36,7 +37,7 @@ pub enum Trouble {
 impl Trouble {
     fn of(status: &str) -> Self {
         match status {
-            "013" => Self::Empty,
+            "013" | "014" => Self::Empty,
             "010" | "011" | "901" => Self::Key(
                 tr!("OpenDART 인증키가 올바르지 않습니다. 키를 다시 확인해 주세요.").into(),
             ),
@@ -65,10 +66,28 @@ impl From<Failure> for Trouble {
     }
 }
 
+/// What only adds detail, so nothing fails without it. What could not be had this time is worth
+/// another try.
+fn detail<T: Default>(found: Result<T, Trouble>, is_behind: &mut bool) -> T {
+    *is_behind |= matches!(found, Err(Trouble::Key(_) | Trouble::Other(_)));
+    found.unwrap_or_default()
+}
+
 pub struct Dart<'a> {
     pub http: &'a Http,
     pub key: &'a Secret,
     pub agent: &'a str,
+}
+
+/// The key goes into an address, so nothing else may be in it.
+pub fn is_plausible(key: &Secret) -> bool {
+    key.0.len() == 40 && key.0.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// A Korean company has one code for each kind of its shares. That of the ordinary ones ends
+/// with 0.
+pub fn is_preferred(symbol: &Symbol) -> bool {
+    symbol.country() == Country::Kr && !symbol.as_str().ends_with('0')
 }
 
 /// Reports of a year, from the last to the first.
@@ -163,6 +182,15 @@ impl Dart<'_> {
         parsed(&bytes)
     }
 
+    /// Something packed.
+    fn archive(&self, call: &str, query: &str) -> Result<Vec<u8>, Trouble> {
+        let bytes = self.http.get(&self.url(call, query), self.agent)?;
+        match bytes.starts_with(b"PK") {
+            true => Ok(bytes),
+            false => Err(refusal(&bytes)),
+        }
+    }
+
     /// Whether the key works. Asks for as little as possible.
     pub fn check(&self) -> Result<(), Trouble> {
         match self.list::<Item>("list.json", "&page_count=1") {
@@ -173,18 +201,7 @@ impl Dart<'_> {
 
     /// The numbers under which DART keeps listed companies, by the code of the stock.
     pub fn companies(&self) -> Result<HashMap<String, String>, Trouble> {
-        let bytes = self.http.get(&self.url("corpCode.xml", ""), self.agent)?;
-        // Errors come as plain XML instead of an archive.
-        if !bytes.starts_with(b"PK") {
-            let text = String::from_utf8_lossy(&bytes);
-            let status = text
-                .split_once("<status>")
-                .and_then(|(_, rest)| rest.split_once("</status>"));
-            return Err(match status {
-                Some((status, _)) => Trouble::of(status.trim()),
-                None => Failure::Malformed.into(),
-            });
-        }
+        let bytes = self.archive("corpCode.xml", "")?;
         companies(&bytes).ok_or(Failure::Malformed.into())
     }
 
@@ -218,24 +235,22 @@ impl Dart<'_> {
     /// The filing itself, with at most about so many letters. `number` is the one it was
     /// received under.
     pub fn document(&self, number: &str, most: usize) -> Result<String, Trouble> {
-        let url = self.url("document.xml", &format!("&rcept_no={number}"));
-        let bytes = self.http.get(&url, self.agent)?;
+        let bytes = self.archive("document.xml", &format!("&rcept_no={number}"))?;
         document::read_archive(&bytes, most).ok_or(Trouble::Empty)
     }
 
-    /// The notes only add detail, so nothing fails without them.
-    fn notes(&self, rows: &[Row], report: Report, whole: bool) -> Notes {
-        let Some(row) = rows.first() else {
-            return Notes::default();
-        };
+    fn notes(&self, rows: &[Row], report: Report, whole: bool) -> Result<Notes, Trouble> {
+        let row = rows.first().ok_or(Trouble::Empty)?;
         let query = format!("&rcept_no={}&reprt_code={}", row.rcept_no, report.code());
-        let archive = self
-            .http
-            .get(&self.url("fnlttXbrl.xml", &query), self.agent);
-        archive
-            .ok()
-            .and_then(|a| Notes::read(&a, whole))
-            .unwrap_or_default()
+        let archive = self.archive("fnlttXbrl.xml", &query)?;
+        Notes::read(&archive, whole).ok_or(Trouble::Empty)
+    }
+
+    /// What each share got by the report of a year, or by the one of a part of it.
+    fn paid(&self, company: &str, year: i32, report: Report) -> Result<Vec<Dividend>, Trouble> {
+        let code = report.code();
+        let query = format!("&corp_code={company}&bsns_year={year}&reprt_code={code}");
+        self.list("alotMatter.json", &query)
     }
 
     fn rows(
@@ -279,6 +294,7 @@ impl Dart<'_> {
                     .into(),
             ));
         };
+        in_won(&annual)?;
         let mut reports = Reports {
             year,
             whole,
@@ -286,41 +302,69 @@ impl Dart<'_> {
             annual,
             ..Reports::default()
         };
+        if in_won(&reports.older).is_err() {
+            reports.older.clear();
+        }
         for report in [Report::First, Report::Half, Report::Third] {
             let rows = self.rows(company, year + 1, report, whole)?;
             if rows.is_empty() {
                 break;
             }
+            in_won(&rows)?;
             reports.current.push((report, rows));
         }
-        if let Some((report, _)) = reports.current.last() {
-            reports.before = self.rows(company, year, *report, whole)?;
+        let last = reports.current.last().map(|(report, _)| *report);
+        if let Some(report) = last {
+            reports.before = self.rows(company, year, report, whole)?;
+            in_won(&reports.before)?;
         }
-        reports.annual_notes = self.notes(&reports.annual, Report::Annual, whole);
+        let is_behind = &mut false;
+        reports.annual_notes = detail(
+            self.notes(&reports.annual, Report::Annual, whole),
+            is_behind,
+        );
         if let Some((report, rows)) = reports.current.last() {
-            reports.current_notes = self.notes(rows, *report, whole);
+            reports.current_notes = detail(self.notes(rows, *report, whole), is_behind);
         }
-        let is_preferred = !symbol.as_str().ends_with('0');
-        let mut shares = Shares::default();
+        let mut shares = Shares::of(symbol);
         // Each one tells three years.
         for year in [year, year - 3] {
-            let query = format!("&corp_code={company}&bsns_year={year}&reprt_code=11011");
-            let rows: Vec<Dividend> = self.list("alotMatter.json", &query).unwrap_or_default();
-            shares.add(year, &rows, is_preferred);
+            let paid = self.paid(company, year, Report::Annual);
+            shares.add(year, &detail(paid, is_behind));
         }
-        if let Some((report, _)) = reports.current.last() {
+        if let Some(report) = last {
             // What a year has paid so far, and what the one before had paid by then.
-            let so_far = |year: i32| {
-                let code = report.code();
-                let query = format!("&corp_code={company}&bsns_year={year}&reprt_code={code}");
-                let rows: Vec<Dividend> = self.list("alotMatter.json", &query).ok()?;
-                let mut shares = Shares::default();
-                shares.add(year, &rows, is_preferred);
-                shares.paid.get(&year).copied()
-            };
-            shares.so_far = so_far(year + 1).zip(so_far(year));
+            let [now, before] = [year + 1, year].map(|year| {
+                let mut shares = Shares::of(symbol);
+                shares.add(year, &detail(self.paid(company, year, report), is_behind));
+                shares
+            });
+            shares.go_on(year + 1, &now, &before);
         }
+        reports.is_behind = *is_behind;
         Ok(reports.statements(&shares))
+    }
+}
+
+/// Amounts in another currency can't be set against a price in won.
+fn in_won(rows: &[Row]) -> Result<(), Trouble> {
+    let mut currencies = rows.iter().map(|row| row.currency.trim());
+    let other = currencies.find(|currency| !matches!(*currency, "" | "KRW"));
+    match other {
+        None => Ok(()),
+        Some(currency) => Err(Trouble::Other(trf!(
+            "원화가 아닌 통화({currency})로 공시하는 기업이라 지표를 계산하지 못합니다. 공시는 볼 수 있습니다."
+        ))),
+    }
+}
+
+/// What comes as plain XML instead of an archive.
+fn refusal(bytes: &[u8]) -> Trouble {
+    let text = String::from_utf8_lossy(bytes);
+    let status = text.split_once("<status>");
+    match status.and_then(|(_, rest)| rest.split_once("</status>")) {
+        Some((status, _)) => Trouble::of(status.trim()),
+        None => Failure::Malformed.into(),
     }
 }
 
@@ -383,6 +427,7 @@ fn number(text: &str) -> Option<Decimal> {
 /// What the annual reports say about one share in each year.
 #[derive(Default)]
 struct Shares {
+    is_preferred: bool,
     /// As told then. Zero for a dash.
     paid: BTreeMap<i32, Decimal>,
     /// The face value, which a split divides.
@@ -392,7 +437,15 @@ struct Shares {
 }
 
 impl Shares {
-    fn add(&mut self, year: i32, rows: &[Dividend], is_preferred: bool) {
+    fn of(symbol: &Symbol) -> Self {
+        Self {
+            is_preferred: is_preferred(symbol),
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, year: i32, rows: &[Dividend]) {
+        let is_preferred = self.is_preferred;
         let plain = |text: &str| text.split_whitespace().collect::<String>();
         let years = |row: &Dividend| {
             let all = [&row.thstrm, &row.frmtrm, &row.lwfr].map(|text| text.trim().to_owned());
@@ -427,6 +480,14 @@ impl Shares {
         }
     }
 
+    /// Takes what the last report since tells of this year, and the one of a year before of
+    /// the same part. A share may have been divided since the annual report.
+    fn go_on(&mut self, year: i32, now: &Self, before: &Self) {
+        let paid = now.paid.get(&year).copied();
+        self.so_far = paid.zip(before.paid.get(&(year - 1)).copied());
+        self.faces.extend(now.faces.get_key_value(&year));
+    }
+
     /// By how much a share of each year has been divided since then.
     fn splits(&self) -> Vec<(i32, Decimal)> {
         let Some((_, now)) = self.faces.last_key_value() else {
@@ -439,18 +500,21 @@ impl Shares {
 
     /// Of the last four quarters that are known, or of the last year.
     fn latest(&self, year: i32) -> Option<Decimal> {
-        let whole = self.of(year)?;
+        let whole = self.in_year(year)?;
         let (now, before) = self.so_far.unwrap_or_default();
         whole
-            .checked_add(now.checked_sub(before)?)
+            .checked_add(now.checked_sub(self.anew(year, before)?)?)
             .filter(|sum| !sum.is_sign_negative())
     }
 
-    /// As after the splits since then.
-    fn of(&self, year: i32) -> Option<Decimal> {
+    fn in_year(&self, year: i32) -> Option<Decimal> {
+        self.anew(year, *self.paid.get(&year)?)
+    }
+
+    /// What was told in a year, as after the splits since then.
+    fn anew(&self, year: i32, paid: Decimal) -> Option<Decimal> {
         let by = self.splits().into_iter().find(|(of, _)| *of == year);
-        let by = by.map_or(Decimal::ONE, |(_, by)| by);
-        let paid = self.paid.get(&year)?.checked_div(by)?;
+        let paid = paid.checked_div(by.map_or(Decimal::ONE, |(_, by)| by))?;
         Some(paid.round_dp(2).normalize())
     }
 }
@@ -687,6 +751,8 @@ struct Reports {
     before: Vec<Row>,
     annual_notes: Notes,
     current_notes: Notes,
+    /// Something that adds detail could not be had.
+    is_behind: bool,
 }
 
 fn figures(
@@ -804,7 +870,7 @@ impl Reports {
             let year = figures.period.get(..4).and_then(|y| y.parse().ok());
             let noted = year.and_then(|y| self.annual_notes.depreciation(span(y, 1, 12)?));
             correct(figures, noted);
-            figures.dividend_per_share = year.and_then(|y| shares.of(y));
+            figures.dividend_per_share = year.and_then(|y| shares.in_year(y));
         }
         let mut annual = year(&self.annual, self.year, this);
         correct(
@@ -822,7 +888,7 @@ impl Reports {
         let mut latest = match sums.last() {
             Some((_, sum)) if !self.before.is_empty() => {
                 let rest = combine(String::new(), &annual, &before, subtract);
-                combine(tr!("최근 4분기").into(), sum, &rest, crate::statements::add)
+                combine(tr!("최근 4분기").into(), sum, &rest, add)
             }
             _ => annual.clone(),
         };
@@ -870,29 +936,23 @@ impl Reports {
         let level =
             |account: &Account| find(rows, account).and_then(|row| number(&row.thstrm_amount));
         if latest.operating_income.is_some() && latest.depreciation.is_none() {
-            notes.push(UNKNOWN_EBITDA.into());
+            if !self.is_behind {
+                notes.push(UNKNOWN_EBITDA.into());
+            }
         } else if span(self.year, 1, 12).is_some_and(|y| self.annual_notes.may_lack_leases(y)) {
             notes.push(tr!("EBITDA에 사용권자산(리스) 상각비가 빠져 있을 수 있습니다.").into());
         }
         if latest.revenue.is_none() {
-            notes.push(
-                tr!("매출액을 공시하지 않는 기업입니다. 은행·보험 등 금융업은 EBITDA와 EV가 큰 의미가 없습니다.")
-                    .into(),
-            );
+            notes.push(NO_SALES.into());
         }
         let debt = debt_of(rows, this);
         if debt.is_none() {
             notes.push(tr!("차입금 항목을 찾지 못해 EV를 계산하지 않았습니다.").into());
         }
-        notes.push(tr!("시가총액은 보통주만 계산하며 우선주는 포함하지 않습니다.").into());
-        let is_won = rows
-            .iter()
-            .all(|r| r.currency.is_empty() || r.currency == "KRW");
-        if !is_won {
-            notes.push(
-                tr!("원화가 아닌 통화로 공시한 기업이라 비율이 정확하지 않을 수 있습니다.").into(),
-            );
-        }
+        notes.push(match shares.is_preferred {
+            true => PREFERRED.into(),
+            false => tr!("시가총액은 보통주만 계산하며 우선주는 포함하지 않습니다.").into(),
+        });
         let as_of = span(month.0, 1, month.1).map(|(_, last)| last);
         let net_debt = |rows: &[Row], amount: fn(&Row) -> Option<Decimal>| {
             subtract(debt_of(rows, amount), cash_of(rows, amount))
@@ -926,7 +986,7 @@ impl Reports {
         }
         let cash = cash_of(rows, this);
         latest.dividend_per_share = shares.latest(self.year);
-        Statements {
+        let mut statements = Statements {
             currency: Currency::Krw,
             latest,
             years,
@@ -939,7 +999,6 @@ impl Reports {
             current_liabilities: level(&CURRENT_LIABILITIES),
             debt,
             cash,
-            dividend_per_share: shares.latest(self.year),
             splits: shares.splits(),
             shares: None,
             source: if self.whole {
@@ -952,7 +1011,11 @@ impl Reports {
             notes,
             is_behind: false,
             is_depositary: false,
+        };
+        if self.is_behind {
+            statements.lack();
         }
+        statements
     }
 }
 
@@ -1080,6 +1143,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::statements::INCOMPLETE;
 
     #[test]
     fn filings_are_told_in_english_and_sorted_by_their_korean_titles() {
@@ -1243,18 +1307,88 @@ mod tests {
         let newer = r#"[{"se":"주당액면가액(원)","stock_knd":"-","thstrm":"100","frmtrm":"100","lwfr":"500"},
             {"se":"주당 현금배당금(원)","stock_knd":"보통주","thstrm":"1,668","frmtrm":"-","lwfr":"5,000"},
             {"se":"주당 현금배당금(원)","stock_knd":"우선주","thstrm":"1,669","frmtrm":"1","lwfr":"1"}]"#;
-        shares.add(2025, &rows(newer), false);
-        assert_eq!(shares.of(2025), Some(dec!(1668)));
-        assert_eq!(shares.of(2024), Some(dec!(0)));
-        assert_eq!(shares.of(2023), Some(dec!(1000)));
-        assert_eq!(shares.of(2022), None);
+        shares.add(2025, &rows(newer));
+        assert_eq!(shares.in_year(2025), Some(dec!(1668)));
+        assert_eq!(shares.in_year(2024), Some(dec!(0)));
+        assert_eq!(shares.in_year(2023), Some(dec!(1000)));
+        assert_eq!(shares.in_year(2022), None);
         assert_eq!(shares.splits()[0], (2023, dec!(5)));
         assert_eq!(shares.latest(2025), Some(dec!(1668)));
         shares.so_far = Some((dec!(5347), dec!(1102)));
         assert_eq!(shares.latest(2025), Some(dec!(5913)));
-        let mut preferred = Shares::default();
-        preferred.add(2025, &rows(newer), true);
-        assert_eq!(preferred.of(2025), Some(dec!(1669)));
+        let mut preferred = Shares::of(&Symbol::new("005935"));
+        preferred.add(2025, &rows(newer));
+        assert_eq!(preferred.in_year(2025), Some(dec!(1669)));
+    }
+
+    #[test]
+    fn a_split_since_the_annual_report_counts_at_once() {
+        let told = |year: i32, face: &str, paid: &str| {
+            let text = format!(
+                r#"[{{"se":"주당액면가액(원)","thstrm":"{face}","frmtrm":"500","lwfr":"500"}},
+                {{"se":"주당 현금배당금(원)","stock_knd":"보통주","thstrm":"{paid}","frmtrm":"4,000"}}]"#
+            );
+            let rows: Vec<Dividend> = serde_json::from_str(&text).unwrap();
+            let mut shares = Shares::default();
+            shares.add(year, &rows);
+            shares
+        };
+        let mut shares = told(2025, "500", "5,000");
+        // By September, five of one later.
+        shares.go_on(2026, &told(2026, "100", "600"), &told(2025, "500", "2,500"));
+        assert_eq!(shares.in_year(2025), Some(dec!(1000)));
+        assert_eq!(shares.in_year(2024), Some(dec!(800)));
+        assert_eq!(shares.latest(2025), Some(dec!(1100)));
+        let splits = [(2023, 5), (2024, 5), (2025, 5), (2026, 1)];
+        assert_eq!(shares.splits(), splits.map(|(year, by)| (year, by.into())));
+    }
+
+    #[test]
+    fn amounts_in_another_currency_are_refused() {
+        let in_currency = |code: &str| {
+            let mut reports = reports();
+            reports.annual[1].currency = code.into();
+            in_won(&reports.annual)
+        };
+        assert_eq!(in_currency("KRW"), Ok(()));
+        assert_eq!(in_currency(""), Ok(()));
+        let Err(Trouble::Other(why)) = in_currency("USD") else {
+            panic!("dollars");
+        };
+        assert!(why.contains("(USD)"), "{why}");
+    }
+
+    #[test]
+    fn what_could_not_be_fetched_isnt_called_missing_in_the_report() {
+        let mut reports = reports();
+        reports.annual.retain(|row| row.account_nm != "감가상각비");
+        reports.is_behind = true;
+        let s = reports.statements(&Shares::default());
+        assert!(s.is_behind && s.latest.ebitda.is_none());
+        assert!(s.notes.contains(&INCOMPLETE.into()));
+        assert!(!s.notes.contains(&UNKNOWN_EBITDA.into()));
+
+        let of = |text: &str| refusal(text.as_bytes());
+        let is_behind = |trouble: Trouble| {
+            let mut is_behind = false;
+            detail::<Notes>(Err(trouble), &mut is_behind);
+            is_behind
+        };
+        // A report without a file for machines lacks it for good.
+        assert!(!is_behind(of("<result><status>014</status></result>")));
+        assert!(is_behind(of("<result><status>020</status></result>")));
+        assert!(is_behind(of("<html>")));
+    }
+
+    #[test]
+    fn the_page_of_a_preferred_share_says_where_the_company_is() {
+        let notes = |code: &str| {
+            let shares = Shares::of(&Symbol::new(code));
+            reports().statements(&shares).notes
+        };
+        assert!(notes("005935").contains(&PREFERRED.into()));
+        assert!(notes("00104K").contains(&PREFERRED.into()));
+        assert!(!notes("005930").contains(&PREFERRED.into()));
     }
 
     #[test]
@@ -1341,7 +1475,7 @@ mod tests {
                         billions(s.liabilities),
                         billions(s.debt),
                         billions(s.cash),
-                        s.dividend_per_share,
+                        s.latest.dividend_per_share,
                     );
                     show(&s.latest);
                     s.years.iter().chain(&s.quarters).for_each(show);

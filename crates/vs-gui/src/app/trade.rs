@@ -8,9 +8,11 @@ use eframe::egui::{
 };
 use vs_core::{
     Command, Country, Currency, Decimal, Elsewhere, Holding, Order, OrderSize, OrderState, Origin,
-    Phrase, Rule, RuleState, Side, Store, Symbol, TradeMode, Trigger, is_english, phrase, tr, trf,
+    Phrase, Quote, Rule, RuleState, Side, Store, Symbol, TradeMode, Trigger, is_english, phrase,
+    tr, trf,
 };
 
+use super::stock::paint_price;
 use super::{Act, Cx, Dialog, Page, is_cut_off, order, rules};
 use crate::format::{self, own};
 use crate::theme;
@@ -21,8 +23,7 @@ use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Grid, Hero, SECTION};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Trend, icon_button, more, named_value, paint_fitted_change, put_tag, tag_width,
-    whole_on_hover, words,
+    Button, Choice, icon_button, more, named_value, put_tag, tag_width, whole_on_hover, words,
 };
 use crate::ui::{inside, within};
 
@@ -35,6 +36,13 @@ pub(super) struct State {
     shows_all: bool,
     /// The stocks to order are the watched ones, not those that the user owns.
     lists_watched: bool,
+}
+
+impl State {
+    /// What was the other kind of money is the one in use now.
+    pub fn mode_changed(&mut self) {
+        self.is_other = false;
+    }
 }
 
 pub(super) fn show(
@@ -383,18 +391,12 @@ fn stock_row(
     let response = page::choice_row(ui, symbol, ROW, &label, is_chosen, |ui, rect, _| {
         let (first, second) = (rect.center().y - 10.0, rect.center().y + 10.0);
         let end = rect.right();
-        let currency = symbol.country().currency();
         let quote = store.quotes.get(symbol);
-        let price = quote.map_or(format::UNKNOWN.into(), |q| format::money(currency, q.price));
+        let at = [first, second].map(|y| pos2(end, y));
+        let price = (symbol.country().currency(), quote.map(|q| q.price));
+        let rate = quote.and_then(Quote::change_rate);
         let room = rect.width() * 0.3;
-        let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, room);
-        let right = Align2::RIGHT_CENTER;
-        let place = text::put(ui.painter(), pos2(end, first), right, galley, theme::text());
-        if let Some(rate) = quote.and_then(|q| q.change_rate()) {
-            let text = format::percent_fine(rate.abs());
-            let (at, trend) = (pos2(end, second), Trend::of(rate.round_dp(4)));
-            paint_fitted_change(ui, at, right, &text, trend, [13.5, 10.0], room);
-        }
+        let place = paint_price(ui, at, price, rate, [15.0, 10.0], room);
         let buttons = place.left().min(end - 76.0) - 14.0;
         let id = Id::new(("order sides", symbol));
         let shown = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();

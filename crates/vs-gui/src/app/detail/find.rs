@@ -17,7 +17,7 @@ pub use self::names::known;
 use super::everything::{self, By};
 use super::findings::{self, Subject};
 use super::{line_of, pressure};
-use crate::app::Cx;
+use crate::app::{Cx, figures};
 use crate::format;
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
@@ -112,11 +112,7 @@ impl Entry {
 
     /// As screen readers say it.
     pub fn spoken(&self) -> String {
-        let value = match self.value.as_str() {
-            format::UNKNOWN => tr!("알 수 없음"),
-            value => value,
-        };
-        let words = format!("{} {value}", self.name);
+        let words = format!("{} {}", self.name, figures::spoken(&self.value));
         format!("{}, {}", words.trim_end(), self.part)
     }
 }
@@ -155,7 +151,7 @@ pub fn entries(
             Entry::line(figure.name, subject.name(), Some(figure.value), line).after(turn)
         }));
     }
-    all.extend(everything::entries(symbol, f, days, &page.everything));
+    all.extend(everything::entries(symbol, f, days, &page.everything, now));
     let today = now.date_naive();
     all.extend(page.dividends.entries(store, symbol, today));
     all.extend(page.rivals.entries());

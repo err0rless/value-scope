@@ -74,6 +74,14 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    /// The threads of the research hold the teller longer than this, and the tools of the
+    /// assistant would go on without the app.
+    fn drop(&mut self) {
+        self.teller.assistant.close();
+    }
+}
+
 struct Teller {
     merge: Mutex<Merge>,
     /// Sees what the screen sees, and nothing of it goes back to the broker.

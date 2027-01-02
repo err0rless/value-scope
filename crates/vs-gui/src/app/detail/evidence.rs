@@ -133,7 +133,7 @@ fn price(ui: &mut Ui, state: &mut State, f: &Fundamentals, courses: Option<&Cour
         .flatten();
     let mut all = first.chain(known.iter().copied());
     let Some((mut kind, course)) = all.find_map(|kind| Some((kind, of(kind)?))) else {
-        let text = tr!("예전과 견줄 만큼 기록이 쌓이지 않았습니다.");
+        let text = tr!("예전과 견줄 만한 기록이 부족합니다.");
         page::empty(ui, text, None);
         return;
     };

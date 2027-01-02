@@ -7,7 +7,7 @@ use vs_core::{
     Country, Decimal, Figures, Fundamentals, Payout, Payouts, Symbol, is_english, tr, trf,
 };
 
-use crate::app::detail::findings::{self, in_words, whole_percent};
+use crate::app::detail::findings::{in_words, whole_percent};
 use crate::app::payouts::{self, History, Year};
 use crate::format;
 
@@ -81,7 +81,7 @@ impl Known<'_> {
 
     /// The day of the last payment, if the next one should have come long ago.
     pub fn quiet_since(&self) -> Option<NaiveDate> {
-        payouts::quiet_since(self.payouts?, self.today)
+        self.payouts?.quiet_since(self.today)
     }
 
     /// The last business year with a dividend, if there was none any more in the years after it.
@@ -443,20 +443,13 @@ pub fn afforded(f: &Fundamentals) -> Vec<Afford> {
             of_cash: part(figures.free_cash_flow),
         }
     };
-    let latest = &f.latest;
-    let is_over = f
-        .years
-        .last()
-        .is_some_and(|last| (last.revenue, last.net_income) == (latest.revenue, latest.net_income));
-    let now = (!is_over).then(|| {
-        let time = findings::end_of(latest)
-            .map_or(tr!("최근 4분기").into(), |(year, _)| year.to_string());
-        of(latest, time)
+    let year_of = |figures: &Figures| Some(figures.end()?.0.to_string());
+    let now = (!f.is_year_over()).then(|| {
+        let time = year_of(&f.latest).unwrap_or(tr!("최근 4분기").into());
+        of(&f.latest, time)
     });
-    let years = f.years.iter().rev().filter_map(|figures| {
-        let (year, _) = findings::end_of(figures)?;
-        Some(of(figures, year.to_string()))
-    });
+    let years = f.years.iter().rev();
+    let years = years.filter_map(|figures| Some(of(figures, year_of(figures)?)));
     let all = now.into_iter().chain(years);
     let is_known = |row: &Afford| {
         let parts = [&row.of_income, &row.of_cash];

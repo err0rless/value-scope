@@ -242,6 +242,8 @@ impl Hand {
                     let id = app.store.ai_jobs.iter().find(is_open).map(|job| job.id);
                     let id = id.unwrap_or_else(|| {
                         app.asked += 1;
+                        let request = ai::Request::new(&app.store, app.asked, &task);
+                        app.requests.push(request);
                         app.asked
                     });
                     let asked = crate::now() - passed;

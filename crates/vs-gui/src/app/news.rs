@@ -513,7 +513,10 @@ fn heading(ui: &mut Ui, cx: &mut Cx, group: &Group, tie: Option<Tie>, taken: f32
     }
     let mut at = pos2(link.rect.right() + 10.0, line.center().y);
     if let Some(rate) = rate {
-        let (text, trend) = (format::percent_fine(rate.abs()), Trend::of(rate));
+        let (text, trend) = (
+            format::percent_fine(rate.abs()),
+            Trend::of(rate.round_dp(4)),
+        );
         let (left, sizes) = (Align2::LEFT_CENTER, [14.5, 10.0]);
         let place = paint_fitted_change(ui, at, left, &text, trend, sizes, end - at.x);
         at.x = place.right() + 10.0;

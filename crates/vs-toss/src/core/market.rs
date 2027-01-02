@@ -11,7 +11,7 @@ use vs_core::{
     Symbol, Time, phrase, put_in_order, sample, tr, trf,
 };
 
-use super::look::{calendar_call, rate_call};
+use super::look::{calendar_call, rate_call, warnings_call};
 use super::{Core, Known, Phase, Task};
 use crate::client::{Call, Client, encoded};
 use crate::directory::{Directory, Entry};
@@ -133,6 +133,8 @@ pub struct Market {
     baseless: HashMap<Symbol, Instant>,
     /// Volume and turnover of a trading day.
     traded: HashMap<Symbol, (NaiveDate, Option<Decimal>, Option<Decimal>)>,
+    /// Stocks whose listing has been read since this began.
+    listed: Known<HashSet<Symbol>>,
     /// The broker doesn't know these.
     unknown: HashSet<Symbol>,
     places: Vec<Place>,
@@ -172,6 +174,12 @@ pub(super) fn is_askable(symbol: &Symbol) -> bool {
 fn joined(symbols: &[Symbol]) -> String {
     let all: Vec<&str> = symbols.iter().map(Symbol::as_str).collect();
     all.join(",")
+}
+
+/// Of [`MOST`] stocks at most. Those that the broker doesn't know are missing.
+pub(super) fn read_listings(client: &Client, symbols: &[Symbol]) -> Result<Vec<Listing>, Failure> {
+    let call = Call::get(Group::Stock, "/api/v1/stocks").with("symbols", joined(symbols));
+    Ok(wire::listings(&client.read(&call)?))
 }
 
 /// One unknown stock makes the whole request fail, so then each half is asked for alone.
@@ -285,18 +293,41 @@ fn read_base(
     }
 }
 
-/// An answer about one thing of many. Only trouble with the connection spoils the others.
+/// An answer about one thing of many. Only what says nothing about that thing spoils the others:
+/// trouble with the connection, or too many requests.
 pub fn or_none<T>(answer: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    let is_about_it = |failure: &Failure| {
+        let is_too_much = failure.refusal().is_some_and(|r| r.status == 429);
+        !(failure.is_general() || is_too_much || *failure == Failure::Stopped)
+    };
     match answer {
         Ok(value) => Ok(Some(value)),
-        Err(failure) if failure.is_general() || failure == Failure::Stopped => Err(failure),
-        Err(_) => Ok(None),
+        Err(failure) if is_about_it(&failure) => Ok(None),
+        Err(failure) => Err(failure),
     }
 }
 
 impl Market {
     pub fn has_news(&self) -> bool {
         !self.fresh.is_empty() || self.fresh_book.is_some()
+    }
+
+    /// No answer comes any more to what was asked for.
+    pub fn forget_questions(&mut self) {
+        self.told_all = None;
+        self.deep.clear();
+    }
+
+    /// From now on all listings are read once more, as the number of shares changes and a stock may
+    /// be new to the broker.
+    fn renew_listings(&mut self) {
+        self.listed = Known::default();
+        self.unknown.clear();
+    }
+
+    /// Whether the broker can be asked about it.
+    fn is_known(&self, symbol: &Symbol) -> bool {
+        is_askable(symbol) && !self.unknown.contains(symbol)
     }
 
     /// The calendar of a market if it says something about this moment.
@@ -502,22 +533,27 @@ impl Market {
 struct Places(Vec<Place>);
 
 impl Places {
-    fn add(&mut self, symbol: &Symbol, kind: ReasonKind, text: String) -> Option<&mut Place> {
-        let reason = Reason { kind, text };
-        if let Some(at) = self.0.iter().position(|p| p.symbol == *symbol) {
-            self.0[at].reasons.push(reason);
-            return self.0.get_mut(at);
-        }
-        if self.0.len() < NOTABLE + BOUGHT {
+    fn add(&mut self, symbol: &Symbol, kind: ReasonKind, text: String) -> &mut Place {
+        let known = self.0.iter().position(|p| p.symbol == *symbol);
+        let at = known.unwrap_or_else(|| {
             self.0.push(Place {
                 symbol: symbol.clone(),
                 price: None,
                 change_rate: None,
-                reasons: vec![reason],
+                reasons: Vec::new(),
             });
-            return self.0.last_mut();
-        }
-        None
+            self.0.len() - 1
+        });
+        let place = &mut self.0[at];
+        place.reasons.push(Reason { kind, text });
+        place
+    }
+
+    /// More reasons first, and otherwise the order of the rankings.
+    fn best(mut self) -> Vec<Place> {
+        self.0.sort_by_key(|p| std::cmp::Reverse(p.reasons.len()));
+        self.0.truncate(NOTABLE);
+        self.0
     }
 }
 
@@ -537,8 +573,7 @@ impl Core {
         let all = all.chain(self.ledger().symbols());
         let all = all.chain(market.places.iter().map(|p| &p.symbol));
         let all: BTreeSet<Symbol> = all.cloned().chain(funds()).collect();
-        let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
-        all.into_iter().filter(is_known).collect()
+        all.into_iter().filter(|s| market.is_known(s)).collect()
     }
 
     /// Of real money or of paper.
@@ -552,8 +587,7 @@ impl Core {
         let market = &self.market;
         let all = market.watched.iter().cloned().chain(self.held());
         let all: BTreeSet<Symbol> = all.chain(funds()).collect();
-        let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
-        all.into_iter().filter(is_known).collect()
+        all.into_iter().filter(|s| market.is_known(s)).collect()
     }
 
     // --- What is learned ------------------------------------------------------
@@ -607,7 +641,12 @@ impl Core {
         if old.is_none_or(|old| old.value != book) {
             self.market.fresh_book = Some(symbol.clone());
         }
-        self.market.books.insert(symbol.clone(), Known::new(book));
+        let mut known = Known::new(book);
+        if let Some(asked) = asked {
+            // It may be as old as the question.
+            known.at.0 = asked;
+        }
+        self.market.books.insert(symbol.clone(), known);
         self.on_price(&symbol);
     }
 
@@ -734,6 +773,7 @@ impl Core {
                 for chart in self.market.charts.values_mut() {
                     chart.day = NaiveDate::MIN;
                 }
+                self.market.renew_listings();
                 self.market.notices.clear();
                 self.income = Default::default();
                 self.market.baseless.clear();
@@ -789,11 +829,8 @@ impl Core {
                 let mut shares = HashMap::new();
                 for part in symbols.chunks(MOST) {
                     read_prices(client, part, &mut prices, &mut unknown)?;
-                    let call = Call::get(Group::Stock, "/api/v1/stocks");
-                    let result = client.read(&call.with("symbols", joined(part)))?;
-                    let found = wire::listings(&result)
-                        .into_iter()
-                        .filter(|l| !l.is_delisted);
+                    let found = read_listings(client, part)?.into_iter();
+                    let found = found.filter(|l| !l.is_delisted);
                     shares.extend(
                         found.map(|l| (l.stock.symbol, (l.stock.shares_outstanding, l.english))),
                     );
@@ -943,8 +980,13 @@ impl Core {
     }
 
     pub(super) fn ask_listings(&mut self) {
+        /// Seconds after which they are read again.
+        const AGE: u32 = 3600;
+        if self.market.listed.age() > self.setup.pace.second * AGE {
+            self.market.renew_listings();
+        }
         let mut symbols = self.followed();
-        symbols.retain(|s| !self.market.listings.contains_key(s));
+        symbols.retain(|s| !self.market.listed.value.contains(s));
         symbols.truncate(MOST);
         if symbols.is_empty() {
             return self.settle(Task::Listings);
@@ -952,15 +994,16 @@ impl Core {
         self.ask(
             Task::Listings,
             move |client| {
-                let call = Call::get(Group::Stock, "/api/v1/stocks");
-                let result = client.read(&call.with("symbols", joined(&symbols)))?;
-                Ok((symbols, wire::listings(&result)))
+                let listings = read_listings(client, &symbols)?;
+                Ok((symbols, listings))
             },
             |core, (symbols, listings)| {
-                let is_found = |s: &Symbol| listings.iter().any(|l| l.stock.symbol == *s);
-                let missing = symbols.into_iter().filter(|s| !is_found(s));
-                core.market.unknown.extend(missing);
                 core.learn_listings(listings);
+                let market = &mut core.market;
+                // One that was known before stays so, as an answer may be wrong.
+                let missing = symbols.iter().filter(|s| !market.listings.contains_key(s));
+                market.unknown.extend(missing.cloned());
+                market.listed.value.extend(symbols);
             },
         );
     }
@@ -1088,12 +1131,13 @@ impl Core {
             old.candles.append(&mut candles);
             candles = old.candles;
         }
-        // A stock that isn't in a ranking gets its volume from here.
+        // A stock that isn't in a ranking gets its volume from here. A ranking knows the turnover,
+        // too, and the chart may still end with the day before.
         let last = candles.last().filter(|_| interval == Interval::Day);
         if let Some(last) = last {
             let (date, volume) = (last.at.date_naive(), last.volume);
             let traded = self.market.traded.get(symbol);
-            if traded.is_none_or(|t| t.0 != date || t.2.is_none()) {
+            if traded.is_none_or(|t| t.0 < date || (t.0 == date && t.2.is_none())) {
                 self.market
                     .set_traded(symbol, date, Some(volume), None, now);
             }
@@ -1113,9 +1157,12 @@ impl Core {
         let Some(symbol) = self.market.open.clone().filter(is_askable) else {
             return self.settle(Task::Book);
         };
-        let heard = self.heard.as_ref().and_then(|t| t.symbol.as_ref());
+        let known = self.market.books.get(&symbol).map(|book| book.at.0);
+        let is_heard = self.heard.as_ref().is_some_and(|(topics, since)| {
+            topics.symbol.as_ref() == Some(&symbol) && known > Some(*since)
+        });
         // The socket tells about every change, but not how it was before the first one.
-        if heard == Some(&symbol) && self.market.books.contains_key(&symbol) {
+        if is_heard {
             return self.settle(Task::Book);
         }
         let asked = Instant::now();
@@ -1192,12 +1239,12 @@ impl Core {
             Task::Rankings,
             |client| {
                 let mut all = Vec::new();
-                for (country, code) in [(Country::Us, "US"), (Country::Kr, "KR")] {
+                for country in [Country::Us, Country::Kr] {
                     let (mut at, mut lists) = (None, Vec::new());
                     for (kind, ..) in RANKINGS {
                         let call = Call::get(Group::Ranking, "/api/v1/rankings")
                             .with("type", kind)
-                            .with("marketCountry", code)
+                            .with("marketCountry", wire::country_code(country))
                             .with("duration", "1d")
                             .with("excludeInvestmentCaution", "true")
                             .with("count", "100");
@@ -1236,10 +1283,9 @@ impl Core {
                             trf!("{country}{name} {rank}위")
                         }
                     };
-                    if let Some(place) = places.add(&ranked.symbol, *kind, text) {
-                        place.price = place.price.or(ranked.price);
-                        place.change_rate = place.change_rate.or(ranked.change_rate);
-                    }
+                    let place = places.add(&ranked.symbol, *kind, text);
+                    place.price = place.price.or(ranked.price);
+                    place.change_rate = place.change_rate.or(ranked.change_rate);
                 }
             }
             if ranks.country == Country::Kr {
@@ -1253,11 +1299,7 @@ impl Core {
                     }
                 }
             }
-            // More reasons first, and otherwise the order of the rankings.
-            let mut places = places.0;
-            places.sort_by_key(|p| std::cmp::Reverse(p.reasons.len()));
-            places.truncate(NOTABLE);
-            notable.extend(places);
+            notable.extend(places.best());
 
             // The turnover comes with the close of the day before and the volume. Only
             // during a session it is clear which day that is.
@@ -1333,16 +1375,18 @@ impl Core {
                 found.push((DOLLAR, dollar));
                 Ok(found)
             },
-            move |core, found| {
-                for (id, closes) in found {
-                    core.market.learn_closes(id, closes);
-                }
-                core.stale.indicators = true;
-                if core.lacks_years(today).is_some() {
-                    core.settle_for(Task::Trends, 0);
-                }
-            },
+            move |core, found| core.take_closes(found, today),
         );
+    }
+
+    fn take_closes(&mut self, found: Vec<(&str, Vec<(NaiveDate, Decimal)>)>, today: NaiveDate) {
+        for (id, closes) in found {
+            self.market.learn_closes(id, closes);
+        }
+        self.stale.indicators = true;
+        if self.lacks_years(today).is_some() {
+            self.settle_for(Task::Trends, 0);
+        }
     }
 
     /// An index whose last months are known, but not the years before. They are asked for once
@@ -1364,15 +1408,10 @@ impl Core {
             move |client| {
                 let candles = or_none(read_pages(client, &index_call(id), YEARS))?;
                 let closes = candles.unwrap_or_default().into_iter();
-                Ok(closes.map(|c| (c.at.date_naive(), c.close)).collect())
+                let closes = closes.map(|c| (c.at.date_naive(), c.close));
+                Ok(vec![(id, closes.collect())])
             },
-            move |core, closes| {
-                core.market.learn_closes(id, closes);
-                core.stale.indicators = true;
-                if core.lacks_years(today).is_some() {
-                    core.settle_for(Task::Trends, 0);
-                }
-            },
+            move |core, found| core.take_closes(found, today),
         );
     }
 
@@ -1394,52 +1433,33 @@ impl Core {
         );
     }
 
-    /// Warnings of the broker, often for the stock on screen and sometimes for the others
-    /// that the user cares about.
+    /// Warnings of the broker about the stock on screen.
     pub(super) fn ask_notices(&mut self) {
-        const ROUND: usize = 5;
-        let second = self.setup.pace.second;
+        /// Seconds in which the same stock isn't asked about again.
+        const PAUSE: u32 = 60;
+        let pause = self.setup.pace.second * PAUSE;
+        let is_old = |symbol: &Symbol| {
+            let known = self.market.notices.get(symbol);
+            known.is_none_or(|k| k.age() > pause)
+        };
         let open = self.market.open.clone().filter(is_askable);
-        let all = open.into_iter().map(|s| (s, 60));
-        let all = all.chain(self.lined().into_iter().map(|s| (s, 3600)));
-        let mut due: Vec<Symbol> = Vec::new();
-        for (symbol, seconds) in all {
-            let known = self.market.notices.get(&symbol);
-            let is_old = known.is_none_or(|k| k.age() > second * seconds);
-            if is_old && !due.contains(&symbol) {
-                due.push(symbol);
-            }
-        }
-        let has_more = due.len() > ROUND;
-        due.truncate(ROUND);
-        if due.is_empty() {
+        let Some(symbol) = open.filter(is_old) else {
             return self.settle(Task::Notices);
-        }
+        };
         let today = self.now().date_naive();
         self.ask(
             Task::Notices,
             move |client| {
-                let mut found = Vec::new();
-                for symbol in due {
-                    let code = encoded(symbol.as_str());
-                    let path = format!("/api/v1/stocks/{code}/warnings");
-                    let result = or_none(client.read(&Call::get(Group::Stock, path)))?;
-                    let notices = result.map(|v| wire::notices(&v, &symbol, today));
-                    found.push((symbol, notices.unwrap_or_default()));
-                }
-                Ok(found)
+                let result = or_none(client.read(&warnings_call(&symbol)))?;
+                let notices = result.map(|v| wire::notices(&v, &symbol, today));
+                Ok((symbol, notices.unwrap_or_default()))
             },
-            move |core, found| {
-                for (symbol, notices) in found {
-                    let known = core.market.notices.get(&symbol);
-                    if known.is_none_or(|k| k.value != notices) {
-                        core.tell(Event::Filings(symbol.clone(), notices.clone()));
-                    }
-                    core.market.notices.insert(symbol, Known::new(notices));
+            |core, (symbol, notices)| {
+                let known = core.market.notices.get(&symbol);
+                if known.is_none_or(|k| k.value != notices) {
+                    core.tell(Event::Filings(symbol.clone(), notices.clone()));
                 }
-                if has_more {
-                    core.settle_for(Task::Notices, 0);
-                }
+                core.market.notices.insert(symbol, Known::new(notices));
             },
         );
     }
@@ -1498,9 +1518,8 @@ impl Core {
         self.ask(
             Task::English,
             move |client| {
-                let call = Call::get(Group::Stock, "/api/v1/stocks");
-                let result = client.read(&call.with("symbols", joined(&symbols)))?;
-                Ok((symbols, wire::listings(&result)))
+                let listings = read_listings(client, &symbols)?;
+                Ok((symbols, listings))
             },
             |core, (symbols, listings)| {
                 let directory = &mut core.market.directory;
@@ -1538,6 +1557,29 @@ mod tests {
     use vs_core::{Language, speak_here};
 
     use super::*;
+
+    #[test]
+    fn a_stock_with_more_reasons_comes_before_those_of_the_first_ranking() {
+        let mut places = Places::default();
+        for i in 0..15 {
+            let kind = match i < 10 {
+                true => ReasonKind::Turnover,
+                false => ReasonKind::Gain,
+            };
+            places.add(&Symbol::new(format!("S{i}")), kind, String::new());
+        }
+        let last = Symbol::new("LAST");
+        for kind in [ReasonKind::ForeignBuying, ReasonKind::InstitutionBuying] {
+            places.add(&last, kind, String::new());
+        }
+        let best = places.best();
+        let best: Vec<(&str, usize)> = best
+            .iter()
+            .map(|place| (place.symbol.as_str(), place.reasons.len()))
+            .collect();
+        assert_eq!(best.len(), NOTABLE);
+        assert_eq!(best[..2], [("LAST", 2), ("S0", 1)]);
+    }
 
     #[test]
     fn a_listing_names_its_stock_in_the_language_that_is_spoken() {

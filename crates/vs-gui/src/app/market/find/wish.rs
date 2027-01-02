@@ -1,11 +1,11 @@
 //! Conditions in words. An assistant turns them into the same ones that everybody can choose, so
 //! what it has understood can be seen, and changed.
 
-use eframe::egui::{Context, Id, Key, Layout, Rect, Sense, Ui, Vec2, pos2, vec2};
+use eframe::egui::{Context, Id, Layout, Rect, Sense, Ui, Vec2, pos2, vec2};
 use vs_core::{AiState, AiTask, Command, Filter, Metric, Store, tr, trf};
 
 use super::{State, Wanted};
-use crate::app::{Act, Cx, ai, ask};
+use crate::app::{Act, Cx, ai, ask, is_entered};
 use crate::theme;
 use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::inside;
@@ -92,7 +92,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, wish: &mut Wish) {
         ..Field::new(tr!("찾는 조건을 말로 적기"), rect.width())
     };
     let response = field.put(ui, Id::new("find wish"), rect, &mut wish.text);
-    let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let is_entered = is_entered(ui, &response);
     let y = rect.center().y;
     let color = match job {
         Some(_) => theme::text(),

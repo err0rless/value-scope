@@ -10,7 +10,8 @@ use vs_core::{
     Portfolio, Session, Side, Store, Symbol, TradeMode, tr, trf,
 };
 
-use super::{Act, Cx, is_cut_off, order_name};
+use super::stock::paint_price;
+use super::{Act, Cx, is_cut_off, is_entered, is_overdue, order_name};
 use crate::format::{self, own};
 use crate::theme;
 use crate::ui::chrome;
@@ -21,14 +22,12 @@ use crate::ui::menus;
 use crate::ui::page::{self, Grid};
 use crate::ui::text;
 use crate::ui::widgets::{
-    AROUND_WORD, Button, Choice, Emphasis, Field, Touch, Trend, focus_ring, icon_button,
-    paint_change, segmented, tinted_icon_button, words,
+    AROUND_WORD, Button, Choice, Emphasis, Field, Touch, focus_ring, icon_button, segmented,
+    tinted_icon_button, words,
 };
 
 /// What is left for fees when everything is spent.
 const RESERVE: (i64, u32) = (3, 3);
-/// Seconds after which an answer doesn't come any more.
-const PATIENCE: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -388,19 +387,11 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
     let (place, _) = text::paint_elided(ui, at, width - 18.0, symbol, font, theme::muted());
     let at = pos2(place.right() + 12.0, second);
     paint_icon(ui.painter(), at, 12.0, Icon::Search, theme::muted());
-    let right = Align2::RIGHT_CENTER;
     if let Some(quote) = subject.store.quotes.get(subject.symbol) {
-        let price = format::money(subject.currency, quote.price);
+        let at = [first, second].map(|y| pos2(rect.right(), y));
+        let price = (subject.currency, Some(quote.price));
         let room = rect.width() - width - 12.0;
-        let galley = text::fitted_number(ui, &price, theme::semibold, 17.0, 11.0, room);
-        let at = pos2(rect.right(), first);
-        text::put(ui.painter(), at, right, galley, theme::text());
-        if let Some(rate) = quote.change_rate() {
-            let trend = Trend::of(rate.round_dp(4));
-            let text = format::percent_fine(rate.abs());
-            let at = pos2(rect.right(), second);
-            paint_change(ui, at, right, &text, trend, 13.5);
-        }
+        paint_price(ui, at, price, quote.change_rate(), [17.0, 11.0], room);
     }
     focus_ring(ui, &response, lit, theme::RADIUS);
     if response.clicked() {
@@ -735,10 +726,6 @@ fn stepper(
     (steps, is_entered(ui, &response))
 }
 
-fn is_entered(ui: &Ui, response: &Response) -> bool {
-    response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-}
-
 fn price_slot(ui: &mut Ui, rect: Rect, state: &mut State, subject: &Subject) -> bool {
     let id = Id::new("order price");
     let had_focus = ui.memory(|m| m.had_focus_last_frame(id));
@@ -756,7 +743,7 @@ fn price_slot(ui: &mut Ui, rect: Rect, state: &mut State, subject: &Subject) -> 
         let least = Decimal::new(1, 4);
         let near = if steps < 0.0 { value - least } else { value };
         let step = format::tick(subject.symbol, subject.is_etf, near.max(Decimal::ZERO));
-        let moved = value + step * Decimal::from(steps as i64);
+        let moved = value.saturating_add(step * Decimal::from(steps as i64));
         let moved = format::on_tick(subject.symbol, subject.is_etf, moved.max(step));
         state.set_price(subject.currency, moved);
     } else if had_focus && !has_focus {
@@ -769,7 +756,7 @@ fn price_slot(ui: &mut Ui, rect: Rect, state: &mut State, subject: &Subject) -> 
     is_entered
 }
 
-fn unit(currency: Currency) -> &'static str {
+pub(super) fn unit(currency: Currency) -> &'static str {
     match currency {
         Currency::Krw => tr!("원" as sign),
         Currency::Usd => "$",
@@ -787,8 +774,8 @@ fn shares_slot(ui: &mut Ui, rect: Rect, state: &mut State) -> bool {
     let (steps, is_entered) = stepper(ui, id, tr!("수량"), field, rect, &mut state.shares);
     if steps != 0.0 {
         let value = format::parse(&state.shares).unwrap_or_default();
-        let value = (value + Decimal::from(steps as i64)).max(Decimal::ZERO);
-        state.shares = format::quantity(value);
+        let value = value.saturating_add(Decimal::from(steps as i64));
+        state.shares = format::quantity(value.max(Decimal::ZERO));
     }
     is_entered
 }
@@ -805,7 +792,7 @@ fn dollars_slot(ui: &mut Ui, rect: Rect, state: &mut State) -> bool {
     if steps != 0.0 {
         const STEP: i64 = 10;
         let value = format::parse(&state.dollars).unwrap_or_default();
-        let value = value + Decimal::from(steps as i64 * STEP);
+        let value = value.saturating_add(Decimal::from(steps as i64 * STEP));
         state.dollars = format::price(Currency::Usd, value.max(Decimal::ZERO));
     }
     is_entered
@@ -927,8 +914,7 @@ fn submit(
     is_entered: bool,
     sizes: &Sizes,
 ) {
-    let now = ui.input(|i| i.time);
-    if state.is_checking && now - state.asked_at > PATIENCE {
+    if state.is_checking && is_overdue(ui.ctx(), state.asked_at) {
         state.is_checking = false;
     }
     let text = match &draft {

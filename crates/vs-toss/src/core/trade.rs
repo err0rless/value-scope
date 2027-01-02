@@ -13,6 +13,7 @@ use vs_core::{
 };
 
 use super::look::{Look, Purpose, held};
+use super::paper::pause_all;
 use super::recall::NOT_CANCELED;
 use super::rules::Kept;
 use super::{Core, Known, Phase, Reading, Task};
@@ -170,6 +171,28 @@ pub fn cancel_call(id: &str, account: i64) -> Call {
     Call::post(Group::Order, path, &json!({})).of(account)
 }
 
+/// All pages of a list, and whether that was all.
+pub fn read_pages<T>(
+    client: &Client,
+    call: &Call,
+    read: impl Fn(&Value) -> Vec<T>,
+) -> Result<(Vec<T>, bool), Failure> {
+    let (mut all, mut next) = (Vec::new(), None::<String>);
+    for _ in 0..PAGES {
+        let mut call = call.clone().with("limit", "100");
+        if let Some(next) = &next {
+            call = call.with("cursor", next);
+        }
+        let page = client.read(&call)?;
+        all.extend(read(&page));
+        next = wire::next_page(&page);
+        if next.is_none() {
+            return Ok((all, true));
+        }
+    }
+    Ok((all, false))
+}
+
 fn read_lists(
     client: &Client,
     account: i64,
@@ -181,22 +204,9 @@ fn read_lists(
         call.of(account).with("status", status)
     };
     // In this order, one that is filled in between is in one of them at least.
-    let (open, _) = wire::orders(&client.read(&list("OPEN"))?, Place::Open);
-    let (mut closed, mut next, mut is_whole) = (Vec::new(), None::<String>, false);
-    for _ in 0..PAGES {
-        let mut call = list("CLOSED").with("from", from.to_string());
-        call = call.with("limit", "100");
-        if let Some(next) = &next {
-            call = call.with("cursor", next);
-        }
-        let (page, after) = wire::orders(&client.read(&call)?, Place::Closed);
-        closed.extend(page);
-        next = after;
-        if next.is_none() {
-            is_whole = true;
-            break;
-        }
-    }
+    let open = wire::orders(&client.read(&list("OPEN"))?, Place::Open);
+    let closed = list("CLOSED").with("from", from.to_string());
+    let (closed, is_whole) = read_pages(client, &closed, |page| wire::orders(page, Place::Closed))?;
     let mut single = Vec::new();
     for id in wanted {
         if open.iter().chain(&closed).any(|o| o.id == *id) {
@@ -228,18 +238,17 @@ fn is_same(order: &Placed, draft: &OrderDraft) -> bool {
 
 /// What was paid, in won.
 fn paid(order: &Placed, entry: &Entry) -> Decimal {
-    let price = order.average_fill.or(match order.price {
-        OrderPrice::Limit(price) => Some(price),
-        OrderPrice::Market => None,
-    });
+    let price = order.average_fill.or(order.price.limit());
     let amount = order.filled_amount;
     let amount = amount.or_else(|| Some(order.filled.saturating_mul(price?)));
     match (order.side, amount) {
         (Side::Sell, _) => Decimal::ZERO,
         (Side::Buy, _) if order.filled.is_zero() => Decimal::ZERO,
-        (Side::Buy, Some(amount)) => amount.saturating_mul(entry.rate).ceil(),
-        // It was filled, but not for how much.
-        (Side::Buy, None) => entry.counted,
+        (Side::Buy, Some(amount)) if !entry.rate.is_zero() => {
+            amount.saturating_mul(entry.rate).ceil()
+        }
+        // It was filled, but nobody knows for how much, or what a dollar costs.
+        (Side::Buy, _) => entry.counted,
     }
 }
 
@@ -384,10 +393,7 @@ impl Core {
 
     /// The broker refuses an order as long as one of the other side is open.
     fn has_opposite(&self, symbol: &Symbol, side: Side) -> bool {
-        let other = match side {
-            Side::Buy => Side::Sell,
-            Side::Sell => Side::Buy,
-        };
+        let other = side.other();
         if self.mode == TradeMode::Paper {
             return self.ledger().has_open(symbol, other);
         }
@@ -405,8 +411,9 @@ impl Core {
     fn has_unknown(&self, symbol: &Symbol, side: Side) -> bool {
         let is_it = |draft: &RuleDraft| (&draft.symbol, draft.side) == (symbol, side);
         let mut sent = self.sent_orders();
-        let mut rules = self.kept.iter();
-        sent.any(|(e, draft)| e.fate == Fate::Unknown && draft.symbol == *symbol)
+        let mut rules = self.open_rules();
+        // Without an answer one is sent again for minutes before it counts as lost.
+        sent.any(|(e, draft)| e.is_unknown() && draft.symbol == *symbol)
             || rules.any(|k| k.trace.is_some() && is_it(&k.rule.draft))
     }
 
@@ -692,7 +699,7 @@ impl Core {
         let now = self.now();
         let (ledger, _, stale) = self.paper_parts();
         ledger.reset();
-        super::rules::pause_all(ledger, now, tr!("모의투자를 초기화해 멈췄습니다."));
+        pause_all(ledger, now, tr!("모의투자를 초기화해 멈췄습니다."));
         stale.orders = true;
         stale.rules = true;
         stale.paper = true;
@@ -1252,9 +1259,8 @@ impl Core {
         self.go_on_stopping();
     }
 
-    /// Won for a dollar when a rule was registered, or now.
-    pub(super) fn rate_for(&self, currency: Currency) -> Decimal {
-        let known = self.rate_of(currency).or(self.usd_krw());
-        known.unwrap_or_default()
+    /// The same as [`Self::rate_of`] as far as anybody knows, so it can be from a while ago.
+    pub(super) fn rate_for(&self, currency: Currency) -> Option<Decimal> {
+        self.rate_of(currency).or(self.usd_krw())
     }
 }

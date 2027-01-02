@@ -54,9 +54,6 @@ const LEVELS: &[&str] = &[
     "ConvertibleNotesPayableNoncurrent",
 ];
 
-/// What a share got. Unlike the sums that were paid, every quarter tells it alone.
-use super::PER_SHARE;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Quarter(i32);
 
@@ -190,12 +187,12 @@ fn succeed(books: &mut HashMap<u32, Book>, new: u32, old: u32) {
     };
     let book = books.entry(new).or_default();
     for (name, series) in before.series {
-        book.series.entry(name).or_default().fill(series);
+        book.series.entry(name).or_default().fill(&series);
     }
 }
 
-/// Every company by its number. `moved` are new numbers with the ones before. `progress` gets to know which part is done, and is called
-/// on the thread of the caller.
+/// Every company by its number. `moved` are new numbers with the ones before. `progress` gets
+/// to know which part is done, and is called on the thread of the caller.
 pub fn everybody(
     http: &Http,
     agent: &str,
@@ -296,6 +293,19 @@ impl Book {
         (now, then.filter(|_| change.as_ref().is_some_and(is_likely)))
     }
 
+    /// Whether the number of shares jumps within the four quarters up to a day.
+    fn is_split_before(&self, end: NaiveDate) -> bool {
+        let year = (end - Duration::days(290))..=end;
+        let told = SHARES.iter().filter_map(|name| self.series(name));
+        let ends = told.flat_map(|series| series.flows.keys().map(|span| span.1));
+        let mut ends: Vec<NaiveDate> = ends.filter(|end| year.contains(end)).collect();
+        ends.sort();
+        ends.dedup_by(|a, b| near(*a, *b, 8));
+        let counts = self.share_counts(SHARES, &ends);
+        let is_steady = |(_, _, by): &(NaiveDate, Decimal, Decimal)| *by == Decimal::ONE;
+        counts.len() < ends.len() || !counts.iter().all(is_steady)
+    }
+
     /// What can be compared. `None` if nothing recent is known.
     fn measured(&self, today: NaiveDate) -> Option<Measured> {
         /// Some are late, but who tells nothing for so long is gone.
@@ -337,20 +347,11 @@ impl Book {
             (now > 0.0 && then > 0.0).then(|| (now / then).cbrt() - 1.0)
         };
         let notes = &mut Vec::new();
-        let liabilities = self.level("Liabilities", end).or_else(|| {
-            // Not everybody adds them up.
-            let whole = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
-            let whole = self.level(whole, end).or_else(|| self.equity(end));
-            subtract(self.level("LiabilitiesAndStockholdersEquity", end), whole)
-        });
-        let shares = SHARES.iter().find_map(|name| {
-            let flows = self.series(name)?.flows.iter();
-            let ending = flows.filter(|(span, v)| span.1 == end && **v > Decimal::ZERO);
-            let shortest = ending.min_by_key(|(span, _)| days(**span));
-            shortest.map(|(_, value)| *value)
-        });
+        let shares = self.average(SHARES, end, 0);
+        // After a split only some of the quarters are told for the new shares.
         let per_share = self.four_quarters(PER_SHARE, end);
         let dividends = per_share
+            .filter(|_| !self.is_split_before(end))
             .zip(shares)
             .and_then(|(each, shares)| each.checked_mul(shares))
             .or_else(|| of_year(DIVIDENDS));
@@ -365,7 +366,7 @@ impl Book {
             free_cash: float(subtract(of_year(CASH_FLOW), of_year(INVESTED))),
             dividends: float(dividends),
             equity: float(self.equity(end)),
-            liabilities: float(liabilities),
+            liabilities: float(self.liabilities(end)),
             current_assets: float(self.level("AssetsCurrent", end)),
             current_liabilities: float(self.level("LiabilitiesCurrent", end)),
             net_debt: float(subtract(self.debt(end, notes), self.cash(end, notes))),
@@ -446,6 +447,41 @@ mod tests {
         assert_eq!((found.dividends, found.shares), (None, None));
         // Nobody reports about a company that is gone.
         assert!(books[&7].measured(day("2029-01-02")).is_none());
+    }
+
+    #[test]
+    fn what_a_share_got_before_a_split_isnt_multiplied_by_the_new_ones() {
+        let found = |shares: [f64; 4], paid: [f64; 4]| {
+            let quarters = [
+                ("2025-10-01", "2025-12-31"),
+                ("2026-01-01", "2026-03-31"),
+                ("2026-04-01", "2026-06-30"),
+                ("2026-07-01", "2026-09-30"),
+            ];
+            let mut books = HashMap::new();
+            let mut tell = |name, (start, end), val| {
+                let (start, end) = (Some(day(start)), day(end));
+                let entry = Entry {
+                    cik: 7,
+                    start,
+                    end,
+                    val,
+                };
+                add(&mut books, name, vec![entry]);
+            };
+            for (i, quarter) in quarters.into_iter().enumerate() {
+                tell("NetIncomeLoss", quarter, 500.0);
+                tell(SHARES[0], quarter, shares[i]);
+                tell(PER_SHARE[0], quarter, paid[i]);
+            }
+            let year = ("2025-01-01", "2025-12-31");
+            tell(CASH_FLOW[0], year, 900.0);
+            tell(DIVIDENDS[0], year, 380.0);
+            books[&7].measured(day("2027-01-02")).unwrap().dividends
+        };
+        assert_eq!(found([100.0; 4], [1.0; 4]), Some(400.0));
+        let split = found([100.0, 100.0, 1000.0, 1000.0], [1.0, 1.0, 0.1, 0.1]);
+        assert_eq!(split, Some(380.0));
     }
 
     #[test]

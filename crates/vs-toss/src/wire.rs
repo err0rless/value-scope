@@ -1,11 +1,12 @@
 //! Reads the answers of the API. Anything can be missing, be of an unknown kind or come as
 //! a number instead of text, so nothing here fails: what can't be read is left out.
 
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use chrono::{DateTime, NaiveDate};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use vs_core::seoul;
 use vs_core::{
     Account, Candle, Country, Currency, DayPart, Filing, FilingKind, Flow, Holding, Level, Money,
     OrderBook, OrderPrice, OrderSize, OrderState, Origin, Phrase, Portfolio, Received, Side, Stock,
@@ -14,11 +15,6 @@ use vs_core::{
 
 use crate::hours::trading_date;
 use crate::names;
-
-/// Korean time.
-pub fn seoul() -> FixedOffset {
-    FixedOffset::east_opt(9 * 3600).expect("a valid offset")
-}
 
 /// `70,100` or `185.5`.
 pub fn grouped(value: Decimal) -> String {
@@ -195,6 +191,13 @@ pub fn side_name(side: Side) -> &'static str {
     match side {
         Side::Buy => "BUY",
         Side::Sell => "SELL",
+    }
+}
+
+pub fn country_code(country: Country) -> &'static str {
+    match country {
+        Country::Kr => "KR",
+        Country::Us => "US",
     }
 }
 
@@ -468,7 +471,6 @@ pub struct Rate {
     pub buying: Decimal,
     /// Without the margin of the broker, for display.
     pub middle: Decimal,
-    pub at: Option<Time>,
 }
 
 pub fn rate(result: &Value) -> Option<Rate> {
@@ -478,7 +480,6 @@ pub fn rate(result: &Value) -> Option<Rate> {
     Some(Rate {
         buying: buying.or(middle)?,
         middle: middle.or(buying)?,
-        at: result.time("validFrom"),
     })
 }
 
@@ -527,17 +528,15 @@ pub fn portfolio(
 ) -> Portfolio {
     let read = |v: &Value| {
         let symbol = symbol(v)?;
-        let (value, profit) = (v.field("marketValue"), v.field("profitLoss"));
-        let day = v.field("dailyProfitLoss");
         let quantity = v.number("quantity")?;
         let price = v.number("lastPrice").unwrap_or_default();
-        let of = |part: Option<&Value>, keys: [&str; 2]| {
-            let part = part?;
-            part.number(keys[0]).or_else(|| part.number(keys[1]))
+        let of = |part: &str, keys: &[&str]| {
+            let part = v.field(part)?;
+            keys.iter().find_map(|key| part.number(key))
         };
-        let value = of(value, ["amount", "amount"]);
+        let value = of("marketValue", &["amount"]);
         let value = value.unwrap_or_else(|| quantity.saturating_mul(price));
-        let day_profit = of(day, ["amount", "amount"]).unwrap_or_default();
+        let day_profit = of("dailyProfitLoss", &["amount"]).unwrap_or_default();
         Some(Holding {
             name: v.text("name").unwrap_or(symbol.as_str()).into(),
             country: match v.text("marketCountry") {
@@ -550,8 +549,8 @@ pub fn portfolio(
             average_price: v.number("averagePurchasePrice").unwrap_or_default(),
             price,
             value,
-            profit: of(profit, ["amountAfterCost", "amount"]).unwrap_or_default(),
-            profit_rate: of(profit, ["rateAfterCost", "rate"]).unwrap_or_default(),
+            profit: of("profitLoss", &["amountAfterCost", "amount"]).unwrap_or_default(),
+            profit_rate: of("profitLoss", &["rateAfterCost", "rate"]).unwrap_or_default(),
             day_profit,
             // The rate that comes with it is one of what was paid for the shares, not of what
             // they were worth the day before.
@@ -561,17 +560,17 @@ pub fn portfolio(
             symbol,
         })
     };
-    let sums = |part: &str, keys: [&str; 2]| {
+    let sums = |part: &str, keys: &[&str]| {
         let part = result.field(part);
-        pair(part.and_then(|p| p.field(keys[0]).or_else(|| p.field(keys[1]))))
+        pair(part.and_then(|part| keys.iter().find_map(|key| part.field(key))))
     };
     Portfolio {
         mode: TradeMode::Live,
         holdings: result.list("items").iter().filter_map(read).collect(),
         cash,
-        value: sums("marketValue", ["amount", "amount"]),
-        profit: sums("profitLoss", ["amountAfterCost", "amount"]),
-        day_profit: sums("dailyProfitLoss", ["amount", "amount"]),
+        value: sums("marketValue", &["amount"]),
+        profit: sums("profitLoss", &["amountAfterCost", "amount"]),
+        day_profit: sums("dailyProfitLoss", &["amount"]),
         usd_krw,
         at: Some(at),
         origin: Origin::Live,
@@ -580,12 +579,8 @@ pub fn portfolio(
 
 /// Share of the amount that the broker takes, for a country on a day.
 pub fn commission(result: &Value, country: Country, today: NaiveDate) -> Option<Decimal> {
-    let code = match country {
-        Country::Kr => "KR",
-        Country::Us => "US",
-    };
     let valid = items(result).iter().filter(|v| {
-        v.text("marketCountry") == Some(code)
+        v.text("marketCountry") == Some(country_code(country))
             && v.date("startDate").is_none_or(|d| d <= today)
             && v.date("endDate").is_none_or(|d| d >= today)
     });
@@ -716,13 +711,12 @@ pub fn placed(v: &Value, place: Place) -> Option<Placed> {
     })
 }
 
-/// The orders of a page and where the next one starts.
-pub fn orders(result: &Value, place: Place) -> (Vec<Placed>, Option<String>) {
+pub fn orders(result: &Value, place: Place) -> Vec<Placed> {
     let orders = result.list("orders").iter();
-    let orders = orders.filter_map(|v| placed(v, place)).collect();
-    (orders, next_page(result))
+    orders.filter_map(|v| placed(v, place)).collect()
 }
 
+/// Where the next page of a list starts.
 pub fn next_page(result: &Value) -> Option<String> {
     if result.flag("hasNext") == Some(false) {
         return None;

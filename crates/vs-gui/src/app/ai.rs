@@ -9,8 +9,8 @@ use eframe::egui::{
     Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::{
-    AiAnswer, AiEffort, AiJob, AiModels, AiPoint, AiSection, AiState, AiTask, AiTool, Command,
-    Phrase, Store, Time, phrase, tr, trf,
+    AiAnswer, AiEffort, AiJob, AiJobId, AiModels, AiPoint, AiSection, AiState, AiTask, AiTool,
+    Command, Phrase, Store, Time, phrase, tr, trf,
 };
 
 use super::{Act, Cx, Page};
@@ -37,6 +37,43 @@ pub(super) fn is_on(store: &Store) -> bool {
 pub(super) fn find<'a>(store: &'a Store, task: &AiTask) -> Option<&'a AiJob> {
     let mut jobs = store.ai_jobs.iter();
     jobs.find(|job| job.task == *task && job.state != AiState::Canceled)
+}
+
+/// Whether asking for the same again would only take time. The news and what the user has are
+/// something else every day.
+pub(super) fn is_current(job: &AiJob, now: Time) -> bool {
+    let is_daily = matches!(job.task, AiTask::Briefing | AiTask::Ask(None, ..));
+    match job.state {
+        AiState::Working => true,
+        AiState::Done(_) => !is_daily || job.asked.date_naive() == now.date_naive(),
+        AiState::Failed(_) | AiState::Canceled => false,
+    }
+}
+
+/// What was true when the user asked. They may choose otherwise before they read the answer.
+pub(crate) struct Request {
+    id: AiJobId,
+    tool: Option<AiTool>,
+    is_slow: bool,
+    /// Whether the assistant was told how much the user has.
+    has_amounts: bool,
+}
+
+impl Request {
+    pub fn new(store: &Store, id: AiJobId, task: &AiTask) -> Self {
+        let effort = models(store).and_then(|(_, models)| models.effort());
+        let is_told = matches!(task, AiTask::Briefing | AiTask::Ask(..));
+        Self {
+            id,
+            tool: store.ai.tool,
+            is_slow: effort.is_some_and(AiEffort::is_slow),
+            has_amounts: is_told && store.ai.shares_amounts,
+        }
+    }
+
+    fn of<'a>(cx: &Cx<'a>, job: &AiJob) -> Option<&'a Self> {
+        cx.requests.iter().find(|request| request.id == job.id)
+    }
 }
 
 /// What the user has pointed at, without what it is made from.
@@ -105,12 +142,10 @@ impl Ask<'_> {
 
     /// How long it has been working on that, and whether it has or will have an answer.
     fn state(&self, ui: &Ui, cx: &Cx) -> (Option<String>, bool) {
-        let job = find(cx.store, &self.task);
-        match job.map(|job| (job, &job.state)) {
-            Some((job, AiState::Working)) => (Some(duration(seconds(ui.ctx(), cx.now, job))), true),
-            Some((_, AiState::Done(_))) => (None, true),
-            _ => (None, false),
-        }
+        let job = find(cx.store, &self.task).filter(|job| is_current(job, cx.now));
+        let working = job.filter(|job| job.state == AiState::Working);
+        let passed = working.map(|job| duration(seconds(ui.ctx(), cx.now, job)));
+        (passed, job.is_some())
     }
 
     fn name(&self, passed: Option<&String>) -> String {
@@ -243,7 +278,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, job: &AiJob, is_wide: bool) {
 fn is_private(cx: &Cx, job: &AiJob) -> bool {
     let has_told = |question: &str| own::has_amounts(question);
     let is_told = matches!(&job.task, AiTask::Ask(.., question) if has_told(question));
-    is_told || cx.private.contains(&job.id)
+    is_told || Request::of(cx, job).is_some_and(|request| request.has_amounts)
 }
 
 /// In the place of such an answer.
@@ -362,7 +397,9 @@ pub(super) fn effort_choices(ui: &mut Ui, cx: &mut Cx, tool: AiTool, models: &Ai
 
 fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
     let passed = seconds(ui.ctx(), cx.now, job);
-    let tool = cx.store.ai.tool.map_or("AI", |tool| tool.name());
+    let request = Request::of(cx, job);
+    let tool = request.and_then(|request| request.tool);
+    let tool = tool.map_or("AI", AiTool::name);
     ui.add_space(4.0);
     lines(ui, passed);
     ui.add_space(12.0);
@@ -377,8 +414,7 @@ fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
     let at = pos2(end.right() + 8.0, rect.center().y);
     text::paint_number(ui, at, left, &time, theme::regular(13.5), theme::muted());
     ui.add_space(3.0);
-    let effort = models(cx.store).and_then(|(_, models)| models.effort());
-    let about = if effort.is_some_and(AiEffort::is_slow) {
+    let about = if request.is_some_and(|request| request.is_slow) {
         tr!("추론 강도가 높아 몇 분 걸릴 수 있습니다. 다른 화면을 봐도 계속합니다.")
     } else {
         tr!("보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다.")

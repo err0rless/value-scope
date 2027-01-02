@@ -1,12 +1,39 @@
 //! Requests that only read. They name the app and never the user.
 
 use std::io::Read;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ureq::Agent;
 
 /// The facts of a large company are about 5 MB, and the report of a bank is up to 80 MB.
 const LARGEST: u64 = 120 << 20;
+
+/// Lets requests start one after another.
+struct Pace {
+    every: Duration,
+    next: Option<Instant>,
+}
+
+impl Pace {
+    /// How long to wait for a turn of one's own.
+    fn turn(&mut self, now: Instant) -> Duration {
+        let at = self.next.map_or(now, |next| next.max(now));
+        self.next = Some(at + self.every);
+        at.saturating_duration_since(now)
+    }
+}
+
+/// The SEC wants to be asked ten times a second at most, by everybody here together.
+static SEC: Mutex<Pace> = Mutex::new(Pace {
+    every: Duration::from_millis(110),
+    next: None,
+});
+
+fn is_sec(url: &str) -> bool {
+    let host = url.split('/').nth(2);
+    host.is_some_and(|host| host.ends_with(".sec.gov"))
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Failure {
@@ -40,6 +67,12 @@ impl Http {
     }
 
     pub fn get(&self, url: &str, agent: &str) -> Result<Vec<u8>, Failure> {
+        if is_sec(url) {
+            let mut pace = SEC.lock().unwrap_or_else(PoisonError::into_inner);
+            let wait = pace.turn(Instant::now());
+            drop(pace);
+            std::thread::sleep(wait);
+        }
         let mut response = self
             .agent
             .get(url)
@@ -115,6 +148,25 @@ pub fn encoded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sec_is_asked_by_one_after_another() {
+        assert!(is_sec("https://www.sec.gov/files/company_tickers.json"));
+        assert!(is_sec(
+            "https://data.sec.gov/submissions/CIK0000320193.json"
+        ));
+        assert!(!is_sec(
+            "https://opendart.fss.or.kr/api/list.json?x=.sec.gov"
+        ));
+        let every = Duration::from_millis(110);
+        let mut pace = Pace { every, next: None };
+        let start = Instant::now();
+        let waits = [0, 50, 60, 2000].map(|after| {
+            let now = start + Duration::from_millis(after);
+            pace.turn(now).as_millis()
+        });
+        assert_eq!(waits, [0, 60, 160, 0]);
+    }
 
     #[test]
     fn requests_name_the_user_only_if_asked_to() {

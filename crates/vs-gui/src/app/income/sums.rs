@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use vs_core::chrono::{Datelike, Months, NaiveDate};
 use vs_core::{Currency, Decimal, Holding, Money, Portfolio, Received, Store, Symbol, tr};
 
+use crate::app::account::in_krw;
 use crate::app::is_cut_off;
 
 /// The same sum in won and in dollars, as far as somebody knows the rate.
@@ -191,7 +192,8 @@ fn span(received: &[Received], each: &[Both], name: String, [from, to]: [i32; 2]
     for (r, both) in all {
         sums = add(sums, *both);
         let size = both[0].or(both[1]).unwrap_or_default();
-        *stocks.entry(&r.symbol).or_default() += size;
+        let sum = stocks.entry(&r.symbol).or_default();
+        *sum = sum.saturating_add(size);
     }
     let mut stocks: Vec<_> = stocks.into_iter().collect();
     stocks.sort_by(|(a, x), (b, y)| y.cmp(x).then(a.cmp(b)));
@@ -355,16 +357,7 @@ pub fn share(portfolio: &Portfolio, part: Money, whole: Money) -> Option<Decimal
     let none = Decimal::ZERO;
     let [part, whole] = match (whole.krw > none, whole.usd > none) {
         (false, true) if part.krw.is_zero() => [part.usd, whole.usd],
-        _ => {
-            let krw = |money: Money| match money.usd.is_zero() {
-                true => Some(money.krw),
-                false => {
-                    let won = money.usd.checked_mul(portfolio.usd_krw?)?;
-                    won.checked_add(money.krw)
-                }
-            };
-            [krw(part)?, krw(whole)?]
-        }
+        _ => [in_krw(portfolio, part)?, in_krw(portfolio, whole)?],
     };
     part.checked_div(Some(whole).filter(|whole| *whole > none)?)
 }

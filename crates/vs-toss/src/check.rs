@@ -15,11 +15,11 @@ use crate::wire::{self, Listing, counted, grouped, money};
 /// More than anyone owns. Also keeps products of two numbers within what a decimal holds.
 const LARGEST: Decimal = dec!(1_000_000_000);
 /// The broker wants to know that the user has seen an amount like this, in won.
-const LARGE: Decimal = dec!(100_000_000);
+pub const LARGE: Decimal = dec!(100_000_000);
 /// It takes no order above this.
 const TOO_LARGE: Decimal = dec!(3_000_000_000);
 /// What a market order may cost more than it seems.
-const MARGIN: Decimal = dec!(1.01);
+pub const MARGIN: Decimal = dec!(1.01);
 
 pub enum Trading<'a> {
     /// Samples trade around the clock.

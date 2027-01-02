@@ -61,6 +61,7 @@ impl State {
     /// What the past can be seen of, for which all stocks have to be known that far back.
     fn spans(&self) -> Vec<(u32, &'static str)> {
         let past = self.past.as_ref();
+        let past = past.filter(|past| past.is_known(self.in_dollars));
         past.map_or(Vec::new(), |past| {
             curve::spans(&past.values[usize::from(self.in_dollars)], 1).collect()
         })
@@ -116,6 +117,15 @@ impl State {
     fn currency(&self) -> Currency {
         BOTH[usize::from(self.in_dollars)]
     }
+}
+
+/// The words for both, at the right end of a line.
+pub(super) fn choose_currency(ui: &mut Ui, line: Rect, in_dollars: &mut bool) {
+    let choices = [
+        Choice::new(false, tr!("원화")).named(tr!("원화로 보기")),
+        Choice::new(true, tr!("달러")).named(tr!("달러로 보기")),
+    ];
+    words(ui, "currency", (line, Align::Max), in_dollars, &choices);
 }
 
 /// Everything in won. `None` if something is in dollars and nobody knows their price.
@@ -261,17 +271,7 @@ fn account(
     });
     let mut end = around.above;
     if portfolio.usd_krw.is_some() {
-        let choices = [
-            Choice::new(false, tr!("원화")).named(tr!("원화로 보기")),
-            Choice::new(true, tr!("달러")).named(tr!("달러로 보기")),
-        ];
-        words(
-            ui,
-            "currency",
-            (end, Align::Max),
-            &mut state.in_dollars,
-            &choices,
-        );
+        choose_currency(ui, end, &mut state.in_dollars);
         end.max.x -= 104.0;
     }
     if *cx.store.link(Source::Toss) == Link::Missing {
@@ -312,6 +312,14 @@ fn no_account(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
         Link::Failed(why) => (
             tr!("토스증권에 연결하지 못했습니다"),
             why.as_str(),
+            tr!("연결 설정 보기"),
+        ),
+        // They come together with the connection.
+        Link::Connected if cx.store.accounts.is_empty() => (
+            tr!("계좌 없음"),
+            tr!(
+                "연결되었지만 사용할 수 있는 계좌가 없습니다. 토스증권 앱에서 종합매매 계좌를 확인해 주세요."
+            ),
             tr!("연결 설정 보기"),
         ),
         Link::Connecting | Link::Connected => {
@@ -403,6 +411,12 @@ struct Past {
     has_rates: bool,
 }
 
+impl Past {
+    fn is_known(&self, in_dollars: bool) -> bool {
+        self.values[usize::from(in_dollars)].len() > 2
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Key {
     value: Money,
@@ -439,14 +453,8 @@ fn past(store: &Store, state: &mut State, portfolio: &Portfolio) -> bool {
             key,
         });
     }
-    let has = state
-        .past
-        .as_ref()
-        .is_some_and(|past| past.values[usize::from(state.in_dollars)].len() > 2);
-    if !has {
-        state.past = None;
-    }
-    has
+    let past = state.past.as_ref();
+    past.is_some_and(|past| past.is_known(state.in_dollars))
 }
 
 /// Whether there is a rate for that day, or nearly.
@@ -1116,5 +1124,8 @@ mod tests {
         assert_eq!(names(&state).collect::<Vec<_>>(), all[..3]);
         store.candles.remove(&(symbol, Interval::Day));
         assert!(values(&store, &portfolio, &rates).iter().all(Vec::is_empty));
+        // That is found out once and not in every frame.
+        assert!(!past(&store, &mut state, &portfolio));
+        assert!(state.past.is_some() && state.spans().is_empty());
     }
 }

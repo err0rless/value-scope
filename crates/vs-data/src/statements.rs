@@ -3,12 +3,14 @@
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use vs_core::maths::{above_zero, add, growth, share, subtract};
 use vs_core::{
-    Balance, Basis, Currency, Figures, Fundamentals, Origin, Phrase, Symbol, is_english, phrase,
-    tr, trf,
+    Balance, Basis, Currency, Figures, Fundamentals, Origin, Part, Phrase, Symbol, a_year_apart,
+    is_english, phrase, tr, trf,
 };
 
 use crate::economy::Worth;
+use crate::sec;
 
 /// What a company published. Prices come later, as they change all the time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,7 +28,6 @@ pub struct Statements {
     pub current_liabilities: Option<Decimal>,
     pub debt: Option<Decimal>,
     pub cash: Option<Decimal>,
-    pub dividend_per_share: Option<Decimal>,
     /// By how much a Korean share of each year has been divided since then.
     pub splits: Vec<(i32, Decimal)>,
     /// Of all classes together, as far as the company says.
@@ -34,7 +35,7 @@ pub struct Statements {
     pub source: String,
     pub as_of: Option<NaiveDate>,
     pub notes: Vec<String>,
-    /// A newer report is out, but could not be read.
+    /// Something could not be read this time, such as a newer report.
     #[serde(default)]
     pub is_behind: bool,
     /// What is traded is a receipt for shares. All numbers of shares here are of receipts,
@@ -64,7 +65,23 @@ fn currency_name(code: &str) -> &str {
     }
 }
 
+/// So that nobody takes what is missing for something that the company doesn't tell.
+pub const INCOMPLETE: Phrase =
+    phrase!("일부 자료를 받지 못해 빠진 값이 있습니다. 잠시 뒤에 다시 받습니다.",);
+
 impl Statements {
+    fn periods(&mut self) -> impl Iterator<Item = &mut Figures> {
+        let all = self.years.iter_mut().chain(&mut self.quarters);
+        all.chain([&mut self.latest])
+    }
+
+    /// Something could not be had this time, but may be the next time.
+    pub fn lack(&mut self) {
+        if !std::mem::replace(&mut self.is_behind, true) {
+            self.notes.push(INCOMPLETE.into());
+        }
+    }
+
     /// Turns what was reported in another currency into dollars, as the price is in those.
     /// One rate for everything, so that growth stays the one that the company tells. Only
     /// what an earlier price is measured against takes the rate of its time.
@@ -77,8 +94,7 @@ impl Statements {
             }
         };
         let now = by(worth.now);
-        let all = self.years.iter_mut().chain(&mut self.quarters);
-        for f in all.chain([&mut self.latest]) {
+        for f in self.periods() {
             let Figures {
                 period: _,
                 revenue,
@@ -146,9 +162,16 @@ impl Statements {
             &mut self.current_liabilities,
             &mut self.debt,
             &mut self.cash,
-            &mut self.dividend_per_share,
         ] {
             now(value);
+        }
+        let name = currency_name(code);
+        if worth.is_behind {
+            self.lack();
+        } else if worth.past.is_empty() && !self.history.is_empty() {
+            self.notes.push(trf!(
+                "{name} 환율의 과거 자료가 없어 지난 PER과 PBR 등은 계산하지 않았습니다."
+            ));
         }
         self.history.retain_mut(|basis| {
             let month = basis.end.with_day(1).unwrap_or(basis.end);
@@ -164,7 +187,6 @@ impl Statements {
             then(&mut basis.dividends);
             true
         });
-        let name = currency_name(code);
         // A yen or a rupee is worth too little to be told alone.
         let units = if worth.now < Decimal::new(5, 2) {
             100
@@ -196,27 +218,7 @@ impl Statements {
             return self;
         }
         self.is_depositary = true;
-        self.dividend_per_share = self
-            .dividend_per_share
-            .zip(shares)
-            .and_then(|(each, shares)| each.checked_mul(shares));
-        for f in self
-            .years
-            .iter_mut()
-            .chain(&mut self.quarters)
-            .chain([&mut self.latest])
-        {
-            f.dividend_per_share = f
-                .dividend_per_share
-                .zip(shares)
-                .and_then(|(each, shares)| each.checked_mul(shares));
-        }
-        let all = self.years.iter_mut().chain(&mut self.quarters);
-        let all = all.chain([&mut self.latest]).map(|f| &mut f.shares);
-        let all = all.chain(self.history.iter_mut().map(|basis| &mut basis.shares));
-        for count in all.chain([&mut self.shares]) {
-            *count = divide(*count, shares);
-        }
+        self.recount(|n| share(n, shares), |each| times(each, shares));
         match shares {
             Some(shares) => self.notes.push(trf!(
                 "ADR 1주는 본주 {}주에 해당해 주식 수를 ADR 기준으로 바꿨습니다.",
@@ -224,18 +226,58 @@ impl Statements {
             )),
             None => {
                 self.history.clear();
-                self.notes.push(
-                    tr!("ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다.")
-                        .into(),
-                );
+                self.notes.push(UNKNOWN_RATIO.into());
             }
         }
         self
     }
+
+    /// As if something else had been counted all the time.
+    fn recount(
+        &mut self,
+        count: impl Fn(Option<Decimal>) -> Option<Decimal>,
+        each: impl Fn(Option<Decimal>) -> Option<Decimal>,
+    ) {
+        for f in self.periods() {
+            f.shares = count(f.shares);
+            f.dividend_per_share = each(f.dividend_per_share);
+        }
+        for basis in &mut self.history {
+            basis.shares = count(basis.shares);
+        }
+        self.shares = count(self.shares);
+    }
+
+    /// How many shares one of the last report has become since then. More of them without a
+    /// split are new ones, which divide nothing.
+    fn split_since(&self, broker: Option<Decimal>) -> Decimal {
+        let now = above_zero(broker).filter(|_| !self.is_depositary);
+        let by = above_zero(self.shares).zip(now);
+        let by = by.and_then(|(then, now)| sec::split(then, now));
+        by.unwrap_or_default().max(Decimal::ONE)
+    }
 }
 
+// Notes that tell why something is missing. Who shows such a figure looks for them.
 pub const UNKNOWN_EBITDA: Phrase =
     phrase!("감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.",);
+pub const UNKNOWN_RATIO: Phrase =
+    phrase!("ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다.",);
+pub const UNKNOWN_SHARES: Phrase = phrase!(
+    "공시한 주식 수가 지금 주식 수보다 훨씬 많아 시가총액과 PER 등은 계산하지 않았습니다. 공시 뒤에 주식을 병합했을 수 있습니다.",
+);
+/// Of Berkshire Hathaway.
+pub const TWO_CLASSES: Phrase = phrase!(
+    "A주 1주를 B주 1,500주로 쳐서 두 종류의 주식을 합산합니다. 한쪽의 주식 수를 모르는 동안에는 시가총액과 PER 등을 계산하지 않습니다.",
+);
+pub const PREFERRED: Phrase = phrase!(
+    "우선주라서 시가총액과 PER 등은 계산하지 않습니다. 회사 전체의 값은 보통주 종목에서 볼 수 있습니다.",
+);
+pub const NO_SALES: Phrase = phrase!(
+    "매출액을 공시하지 않는 기업입니다. 은행·보험 등 금융업은 EBITDA와 EV가 큰 의미가 없습니다.",
+);
+pub const NO_OPERATING_INCOME: Phrase =
+    phrase!("영업이익을 공시하지 않습니다. 은행과 보험사는 EBITDA를 쓰지 않는 것이 일반적입니다.",);
 
 /// Fills in what follows from the other figures.
 pub fn derive(figures: &mut Figures) {
@@ -243,36 +285,28 @@ pub fn derive(figures: &mut Figures) {
     figures.free_cash_flow = subtract(figures.operating_cash_flow, figures.capital_expenditure);
 }
 
-pub fn add(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    a?.checked_add(b?)
+fn times(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
+    a?.checked_mul(b?)
 }
 
-pub fn subtract(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    a?.checked_sub(b?)
-}
-
-fn divide(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    Some(a?.checked_div(b?)?.round_dp(6))
-}
-
-/// A multiple of something negative says nothing.
 fn multiple(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    divide(a, b.filter(|b| *b > Decimal::ZERO)).map(|v| v.round_dp(2))
+    share(a, b).map(|v| v.round_dp(2))
 }
 
 /// Which number of shares stands for the whole company.
 ///
 /// The broker knows the shares of one class, today. The company reports all classes, as of
-/// its last report. So more at the broker means a split since then, and fewer means that
-/// there are other classes.
+/// its last report. So more at the broker means new ones or a split since then, and fewer
+/// means that there are other classes. Far fewer may as well mean that several have been made
+/// one since then, or that the company has made a slip, and then nobody knows.
 pub fn shares(broker: Option<Decimal>, company: Option<Decimal>) -> Option<Decimal> {
-    let broker = broker.filter(|v| *v > Decimal::ZERO);
-    let company = company.filter(|v| *v > Decimal::ZERO);
-    match (broker, company) {
+    const MOST: Decimal = Decimal::from_parts(6, 0, 0, false, 0);
+    match (above_zero(broker), above_zero(company)) {
         (Some(broker), Some(company)) => {
             let ratio = broker.checked_div(company)?;
             let is_same = ratio > Decimal::new(95, 2);
-            Some(if is_same { broker } else { company })
+            let is_known = company <= broker.saturating_mul(MOST);
+            is_known.then_some(if is_same { broker } else { company })
         }
         (one, other) => one.or(other),
     }
@@ -281,15 +315,8 @@ pub fn shares(broker: Option<Decimal>, company: Option<Decimal>) -> Option<Decim
 /// What a share of today got in the last four quarters. The reports may be about one of before
 /// a split.
 pub fn dividend_now(s: &Statements, broker_shares: Option<Decimal>) -> Option<Decimal> {
-    let paid = s.dividend_per_share?;
-    let more = match s.is_depositary {
-        true => None,
-        false => divide(shares(broker_shares, s.shares), s.shares),
-    };
-    match more.filter(|more| *more > Decimal::new(14, 1)) {
-        Some(more) => divide(Some(paid), Some(more)),
-        None => Some(paid),
-    }
+    let by = s.split_since(broker_shares);
+    share(s.latest.dividend_per_share, Some(by))
 }
 
 /// Puts a price on the statements.
@@ -303,34 +330,31 @@ pub fn assess(
         true => s.shares,
         false => shares(broker_shares, s.shares),
     };
-    let market_cap = shares.and_then(|n| n.checked_mul(price));
+    let mut s = s.clone();
+    if shares.is_none() && s.shares.is_some() {
+        s.notes.push(UNKNOWN_SHARES.into());
+    }
+    let by = Some(s.split_since(broker_shares));
+    s.recount(|n| times(n, by), |each| share(each, by));
     let latest = &s.latest;
+    let market_cap = times(shares, Some(price));
     let enterprise_value = add(market_cap, subtract(s.debt, s.cash));
     let per = multiple(market_cap, latest.net_income);
-    let dividend_yield = match dividend_now(s, broker_shares) {
-        Some(paid) => divide(Some(paid), Some(price)),
-        None => divide(latest.dividends, market_cap),
+    let dividend_yield = match latest.dividend_per_share {
+        Some(paid) => share(Some(paid), Some(price)),
+        None => share(latest.dividends, market_cap),
     };
-    let growth = |part: fn(&Figures) -> Option<Decimal>| {
-        let [.., before, last] = s.years.as_slice() else {
-            return None;
-        };
-        let before = part(before).filter(|v| *v > Decimal::ZERO);
-        divide(subtract(part(last), before), before)
+    let yearly = |part: Part| {
+        let [before, last] = a_year_apart(&s.years)?;
+        growth(part(before), part(last))
     };
     // Earnings that fall, or grow from nothing, make it meaningless.
-    let peg = growth(|f| f.net_income)
-        .filter(|g| *g > Decimal::ZERO)
-        .and_then(|g| multiple(per, Some(g * Decimal::ONE_HUNDRED)));
+    let peg = yearly(|f| f.net_income).and_then(|g| multiple(per, Some(g * Decimal::ONE_HUNDRED)));
     Fundamentals {
         symbol: symbol.clone(),
         currency: s.currency,
         price,
         market_cap: market_cap.map(|v| v.round()),
-        latest: latest.clone(),
-        years: s.years.clone(),
-        quarters: s.quarters.clone(),
-        history: s.history.clone(),
         equity: s.equity,
         assets: s.assets,
         liabilities: s.liabilities,
@@ -338,26 +362,30 @@ pub fn assess(
         current_liabilities: s.current_liabilities,
         debt: s.debt,
         cash: s.cash,
-        eps: divide(latest.net_income, shares).map(|v| v.round_dp(2)),
-        bps: divide(s.equity, shares).map(|v| v.round_dp(2)),
+        eps: share(latest.net_income, shares),
+        bps: share(s.equity, shares),
         per,
         pbr: multiple(market_cap, s.equity),
         psr: multiple(market_cap, latest.revenue),
         enterprise_value: enterprise_value.map(|v| v.round()),
         ev_ebitda: multiple(enterprise_value, latest.ebitda),
         peg,
-        roe: divide(latest.net_income, s.equity.filter(|v| *v > Decimal::ZERO)),
-        roa: divide(latest.net_income, s.assets),
-        operating_margin: divide(latest.operating_income, latest.revenue),
-        net_margin: divide(latest.net_income, latest.revenue),
-        debt_ratio: divide(s.liabilities, s.equity.filter(|v| *v > Decimal::ZERO)),
-        current_ratio: divide(s.current_assets, s.current_liabilities),
+        roe: share(latest.net_income, s.equity),
+        roa: share(latest.net_income, s.assets),
+        operating_margin: latest.margin(|f| f.operating_income),
+        net_margin: latest.margin(|f| f.net_income),
+        debt_ratio: share(s.liabilities, s.equity),
+        current_ratio: share(s.current_assets, s.current_liabilities),
         dividend_yield,
-        revenue_growth: growth(|f| f.revenue),
-        source: s.source.clone(),
+        revenue_growth: yearly(|f| f.revenue),
+        source: s.source,
         as_of: s.as_of,
-        notes: s.notes.clone(),
         origin: Origin::Live,
+        notes: s.notes,
+        history: s.history,
+        quarters: s.quarters,
+        years: s.years,
+        latest: s.latest,
     }
 }
 
@@ -377,7 +405,6 @@ pub fn empty() -> Statements {
         current_liabilities: None,
         debt: None,
         cash: None,
-        dividend_per_share: None,
         splits: Vec::new(),
         shares: None,
         source: String::new(),
@@ -405,26 +432,14 @@ mod tests {
         };
         derive(&mut latest);
         Statements {
-            currency: Currency::Usd,
             latest,
-            years: Vec::new(),
-            quarters: Vec::new(),
-            history: Vec::new(),
             equity: Some(dec!(600)),
             assets: Some(dec!(1500)),
             liabilities: Some(dec!(900)),
-            current_assets: None,
-            current_liabilities: None,
             debt: Some(dec!(300)),
             cash: Some(dec!(100)),
-            dividend_per_share: None,
-            splits: Vec::new(),
             shares: Some(dec!(100)),
-            source: String::new(),
-            as_of: None,
-            notes: Vec::new(),
-            is_behind: false,
-            is_depositary: false,
+            ..empty()
         }
     }
 
@@ -432,13 +447,9 @@ mod tests {
         assess(s, &Symbol::new("X"), dec!(30), shares)
     }
 
-    #[test]
-    fn figures_from_abroad_become_dollars_and_receipts() {
-        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
-        let mut statements = company();
-        let before = statements.clone();
-        let basis = |end| Basis {
-            end: day(end),
+    fn basis(end: &str) -> Basis {
+        Basis {
+            end: end.parse().unwrap(),
             revenue: None,
             net_income: Some(dec!(100)),
             equity: None,
@@ -446,12 +457,19 @@ mod tests {
             net_debt: Some(dec!(40)),
             ebitda: Some(dec!(20)),
             dividends: Some(dec!(5)),
-        };
+        }
+    }
+
+    #[test]
+    fn figures_from_abroad_become_dollars_and_receipts() {
+        let mut statements = company();
+        let before = statements.clone();
         statements.history = [basis("2018-12-31"), basis("2025-12-31")].into();
         statements.shares = Some(dec!(1000));
         let worth = Worth {
             now: dec!(0.5),
-            past: [(day("2025-12-01"), dec!(0.4))].into(),
+            past: [("2025-12-01".parse().unwrap(), dec!(0.4))].into(),
+            is_behind: false,
         };
         let s = statements.into_dollars("EUR", &worth);
         let half = |v: Option<Decimal>| v.map(|v| (v / dec!(2)).round_dp(2));
@@ -524,5 +542,88 @@ mod tests {
         // Ten new shares for each old one since the report.
         let split = assess(&company(), &Symbol::new("X"), dec!(3), Some(dec!(1000)));
         assert_eq!(split.per, Some(dec!(20)));
+    }
+
+    #[test]
+    fn a_split_since_the_report_divides_what_a_share_got() {
+        let told = Figures {
+            shares: Some(dec!(100)),
+            dividend_per_share: Some(dec!(3)),
+            ..Figures::default()
+        };
+        let mut s = company();
+        s.latest.dividend_per_share = Some(dec!(3));
+        (s.years, s.quarters) = (vec![told.clone()], vec![told]);
+        s.history = vec![basis("2025-12-31")];
+        let f = at(&s, Some(dec!(1000)));
+        assert_eq!(f.latest.dividend_per_share, Some(dec!(0.3)));
+        for told in [&f.years[0], &f.quarters[0]] {
+            let now = (told.shares, told.dividend_per_share);
+            assert_eq!(now, (Some(dec!(1000)), Some(dec!(0.3))));
+        }
+        assert_eq!(f.history[0].shares, Some(dec!(500)));
+        assert_eq!(f.dividend_yield, Some(dec!(0.01)));
+        // New shares for a takeover leave what each one gets as it was.
+        let f = at(&s, Some(dec!(167)));
+        assert_eq!(f.market_cap, Some(dec!(5010)));
+        assert_eq!(f.years[0].shares, Some(dec!(100)));
+        assert_eq!(f.dividend_yield, Some(dec!(0.1)));
+    }
+
+    #[test]
+    fn far_fewer_shares_than_reported_leave_the_value_unknown() {
+        let f = at(&company(), Some(dec!(10)));
+        assert_eq!((f.market_cap, f.per, f.eps), (None, None, None));
+        assert!(f.notes.iter().any(|note| note.contains("병합")));
+        assert_eq!(f.roe, Some(dec!(0.25)));
+    }
+
+    #[test]
+    fn growth_needs_two_years_that_follow_each_other() {
+        let year = |period: &str, value| Figures {
+            period: period.into(),
+            revenue: Some(value),
+            net_income: Some(value),
+            ..Figures::default()
+        };
+        let mut s = company();
+        s.years = vec![year("2024.12", dec!(100)), year("2025.12", dec!(125))];
+        let f = at(&s, None);
+        // 20 / 25
+        assert_eq!(
+            (f.revenue_growth, f.peg),
+            (Some(dec!(0.25)), Some(dec!(0.8)))
+        );
+        s.years[0].period = "2023.12".into();
+        let f = at(&s, None);
+        assert_eq!((f.revenue_growth, f.peg), (None, None));
+    }
+
+    #[test]
+    fn small_and_negative_amounts_are_not_misread() {
+        let f = at(&company(), Some(dec!(40_000)));
+        assert_eq!(f.eps, Some(dec!(0.00375)));
+        let mut s = company();
+        (s.latest.revenue, s.latest.net_income) = (Some(dec!(-20)), Some(dec!(-50)));
+        assert_eq!(at(&s, None).net_margin, None);
+    }
+
+    #[test]
+    fn why_there_are_no_rates_of_the_past_is_told() {
+        let of = |is_behind| {
+            let mut s = company();
+            s.history = vec![basis("2025-12-31")];
+            let worth = Worth {
+                now: dec!(0.03),
+                past: Default::default(),
+                is_behind,
+            };
+            s.into_dollars("TWD", &worth)
+        };
+        let (none, later) = (of(false), of(true));
+        assert!(none.history.is_empty() && !none.is_behind);
+        assert!(none.notes[0].starts_with("대만 달러 환율의 과거 자료가 없어"));
+        assert!(later.history.is_empty() && later.is_behind);
+        assert_eq!(later.notes[0], INCOMPLETE.get());
     }
 }

@@ -283,6 +283,12 @@ pub(super) fn kind(id: &str) -> &'static IndicatorKind {
     kind.expect("the groups only have known ones")
 }
 
+/// Whether only the broker tells it, like the price of any stock.
+fn is_of_broker(id: &str) -> bool {
+    let kind = kind(id);
+    kind.is_fund || kind.group == IndicatorGroup::Korea || id.starts_with("KR_")
+}
+
 pub(super) fn find<'a>(store: &'a Store, id: &str) -> Option<&'a Indicator> {
     store.indicators.iter().find(|i| i.id == id)
 }
@@ -405,8 +411,7 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
     let name = full_name(state.chosen);
     let is_fund = kind(state.chosen).is_fund;
     let Some(indicator) = find(store, state.chosen) else {
-        // Its price comes from the broker, like that of any stock.
-        if is_fund && is_cut_off(store) {
+        if is_of_broker(state.chosen) && is_cut_off(store) {
             let hero = Hero {
                 label: &name,
                 about: tr!("토스증권에 연결하지 못했습니다."),
@@ -468,7 +473,13 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
     // Which way it went, and from when it is.
     let (text, trend) = change(indicator);
     let text = match indicator.change.filter(|_| indicator.change_rate.is_some()) {
-        Some(change) => format!("{} · {text}", write(indicator, change.abs())),
+        Some(change) => {
+            let change = match indicator.unit {
+                IndicatorUnit::Dollar => format::change(Currency::Usd, change, indicator.value),
+                _ => write(indicator, change.abs()),
+            };
+            format!("{change} · {text}")
+        }
         None => text,
     };
     let left = around.below.left_center();
@@ -659,19 +670,10 @@ fn notable_row(ui: &Ui, rect: Rect, notable: &Notable, reasons: &str) -> bool {
     let at = pos2(rect.left(), second);
     let font = theme::regular(13.5);
     let (_, is_cut) = text::paint_elided(ui, at, width, reasons, font, theme::muted());
-    let right = Align2::RIGHT_CENTER;
-    let currency = notable.symbol.country().currency();
-    let price = notable.price;
-    let price = price.map_or(format::UNKNOWN.into(), |p| format::money(currency, p));
-    let galley = text::fitted_number(ui, &price, theme::semibold, 15.0, 10.0, NUMBERS - 8.0);
-    let at = pos2(rect.right(), first);
-    text::put(ui.painter(), at, right, galley, theme::text());
-    if let Some(rate) = notable.change_rate {
-        let text = format::percent_fine(rate.abs());
-        let trend = Trend::of(rate.round_dp(4));
-        let at = pos2(rect.right(), second);
-        paint_fitted_change(ui, at, right, &text, trend, [13.5, 10.0], NUMBERS - 8.0);
-    }
+    let at = [first, second].map(|y| pos2(rect.right(), y));
+    let price = (notable.symbol.country().currency(), notable.price);
+    let (rate, room) = (notable.change_rate, NUMBERS - 8.0);
+    stock::paint_price(ui, at, price, rate, [15.0, 10.0], room);
     is_cut
 }
 

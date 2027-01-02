@@ -7,6 +7,7 @@ use crate::*;
 #[derive(Default)]
 pub struct Store {
     pub links: HashMap<Source, Link>,
+    pub has_sec_contact: bool,
     pub accounts: Vec<Account>,
     pub account: Option<i64>,
     /// The real account. `None` without a connection.
@@ -58,6 +59,7 @@ impl Store {
             Event::Link(source, link) => {
                 self.links.insert(source, link);
             }
+            Event::SecContact(is_kept) => self.has_sec_contact = is_kept,
             Event::AiLink(tool, link) => {
                 self.ai_links.insert(tool, link);
             }
@@ -85,6 +87,8 @@ impl Store {
             },
             Event::NoAccount => {
                 self.account_portfolio = None;
+                // The samples may end now, and nothing on paper has to take its place.
+                self.paper_portfolio.take_if(|p| p.origin == Origin::Sample);
                 self.received = None;
                 self.accounts.clear();
                 self.account = None;
@@ -106,17 +110,19 @@ impl Store {
             }
             Event::Indicators(indicators) => self.indicators = indicators,
             Event::Hours(hours) => self.hours = hours,
+            // The terms of Tiingo let nobody keep what isn't looked at any more, so what a fund
+            // pays goes as soon as there is something about another stock.
             Event::Fundamentals(f) => {
+                self.funds.clear();
                 self.fundamentals.insert(f.symbol.clone(), Ok(*f));
             }
             Event::Fund(fund) => {
-                self.fundamentals.remove(&fund.symbol);
-                // The terms of Tiingo let nobody keep what isn't looked at any more.
                 self.funds.clear();
+                self.fundamentals.remove(&fund.symbol);
                 self.funds.insert(fund.symbol.clone(), *fund);
             }
             Event::NoFundamentals(symbol, why) => {
-                self.funds.remove(&symbol);
+                self.funds.clear();
                 self.fundamentals.insert(symbol, Err(why));
             }
             Event::Filings(symbol, filings) => {
@@ -201,6 +207,42 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_fund_pays_is_gone_with_the_next_stock() {
+        let fund = sample::payouts(&Symbol::new("AAPL")).unwrap();
+        let company = sample::fundamentals(&Symbol::new("KO")).unwrap();
+        let why = String::from("nothing");
+        for next in [
+            Event::Fundamentals(Box::new(company)),
+            Event::NoFundamentals(Symbol::new("QQQ"), why),
+            Event::Fund(Box::new(Payouts {
+                symbol: Symbol::new("SCHD"),
+                ..fund.clone()
+            })),
+        ] {
+            let mut store = Store::default();
+            store.apply(Event::Fund(Box::new(fund.clone())));
+            assert!(store.funds.contains_key(&fund.symbol));
+            store.apply(next);
+            assert!(!store.funds.contains_key(&fund.symbol));
+        }
+    }
+
+    #[test]
+    fn what_is_held_in_the_samples_ends_with_them() {
+        let mut store = Store::default();
+        let held = sample::portfolio(&HashMap::new());
+        for (origin, stays) in [(Origin::Live, true), (Origin::Sample, false)] {
+            store.apply(Event::Portfolio(Portfolio {
+                mode: TradeMode::Paper,
+                origin,
+                ..held.clone()
+            }));
+            store.apply(Event::NoAccount);
+            assert_eq!(store.portfolio().is_some(), stays, "{origin:?}");
+        }
+    }
 
     #[test]
     fn whatever_trades_with_real_money_can_be_stopped() {

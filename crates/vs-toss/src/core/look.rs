@@ -13,7 +13,7 @@ use super::{Core, Input, Then};
 use crate::client::{Call, Client, encoded};
 use crate::hours::Calendar;
 use crate::limiter::Group;
-use crate::wire::{self, Fields, Listing, Price, Rate};
+use crate::wire::{self, Fields, Listing, Price, Rate, country_code};
 
 /// What an order or a rule of the real account needs beyond the market.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,7 +96,6 @@ impl Core {
     fn questions(&self, symbol: &Symbol, purpose: Purpose) -> Vec<(Part, Call)> {
         let text = symbol.as_str();
         let of_stock = |group, path: &str, key| Call::get(group, path).with(key, text);
-        let notices = format!("/api/v1/stocks/{}/warnings", encoded(text));
         let (group, country) = (Group::MarketData, symbol.country());
         let mut calls = vec![
             (
@@ -105,7 +104,7 @@ impl Core {
             ),
             (Part::Price, of_stock(group, "/api/v1/prices", "symbols")),
             (Part::Book, of_stock(group, "/api/v1/orderbook", "symbol")),
-            (Part::Notices, Call::get(Group::Stock, notices)),
+            (Part::Notices, warnings_call(symbol)),
         ];
         let now = self.now();
         let calendar = self.market.calendars.get(&country);
@@ -172,11 +171,13 @@ pub fn rate_call() -> Call {
 }
 
 pub fn calendar_call(country: Country) -> Call {
-    let path = match country {
-        Country::Kr => "/api/v1/market-calendar/KR",
-        Country::Us => "/api/v1/market-calendar/US",
-    };
+    let path = format!("/api/v1/market-calendar/{}", country_code(country));
     Call::get(Group::MarketInfo, path)
+}
+
+pub fn warnings_call(symbol: &Symbol) -> Call {
+    let path = format!("/api/v1/stocks/{}/warnings", encoded(symbol.as_str()));
+    Call::get(Group::Stock, path)
 }
 
 impl Question {

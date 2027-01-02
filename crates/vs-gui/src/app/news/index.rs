@@ -176,7 +176,7 @@ impl Look {
             let mut end = right.x - NUMBER;
             if let Some(rate) = change {
                 let text = format::percent_fine(rate.abs());
-                let (at, trend) = (pos2(end, right.y), Trend::of(rate));
+                let (at, trend) = (pos2(end, right.y), Trend::of(rate.round_dp(4)));
                 let place = paint_change(ui, at, Align2::RIGHT_CENTER, &text, trend, 14.0);
                 end = place.left() - 10.0;
             }

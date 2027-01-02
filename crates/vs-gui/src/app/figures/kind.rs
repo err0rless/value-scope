@@ -1,9 +1,14 @@
 //! What the figures of a company are: how they are called, what they are right now and what
 //! they mean.
 
-use vs_core::chrono::NaiveDate;
+use vs_core::maths::growth;
 use vs_core::{
-    Basis, Currency, Decimal, Figures, Fundamentals, Part, Phrase, is_english, phrase, tr, trf,
+    Basis, Currency, Decimal, Figures, Fundamentals, Part, Phrase, a_year_apart, is_english,
+    phrase, tr, trf,
+};
+use vs_data::statements::{
+    INCOMPLETE, NO_OPERATING_INCOME, NO_SALES, PREFERRED, TWO_CLASSES, UNKNOWN_EBITDA,
+    UNKNOWN_RATIO, UNKNOWN_SHARES,
 };
 
 use crate::format;
@@ -79,8 +84,6 @@ pub struct About {
     pub how: &'static str,
     /// What the formula needs.
     sources: Vec<Source>,
-    /// Words of notes that explain why it is missing.
-    words: Vec<&'static str>,
 }
 
 fn is_negative(v: Option<Decimal>) -> bool {
@@ -109,17 +112,6 @@ fn with_first(text: &str, change: fn(&char) -> char) -> String {
     let mut all = text.chars();
     let first = all.next().iter().map(change).collect::<String>();
     first + all.as_str()
-}
-
-/// The end of a period as people read it: `2026.09`, or `Sep 2026`. What has no month stays.
-pub fn period_name(period: &str) -> String {
-    let end = period.split_once('.').and_then(|(year, month)| {
-        NaiveDate::from_ymd_opt(year.parse().ok()?, month.parse().ok()?, 1)
-    });
-    match end.filter(|_| is_english()) {
-        Some(end) => format::year_month(end),
-        None => period.into(),
-    }
 }
 
 impl Kind {
@@ -175,7 +167,7 @@ impl Kind {
         let net_loss = || loss(f.is_loss(), phrase!("순이익" as inline));
         let no_ebitda = || loss(is_negative(latest.ebitda), phrase!("EBITDA"));
         let no_equity = || {
-            let why = tr!("부채가 자산보다 많아 자본이 0보다 작습니다. 그래서 계산하지 않습니다.");
+            let why = tr!("주주의 몫인 자본이 남지 않아 계산하지 않습니다.");
             let is_gone = f.equity.is_some_and(|v| v <= Decimal::ZERO);
             is_gone.then(|| Value::Word(tr!("자본잠식"), why.into()))
         };
@@ -292,11 +284,7 @@ impl Kind {
         if all.iter().filter(|(_, value)| value.is_some()).count() < 2 {
             return Vec::new();
         }
-        // Right after a year has ended it is the same.
-        let is_over = f.years.last().is_some_and(|last| {
-            (last.revenue, last.net_income) == (f.latest.revenue, f.latest.net_income)
-        });
-        if !is_over {
+        if !f.is_year_over() {
             let now = match self.value(f) {
                 Value::Known(now) => Some(now),
                 Value::Word(..) | Value::Unknown => None,
@@ -329,10 +317,7 @@ impl Kind {
         let debt: Source = (tr!("차입금" as inline), f.debt);
         let cash: Source = (tr!("현금" as inline), f.cash);
 
-        /// A word about a number of shares.
-        const SHARES: Phrase = phrase!("주식 수" as inline);
-        type Words = Vec<&'static str>;
-        let (what, from, how, sources, words): (_, _, _, Vec<Source>, Words) = match self {
+        let (what, from, how, sources): (_, _, _, Vec<Source>) = match self {
             Per => (
                 tr!("주가가 한 해 순이익의 몇 배인지 나타냅니다."),
                 trf!("{} ÷ {time} {}", say(cap), say(income)),
@@ -340,37 +325,18 @@ impl Kind {
                     "이익이 지금 그대로라면 그만큼의 햇수를 벌어야 시가총액과 같아집니다. 업종마다 보통 수준이 다릅니다."
                 ),
                 vec![cap, income],
-                vec![
-                    tr!("순이익" as inline),
-                    tr!("PER"),
-                    tr!("주당"),
-                    tr!("시가총액" as inline),
-                    SHARES.get(),
-                ],
             ),
             Pbr => (
                 tr!("주가가 회사 순자산의 몇 배인지 나타냅니다."),
                 format!("{} ÷ {}", say(cap), say(equity)),
                 tr!("1배면 시가총액과 장부에 적힌 순자산이 같습니다."),
                 vec![cap, equity],
-                vec![
-                    tr!("자본" as inline),
-                    tr!("PBR"),
-                    tr!("시가총액" as inline),
-                    SHARES.get(),
-                ],
             ),
             Psr => (
                 tr!("주가가 한 해 매출의 몇 배인지 나타냅니다."),
                 trf!("{} ÷ {time} {}", say(cap), say(revenue)),
                 tr!("이익이 아직 적거나 없는 회사를 견줄 때 씁니다."),
                 vec![cap, revenue],
-                vec![
-                    tr!("매출" as inline),
-                    tr!("PSR"),
-                    tr!("시가총액" as inline),
-                    SHARES.get(),
-                ],
             ),
             EvEbitda => (
                 tr!("빚까지 더한 회사 값이 EBITDA의 몇 배인지 나타냅니다."),
@@ -381,14 +347,12 @@ impl Kind {
                 ),
                 tr!("빚이나 감가상각 방식이 다른 회사끼리 견주기 좋습니다."),
                 vec![cap, debt, cash, ebitda],
-                vec!["EBITDA", tr!("감가상각"), tr!("차입금" as inline), "EV"],
             ),
             Peg => (
                 tr!("PER를 순이익이 늘어난 속도와 견준 값입니다."),
                 tr!("PER ÷ 지난 사업연도 순이익 증가율(%)").into(),
                 tr!("순이익이 줄었거나 직전 해가 적자이면 계산하지 않습니다."),
                 vec![cap, income],
-                vec!["PEG"],
             ),
             CashYield => (
                 tr!("지금 시가총액에 견준 한 해 잉여현금흐름(FCF)의 비율입니다."),
@@ -397,12 +361,6 @@ impl Kind {
                     "영업으로 번 현금에서 설비투자를 뺀 돈으로 계산합니다. 투자가 몰린 해에는 낮거나 0보다 작습니다."
                 ),
                 vec![cash_flow, cap],
-                vec![
-                    tr!("현금흐름" as inline),
-                    tr!("설비"),
-                    tr!("시가총액" as inline),
-                    SHARES.get(),
-                ],
             ),
             GrossMargin => (
                 tr!("매출에서 제품을 만들거나 사 온 비용만 뺀 이익의 비율입니다."),
@@ -411,21 +369,18 @@ impl Kind {
                     "연구개발비와 판매비, 관리비는 아직 빼지 않았습니다. 이 이익을 따로 공시하지 않는 회사도 있습니다."
                 ),
                 vec![gross, revenue],
-                vec![tr!("매출총이익" as inline), tr!("매출액")],
             ),
             OperatingMargin => (
                 tr!("매출에서 본업으로 남긴 이익의 비율입니다."),
                 trf!("{time} {} ÷ {}", say(operating), say(revenue)),
                 tr!("100원어치를 팔아 몇 원을 남겼는지와 같습니다."),
                 vec![operating, revenue],
-                vec![tr!("영업이익" as inline), tr!("매출액")],
             ),
             NetMargin => (
                 tr!("모든 비용과 세금을 뺀 뒤 매출에서 남은 비율입니다."),
                 trf!("{time} {} ÷ {}", say(income), say(revenue)),
                 tr!("자산을 판 돈처럼 한 번뿐인 이익도 들어갑니다."),
                 vec![income, revenue],
-                vec![tr!("순이익" as inline), tr!("매출액")],
             ),
             CashMargin => (
                 tr!("매출에서 잉여현금흐름(FCF)으로 남은 비율입니다."),
@@ -434,14 +389,12 @@ impl Kind {
                     "장부의 이익이 아니라 실제로 남은 현금을 봅니다. 설비투자가 몰린 해에는 낮아집니다."
                 ),
                 vec![cash_flow, revenue],
-                vec![tr!("현금흐름" as inline), tr!("설비"), tr!("매출액")],
             ),
             Roe => (
                 tr!("주주의 몫인 자본으로 한 해에 얼마를 벌었는지 나타냅니다."),
                 trf!("{time} {} ÷ {}", say(income), say(equity)),
                 tr!("빚이 많아 자본이 작으면 높게 나올 수 있습니다."),
                 vec![income, equity],
-                vec![tr!("순이익" as inline), tr!("자본" as inline)],
             ),
             Roa => {
                 let assets = (tr!("자산" as inline), f.assets);
@@ -450,7 +403,6 @@ impl Kind {
                     trf!("{time} {} ÷ {}", say(income), say(assets)),
                     tr!("공장처럼 자산이 많이 드는 업종은 낮은 편입니다."),
                     vec![income, assets],
-                    vec![tr!("순이익" as inline), tr!("자산" as inline)],
                 )
             }
             Roic => {
@@ -471,11 +423,6 @@ impl Kind {
                         "ROE와 달리 빚이 많다고 높아지지 않습니다. 현금에는 단기금융상품도 들어갑니다."
                     ),
                     vec![operating, taxes, equity, debt, cash],
-                    vec![
-                        tr!("영업이익" as inline),
-                        tr!("법인세" as short),
-                        tr!("차입금" as inline),
-                    ],
                 )
             }
             DebtRatio => {
@@ -485,7 +432,6 @@ impl Kind {
                     format!("{} ÷ {}", say(liabilities), say(equity)),
                     tr!("100%면 남의 돈과 자기 돈이 같습니다. 은행이나 보험은 원래 높습니다."),
                     vec![liabilities, equity],
-                    vec![tr!("부채" as inline), tr!("자본" as inline)],
                 )
             }
             CurrentRatio => {
@@ -496,7 +442,6 @@ impl Kind {
                     format!("{} ÷ {}", say(assets), say(liabilities)),
                     tr!("100%보다 낮으면 1년 안에 갚을 돈이 더 많습니다."),
                     vec![assets, liabilities],
-                    vec![tr!("유동")],
                 )
             }
             NetDebt => (
@@ -506,7 +451,6 @@ impl Kind {
                     "EBITDA를 모두 빚 갚는 데 쓴다면 걸리는 햇수와 같습니다. 현금에는 단기금융상품도 들어갑니다."
                 ),
                 vec![debt, cash, ebitda],
-                vec![tr!("차입금" as inline), "EBITDA", tr!("감가상각")],
             ),
             InterestCover => {
                 let interest = (tr!("이자비용" as inline), latest.interest);
@@ -515,15 +459,13 @@ impl Kind {
                     trf!("{time} {} ÷ {}", say(operating), say(interest)),
                     tr!("1배보다 작으면 본업의 이익만으로는 이자를 다 낼 수 없습니다."),
                     vec![operating, interest],
-                    vec![tr!("이자"), tr!("영업이익" as inline)],
                 )
             }
             Dividend => (
                 tr!("지금 주가에 견준 한 해 배당의 비율입니다."),
                 trf!("한 해 배당 ÷ 주가 {price}"),
                 tr!("지난 배당으로 계산하며, 앞으로도 그만큼 준다는 뜻은 아닙니다."),
-                vec![(tr!("배당" as inline), latest.dividends)],
-                vec![tr!("배당" as one)],
+                vec![(tr!("배당" as inline), latest.dividends), cap],
             ),
             Payout => {
                 let dividends = (tr!("배당" as inline), latest.dividends);
@@ -532,7 +474,6 @@ impl Kind {
                     trf!("{time} {} ÷ {}", say(dividends), say(income)),
                     tr!("100%를 넘으면 그 기간에 번 돈보다 많이 나눠 준 것입니다."),
                     vec![dividends, income],
-                    vec![tr!("배당" as one), tr!("순이익" as inline)],
                 )
             }
             Buyback => {
@@ -542,12 +483,6 @@ impl Kind {
                     trf!("{time} {} ÷ {}", say(buybacks), say(cap)),
                     tr!("임직원에게 준 새 주식이 있으면 사들인 만큼 주식 수가 줄지는 않습니다."),
                     vec![buybacks, cap],
-                    vec![
-                        tr!("자사주"),
-                        tr!("자기주식"),
-                        tr!("시가총액" as inline),
-                        SHARES.get(),
-                    ],
                 )
             }
             ShareholderYield => {
@@ -563,13 +498,6 @@ impl Kind {
                     ),
                     tr!("순이익에 견준 총주주환원율과는 다른 값입니다."),
                     vec![dividends, buybacks, cap],
-                    vec![
-                        tr!("배당" as one),
-                        tr!("자사주"),
-                        tr!("자기주식"),
-                        tr!("시가총액" as inline),
-                        SHARES.get(),
-                    ],
                 )
             }
             ShareChange => (
@@ -577,19 +505,12 @@ impl Kind {
                 shares_of(f),
                 tr!("줄면 한 주의 몫이 커지고, 늘면 작아집니다. 액면분할은 빼고 견줍니다."),
                 Vec::new(),
-                Vec::new(),
             ),
             MarketCap => (
                 tr!("모든 주식을 지금 주가로 친 값입니다."),
                 trf!("주가 {price} × 발행 주식 수"),
                 tr!("회사의 크기를 견줄 때 씁니다."),
                 vec![cap],
-                vec![
-                    SHARES.get(),
-                    tr!("시가총액" as inline),
-                    tr!("우선주"),
-                    tr!("종류별"),
-                ],
             ),
             EnterpriseValue => (
                 tr!(
@@ -600,14 +521,12 @@ impl Kind {
                     "현금이 빚보다 많으면 시가총액보다 작습니다. 현금에는 단기금융상품도 들어갑니다."
                 ),
                 vec![cap, debt, cash],
-                vec![tr!("차입금" as inline), "EV"],
             ),
             Ebitda => (
                 tr!("이자, 세금, 감가상각비를 빼기 전의 영업 이익입니다."),
                 trf!("{time} {} + {}", say(operating), say(depreciation)),
                 tr!("본업이 현금을 얼마나 버는지 어림잡을 때 씁니다."),
                 vec![operating, depreciation],
-                vec!["EBITDA", tr!("감가상각")],
             ),
             CashFlow => {
                 let inflow = (
@@ -620,22 +539,19 @@ impl Kind {
                     trf!("{time} {} − {}", say(inflow), say(invested)),
                     tr!("배당을 주거나 자사주를 사고, 빚을 갚는 데 쓸 수 있는 돈입니다."),
                     vec![inflow, invested],
-                    vec![tr!("현금흐름" as inline), tr!("설비")],
                 )
             }
             Eps => (
                 tr!("주식 한 주가 벌어들인 순이익입니다."),
                 trf!("{time} {} ÷ 발행 주식 수", say(income)),
                 tr!("주가를 이 값으로 나누면 PER입니다."),
-                vec![income],
-                vec![tr!("순이익" as inline), tr!("주당"), SHARES.get()],
+                vec![income, cap],
             ),
             Bps => (
                 tr!("주식 한 주에 해당하는 순자산입니다."),
                 trf!("{} ÷ 발행 주식 수", say(equity)),
                 tr!("주가를 이 값으로 나누면 PBR입니다."),
-                vec![equity],
-                vec![tr!("자본" as inline), tr!("주당"), SHARES.get()],
+                vec![equity, cap],
             ),
         };
         About {
@@ -646,31 +562,39 @@ impl Kind {
             },
             how,
             sources,
-            words,
         }
     }
 
-    /// Why there is no value: what the notes say about it, or what its formula lacks.
+    /// Why there is no value: what its formula lacks, or what the notes tell about that.
     pub fn why_unknown(self, f: &Fundamentals) -> String {
-        let about = self.about(f);
-        let is_about = |note: &&String| about.words.iter().any(|word| is_named(note, word));
-        let notes: Vec<&str> = f.notes.iter().filter(is_about).map(|n| &**n).collect();
-        if !notes.is_empty() {
-            return notes.join(" ");
+        /// The others tell how something was computed, which is no reason.
+        const REASONS: [Phrase; 7] = [
+            UNKNOWN_EBITDA,
+            NO_OPERATING_INCOME,
+            NO_SALES,
+            UNKNOWN_RATIO,
+            UNKNOWN_SHARES,
+            TWO_CLASSES,
+            PREFERRED,
+        ];
+        let sources = self.about(f).sources.into_iter();
+        let missing = sources.filter(|(_, value)| value.is_none());
+        let missing: Vec<&str> = missing.map(|(name, _)| name).collect();
+        let is_told = |reason: &&str| {
+            let names = |name: &&str| reason.to_lowercase().contains(&name.to_lowercase());
+            f.notes.iter().any(|note| note == reason) && missing.iter().any(names)
+        };
+        let told: Vec<&str> = REASONS.iter().map(|r| r.get()).filter(is_told).collect();
+        if !told.is_empty() {
+            return told.join(" ");
         }
-        let is_missing = |(_, value): &&Source| value.is_none();
-        let missing: Vec<&str> = about
-            .sources
-            .iter()
-            .filter(is_missing)
-            .map(|s| s.0)
-            .collect();
-        let is_cap = |name: Option<&&str>| name.is_some_and(|name| *name == cap_name());
         match missing.as_slice() {
             // It isn't published, but made from the price.
-            all if is_cap(all.first()) || is_cap(all.last()) => {
-                tr!("발행 주식 수를 알 수 없어 시가총액을 계산하지 못했습니다.").into()
+            all if all.contains(&cap_name()) => {
+                tr!("발행 주식 수를 알 수 없어 계산하지 못했습니다.").into()
             }
+            // The company may well have told it.
+            [_, ..] if f.notes.iter().any(|note| *note == *INCOMPLETE) => INCOMPLETE.into(),
             [_, ..] if is_english() => {
                 let all = missing.join(", ");
                 format!("Can't be calculated. Not found in the filings: {all}.")
@@ -681,12 +605,13 @@ impl Kind {
                 format!("{all}{object} 공시에서 찾지 못해 계산하지 못했습니다.")
             }
             [] if self == Peg => {
-                tr!("지난 사업연도의 순이익이 그 앞 해보다 늘지 않았습니다.").into()
+                tr!("지난 사업연도의 순이익이 그 앞 해의 흑자보다 늘었을 때만 계산합니다.").into()
             }
             [] if self == ShareChange => {
                 tr!("1년 전의 발행 주식 수를 알 수 없어 계산하지 못했습니다.").into()
             }
-            [] => tr!("공시된 재무제표에서 이 값을 찾지 못했습니다.").into(),
+            // All of it is known, so only the division can fail.
+            [] => tr!("나누는 값이 0보다 크지 않아 계산하지 않습니다.").into(),
         }
     }
 }
@@ -694,16 +619,6 @@ impl Kind {
 /// As a part of a formula.
 fn cap_name() -> &'static str {
     tr!("시가총액" as inline)
-}
-
-/// Whether a note is about that. An abbreviation in capitals is nothing else: `EV` isn't in
-/// `every`.
-fn is_named(note: &str, word: &str) -> bool {
-    match word.contains(|c: char| c.is_ascii_uppercase()) {
-        true => note.contains(word),
-        // `Per-share figures` are about what is there per share.
-        false => note.to_lowercase().replace('-', " ").contains(word),
-    }
 }
 
 fn net_cash(f: &Fundamentals) -> Value {
@@ -730,9 +645,10 @@ fn no_interest(f: &Fundamentals) -> Option<Value> {
 fn shares_of(f: &Fundamentals) -> String {
     let count = |basis: &Basis| {
         let count = basis.shares.map(|v| trf!("{}주", format::count(v)));
-        let when = period_name(&basis.end.format("%Y.%m").to_string());
+        let when = basis.end.format("%Y.%m").to_string();
         format!(
-            "{when} {}",
+            "{} {}",
+            format::period_name(&when),
             count.unwrap_or(tr!("알 수 없음" as inline).into())
         )
     };
@@ -776,25 +692,20 @@ pub struct Step {
     pub now: Option<Decimal>,
     /// The rate of each year, if there are several.
     rate: Option<Decimal>,
+    /// Whether a loss in both has gone on all the time, as far as there are others between them.
+    has_lasted: bool,
 }
 
 impl Step {
-    fn of(before: &Figures, now: &Figures, part: Part) -> Self {
+    fn of([before, now]: [&Figures; 2], part: Part) -> Self {
         let (from, to) = (part(before), part(now));
-        let base = from.filter(|v| *v > Decimal::ZERO);
-        let rate = base.zip(to).and_then(|(from, to)| {
-            let more = to.checked_sub(from)?;
-            Some(more.checked_div(from)?.round_dp(6))
-        });
+        let name = |figures: &Figures| format::period_name(&figures.period).into_owned();
         Self {
-            time: format!(
-                "{} → {}",
-                period_name(&before.period),
-                period_name(&now.period)
-            ),
+            time: format!("{} → {}", name(before), name(now)),
             before: from,
             now: to,
-            rate,
+            rate: growth(from, to),
+            has_lasted: true,
         }
     }
 
@@ -802,6 +713,7 @@ impl Step {
     pub fn text(&self) -> Option<String> {
         let is_loss = |v: Decimal| v < Decimal::ZERO;
         let word = match (is_loss(self.before?), is_loss(self.now?)) {
+            (true, true) if !self.has_lasted => return None,
             (true, true) => Some(tr!("적자 지속")),
             (true, false) => Some(tr!("흑자 전환")),
             (false, true) => Some(tr!("적자 전환")),
@@ -817,29 +729,23 @@ impl Step {
 impl Growth {
     /// The last quarter against the same one of the year before.
     pub fn quarter(self, f: &Fundamentals) -> Option<Step> {
-        // Whether the quarters fit together.
-        f.quarter_growth(|_| Some(Decimal::ONE))?;
-        let [.., before, _, _, _, last] = f.quarters.as_slice() else {
-            return None;
-        };
-        Some(Step::of(before, last, self.part))
+        Some(Step::of(a_year_apart(&f.quarters)?, self.part))
     }
 
     /// The last business year against the one before.
     pub fn year(self, f: &Fundamentals) -> Option<Step> {
-        let [.., before, last] = f.years.as_slice() else {
-            return None;
-        };
-        Some(Step::of(before, last, self.part))
+        Some(Step::of(a_year_apart(&f.years)?, self.part))
     }
 
-    /// A year on average over all business years that are known, and how many that are.
-    pub fn years(self, f: &Fundamentals) -> Option<(Step, usize)> {
-        let steps = f.years.len().checked_sub(1).filter(|steps| *steps >= 2)?;
-        let (first, last) = (f.years.first()?, f.years.last()?);
-        let mut step = Step::of(first, last, self.part);
+    /// A year on average over all business years that can be compared, and how many that are.
+    pub fn years(self, f: &Fundamentals) -> Option<(Step, i32)> {
+        let (ends, years) = f.years_apart()?;
+        let mut step = Step::of(ends, self.part);
         step.rate = f.yearly_growth(self.part).map(|(rate, _)| rate);
-        Some((step, steps))
+        let is_loss = |year: &&Figures| (self.part)(year).is_some_and(|v| v < Decimal::ZERO);
+        let losses = f.years.iter().rev().take_while(is_loss).count();
+        step.has_lasted = losses as i32 > years;
+        Some((step, years))
     }
 }
 
@@ -881,14 +787,20 @@ mod tests {
     #[test]
     fn a_missing_figure_has_its_own_reason() {
         let mut f = apple();
-        f.latest.ebitda = None;
-        f.notes = vec![
-            "시가총액은 보통주만 계산합니다.".into(),
-            "감가상각비를 찾지 못했습니다.".into(),
-        ];
-        assert_eq!(Ebitda.why_unknown(&f), "감가상각비를 찾지 못했습니다.");
-        // Without a note it is what the formula lacks.
-        f.latest.interest = None;
+        // All that is needed is known.
+        (f.equity, f.debt, f.cash) = (Some(dec!(1)), Some(dec!(1)), Some(dec!(3)));
+        let why = "나누는 값이 0보다 크지 않아 계산하지 않습니다.";
+        assert_eq!(Roic.why_unknown(&f), why);
+        (f.latest.depreciation, f.latest.ebitda) = (None, None);
+        (f.latest.buybacks, f.latest.interest) = (None, None);
+        let about_price = "시가총액은 보통주만 계산하며 우선주는 포함하지 않습니다.";
+        f.notes = vec![about_price.into(), UNKNOWN_EBITDA.into()];
+        for kind in [Ebitda, EvEbitda] {
+            assert_eq!(kind.why_unknown(&f), UNKNOWN_EBITDA.get());
+        }
+        // Without such a note it is what the formula lacks.
+        let why = "자사주 매입을 공시에서 찾지 못해 계산하지 못했습니다.";
+        assert_eq!(Buyback.why_unknown(&f), why);
         let why = InterestCover.why_unknown(&f);
         assert!(why.starts_with("이자비용을 공시에서"), "{why}");
         f.latest.taxes = None;
@@ -896,6 +808,27 @@ mod tests {
         let why = Roic.why_unknown(&f);
         assert!(why.starts_with("법인세, 차입금을 공시에서"), "{why}");
         assert!(ShareChange.why_unknown(&f).contains("1년 전"));
+        assert!(Peg.why_unknown(&f).contains("흑자보다 늘었을 때만"));
+        // Nothing for a share is known without their number.
+        f.market_cap = None;
+        for kind in [Per, Eps, Bps, Dividend, MarketCap] {
+            let why = "발행 주식 수를 알 수 없어 계산하지 못했습니다.";
+            assert_eq!(kind.why_unknown(&f), why);
+        }
+        for reason in [UNKNOWN_RATIO, UNKNOWN_SHARES, TWO_CLASSES, PREFERRED] {
+            f.notes = vec![about_price.into(), reason.into()];
+            assert_eq!(Eps.why_unknown(&f), reason.get());
+        }
+    }
+
+    #[test]
+    fn what_has_not_arrived_is_not_called_untold() {
+        let mut f = apple();
+        f.latest.interest = None;
+        f.notes = vec![INCOMPLETE.into()];
+        assert_eq!(InterestCover.why_unknown(&f), INCOMPLETE.get());
+        // It has nothing to do with what is there.
+        assert!(Peg.why_unknown(&f).contains("흑자보다 늘었을 때만"));
     }
 
     #[test]
@@ -921,20 +854,18 @@ mod tests {
         };
         assert!(why.ends_with("below zero in FY2025."), "{why}");
         // The same reasons as in Korean.
-        f.notes = vec![
-            "No depreciation was found.".into(),
-            "See every share.".into(),
-        ];
-        f.latest.ebitda = None;
-        assert_eq!(Ebitda.why_unknown(&f), "No depreciation was found.");
+        f.notes = vec![NO_OPERATING_INCOME.into()];
+        (f.latest.operating_income, f.latest.ebitda) = (None, None);
+        for kind in [OperatingMargin, Ebitda, NetDebt] {
+            assert_eq!(kind.why_unknown(&f), NO_OPERATING_INCOME.english);
+        }
+        f.latest.operating_income = Some(dec!(10));
         (f.latest.taxes, f.debt, f.notes) = (None, None, Vec::new());
         let wanted = "Can't be calculated. Not found in the filings: income tax, debt.";
         assert_eq!(Roic.why_unknown(&f), wanted);
         f.market_cap = None;
         let why = Psr.why_unknown(&f);
         assert!(why.starts_with("The number of shares is unknown"), "{why}");
-        assert_eq!(period_name("2026.09"), "Sep 2026");
-        assert_eq!(period_name("2025"), "2025");
     }
 
     #[test]
@@ -974,7 +905,7 @@ mod tests {
                 net_income,
                 ..Figures::default()
             };
-            Step::of(&figures(before), &figures(now), |f| f.net_income).text()
+            Step::of([&figures(before), &figures(now)], |f| f.net_income).text()
         };
         let (up, down) = (Some(dec!(120)), Some(dec!(-50)));
         assert_eq!(of(Some(dec!(100)), up).as_deref(), Some("+20.0%"));
@@ -984,6 +915,46 @@ mod tests {
         assert_eq!(of(down, down).as_deref(), Some("적자 지속"));
         assert_eq!(of(None, up), None);
         assert_eq!(of(Some(dec!(0)), up), None);
+    }
+
+    /// Sales are the first of them.
+    fn grown(f: &Fundamentals) -> [Option<String>; 2] {
+        let years = GROWTH[0].years(f).and_then(|(step, _)| step.text());
+        [GROWTH[0].year(f).and_then(|step| step.text()), years]
+    }
+
+    #[test]
+    fn years_are_only_compared_if_they_end_in_the_same_month() {
+        let mut f = apple();
+        f.years.truncate(3);
+        for (year, sales) in f.years.iter_mut().zip([100, 110, 121]) {
+            year.revenue = Some(sales.into());
+        }
+        let wanted = ["+10.0%", "+10.0%"].map(|rate| Some(rate.to_owned()));
+        assert_eq!(grown(&f), wanted);
+        // Since then it ends in June, and the last one had to wait for that.
+        for (year, end) in f.years.iter_mut().zip(["2023.12", "2024.12", "2026.06"]) {
+            year.period = end.into();
+        }
+        assert_eq!(grown(&f), [None, None]);
+    }
+
+    #[test]
+    fn a_loss_only_goes_on_if_there_was_no_profit_in_between() {
+        let mut f = apple();
+        f.years.truncate(3);
+        for year in &mut f.years {
+            year.revenue = Some(dec!(-5));
+        }
+        let lasting = Some("적자 지속".to_owned());
+        assert_eq!(grown(&f), [lasting.clone(), lasting.clone()]);
+        f.years[1].revenue = None;
+        assert_eq!(grown(&f)[1], None);
+        f.years[1].revenue = Some(dec!(5));
+        assert_eq!(grown(&f)[1], None);
+        // Nor is anything known of a year that is missing.
+        f.years.remove(1);
+        assert_eq!(grown(&f), [None, None]);
     }
 
     #[test]

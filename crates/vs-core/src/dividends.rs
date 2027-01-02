@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use serde::{Deserialize, Serialize};
 
-use crate::research::{above_zero, growth, share};
+use crate::maths::{above_zero, growth, share};
 use crate::{Country, Currency, Origin, Symbol};
 
 /// What a company or a fund has paid for each share.
@@ -33,30 +33,63 @@ pub struct Payouts {
 }
 
 impl Payouts {
+    /// Those up to a day.
+    fn until(&self, day: NaiveDate) -> &[Payout] {
+        &self.paid[..self.paid.partition_point(|p| p.day <= day)]
+    }
+
     /// What it paid within the year up to a day. `None` if less than a year is known. The days
     /// of payment move from year to year, so no payment counts together with the same one of
     /// the year before, and none is missing because it comes some days later.
     pub fn year(&self, day: NaiveDate) -> Option<&[Payout]> {
         const LATE: i64 = 20;
-        const SAME: i64 = 360;
         if self.since + Duration::days(365) > day {
             return None;
         }
-        let end = self.paid.partition_point(|p| p.day <= day);
-        let known = &self.paid[..end];
-        let start = known.partition_point(|p| p.day <= day - Duration::days(365 + LATE));
+        let known = self.until(day);
+        let end = match known.last() {
+            // What its last day brings is only decided weeks later. Until then the year ends with
+            // the last one that was decided, or there would seem to be less.
+            Some(last) if self.is_korean() && !self.is_overdue(day) => last.day,
+            _ => day,
+        };
+        let start = known.partition_point(|p| p.day <= end - Duration::days(365 + LATE));
         let year = &known[start..];
         let Some(last) = year.last() else {
             return Some(year);
         };
-        let again = year.partition_point(|p| (last.day - p.day).num_days() >= SAME);
+        // Of many payments, the one of eleven months ago isn't the same one again.
+        let same = if year.len() <= 7 { 330 } else { 360 };
+        let again = year.partition_point(|p| (last.day - p.day).num_days() >= same);
         Some(&year[again..])
+    }
+
+    /// Whether the last payment before a day is so long ago that another one should have come.
+    fn is_overdue(&self, day: NaiveDate) -> bool {
+        let known = self.until(day);
+        let Some(last) = known.last() else {
+            return false;
+        };
+        let days = known[known.len().saturating_sub(5)..].windows(2);
+        let gaps = days.map(|pair| (pair[1].day - pair[0].day).num_days());
+        // Korean companies may decide months after the day that counts. Who pays once a year
+        // doesn't do so on the same day.
+        let most = if self.is_korean() { 500 } else { 430 };
+        let usual = gaps.max().map_or(most, |gap| (gap * 3 / 2 + 15).min(most));
+        (day - last.day).num_days() > usual
+    }
+
+    /// The day of the last payment, if the next one should have come long ago and none has been
+    /// announced.
+    pub fn quiet_since(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let last = self.paid.last()?.day;
+        (last <= today && self.is_overdue(today)).then_some(last)
     }
 
     /// What was paid in the year up to a day, as a share of a price. Zero if that is nothing.
     pub fn yield_at(&self, day: NaiveDate, price: Decimal) -> Option<Decimal> {
         let paid = self.year(day)?.iter().map(|p| p.amount).sum();
-        share(Some(paid), above_zero(Some(price))).map(|v| v.round_dp(4))
+        share(Some(paid), Some(price)).map(|v| v.round_dp(4))
     }
 
     /// Payments that are far above those around them and didn't come again a year before or
@@ -161,39 +194,8 @@ impl Payouts {
 
     /// How the last year that is over compares with those before it.
     pub fn record(&self, today: NaiveDate) -> Record {
-        /// Rounding after a split is no change.
-        const SAME: Decimal = Decimal::from_parts(3, 0, 0, false, 3);
-        let all = self.years(today);
-        let whole: Vec<&PaidYear> = all.iter().filter(|y| y.is_whole).collect();
-        let change = |pair: &[&PaidYear]| growth(Some(pair[0].usual), Some(pair[1].usual));
-        let steps: Vec<(i32, Option<Decimal>)> = whole
-            .windows(2)
-            .map(|pair| (pair[1].year, change(pair)))
-            .collect();
-        let run = |is_it: fn(Decimal) -> bool| {
-            let steps = steps.iter().rev();
-            steps.take_while(|(_, by)| by.is_some_and(is_it)).count()
-        };
-        let (raised, kept) = (run(|by| by > SAME), run(|by| by >= -SAME));
-        let cut = steps.iter().rev().find_map(|(year, by)| {
-            let by = by.filter(|by| *by < -SAME)?;
-            Some((*year, by))
-        });
-        let growth = [1, 3, 5, 10].map(|span| {
-            let last = whole.last()?;
-            let first = whole.iter().find(|y| y.year == last.year - span)?;
-            let whole = share(above_zero(Some(last.usual)), above_zero(Some(first.usual)))?;
-            let rate = whole.to_f64()?.powf(1.0 / f64::from(span)) - 1.0;
-            Some(Decimal::from_f64(rate)?.round_dp(4))
-        });
-        Record {
-            last: whole.last().map(|y| y.year),
-            raised,
-            kept,
-            steps: steps.len(),
-            cut,
-            growth,
-        }
+        let whole = self.years(today).into_iter().filter(|y| y.is_whole);
+        Record::of(whole.map(|y| (y.year, y.usual)))
     }
 
     /// What is still to come, if it has been announced. Only Korean companies tell that here.
@@ -207,15 +209,15 @@ impl Payouts {
     pub fn last_time(&self, today: NaiveDate) -> Option<&Payout> {
         /// Payments of the same quarter are never further apart.
         const NEAR: i64 = 20;
-        let known = self.paid.partition_point(|p| p.day <= today);
-        let newest = self.paid[..known].last()?.day;
+        let known = self.until(today);
+        let newest = known.last()?.day;
         let passed = match self.is_korean() {
             // The day may be over before anybody decides what it brings.
             true => newest + Duration::days(NEAR),
             false => (newest + Duration::days(NEAR)).max(today),
         };
         let passed = passed - Duration::days(365);
-        let next = self.paid[..known].iter().find(|p| p.day > passed)?;
+        let next = known.iter().find(|p| p.day > passed)?;
         // Who pays once a year and is late hasn't stopped yet.
         ((newest - next.day).num_days() < 365 && newest + Duration::days(400) > today)
             .then_some(next)
@@ -250,6 +252,44 @@ pub struct Record {
     pub cut: Option<(i32, Decimal)>,
     /// A year, over the last 1, 3, 5 and 10 years.
     pub growth: [Option<Decimal>; 4],
+}
+
+impl Record {
+    /// Rounding after a split is no change.
+    pub const SAME: Decimal = Decimal::from_parts(3, 0, 0, false, 3);
+
+    /// Of years that are over, oldest first, with what usually comes in each of them.
+    pub fn of(years: impl IntoIterator<Item = (i32, Decimal)>) -> Self {
+        let years: Vec<(i32, Decimal)> = years.into_iter().collect();
+        let change = |pair: &[(i32, Decimal)]| growth(Some(pair[0].1), Some(pair[1].1));
+        let steps: Vec<(i32, Option<Decimal>)> = years
+            .windows(2)
+            .map(|pair| (pair[1].0, change(pair)))
+            .collect();
+        let run = |is_it: fn(Decimal) -> bool| {
+            let steps = steps.iter().rev();
+            steps.take_while(|(_, by)| by.is_some_and(is_it)).count()
+        };
+        let cut = steps.iter().rev().find_map(|(year, by)| {
+            let by = by.filter(|by| *by < -Self::SAME)?;
+            Some((*year, by))
+        });
+        let growth = [1, 3, 5, 10].map(|span| {
+            let (last, now) = years.last()?;
+            let (_, before) = years.iter().find(|(year, _)| *year == last - span)?;
+            let whole = share(above_zero(Some(*now)), Some(*before))?;
+            let rate = whole.to_f64()?.powf(1.0 / f64::from(span)) - 1.0;
+            Some(Decimal::from_f64(rate)?.round_dp(4))
+        });
+        Self {
+            last: years.last().map(|(year, _)| *year),
+            raised: run(|by| by > Self::SAME),
+            kept: run(|by| by >= -Self::SAME),
+            steps: steps.len(),
+            cut,
+            growth,
+        }
+    }
 }
 
 /// What a share gets within a year, for everything that somebody owns.
@@ -357,6 +397,80 @@ mod tests {
         );
         let late = first + Duration::days(1200);
         assert_eq!(quarters.yield_at(late, dec!(25)), Some(dec!(0)));
+    }
+
+    #[test]
+    fn a_payment_that_comes_a_week_earlier_counts_once() {
+        let once = fund(&["2023-05-18", "2024-05-16", "2025-05-08"]);
+        let quarters = fund(&[
+            "2024-03-14",
+            "2024-06-13",
+            "2024-09-12",
+            "2024-12-12",
+            "2025-03-07",
+            "2025-06-12",
+            "2025-09-11",
+            "2025-12-11",
+        ]);
+        for day in day("2025-01-01").iter_days().take(400) {
+            assert_eq!(once.year(day).unwrap().len(), 1, "{day}");
+            assert_eq!(quarters.year(day).unwrap().len(), 4, "{day}");
+        }
+    }
+
+    /// In Korea the day is over long before anybody decides what it brings.
+    #[test]
+    fn a_korean_year_is_whole_before_the_next_payment_is_decided() {
+        let years = || 2022..2026;
+        let decided = |year: i32, of: &str, on: &str| (day(&format!("{year}-{of}")), day(on));
+        let once: Vec<_> = years()
+            .map(|year| decided(year, "12-31", &format!("{}-02-20", year + 1)))
+            .collect();
+        let quarters = [
+            ("03-31", 0, "04-30"),
+            ("06-30", 0, "07-31"),
+            ("09-30", 0, "10-30"),
+            ("12-31", 1, "01-29"),
+        ];
+        let quarters: Vec<_> = years()
+            .flat_map(|year| {
+                quarters.map(|(of, later, on)| decided(year, of, &format!("{}-{on}", year + later)))
+            })
+            .collect();
+        for (all, count) in [(once, 1), (quarters, 4)] {
+            let known = |today: NaiveDate| {
+                let known = all.iter().filter(|(_, told)| *told <= today);
+                let known: Vec<String> = known.map(|(day, _)| day.to_string()).collect();
+                let known: Vec<&str> = known.iter().map(String::as_str).collect();
+                Payouts {
+                    symbol: Symbol::new("005930"),
+                    ..fund(&known)
+                }
+            };
+            for today in day("2024-03-01").iter_days().take(790) {
+                let paid = known(today).year(today).unwrap().len();
+                assert_eq!(paid, count, "{today}");
+            }
+            // Who pays no more has paid nothing in the end.
+            let late = day("2025-12-31") + Duration::days(501);
+            assert_eq!(known(late).year(late).unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn who_is_only_late_has_not_stopped() {
+        let quarters = quarterly(2023, &[dec!(0.5); 4]);
+        let since = |payouts: &Payouts, today: &str| payouts.quiet_since(day(today));
+        assert_eq!(since(&quarters, "2027-04-15"), None);
+        assert_eq!(since(&quarters, "2027-06-15"), Some(day("2026-12-01")));
+        // Nor has who has announced another one.
+        assert_eq!(since(&quarters, "2025-06-15"), None);
+        // Once a year is never on the same day.
+        let mut once = fund(&["2023-05-12", "2024-05-12", "2025-05-12", "2026-05-12"]);
+        assert_eq!(since(&once, "2027-06-20"), None);
+        assert_eq!(since(&once, "2027-08-20"), Some(day("2026-05-12")));
+        once.paid.clear();
+        assert_eq!(since(&once, "2027-08-20"), None);
     }
 
     /// Four times a year, so much each time.

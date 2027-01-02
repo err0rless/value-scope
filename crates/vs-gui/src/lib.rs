@@ -19,8 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use app::{App, Page};
 use eframe::egui::{Context, IconData, OpenUrl, ViewportBuilder};
-use vs_core::chrono::{FixedOffset, Utc};
-use vs_core::{APP_NAME, Service, Time, trf};
+use vs_core::{APP_NAME, Service, now, trf};
 
 /// The size of the window at the start, and the smallest one in which everything fits.
 const SIZE: [f32; 2] = [1360.0, 860.0];
@@ -84,13 +83,6 @@ pub fn show_error(text: &str) {
     platform::show_error(APP_NAME, text);
     #[cfg(not(windows))]
     eprintln!("{APP_NAME}: {text}");
-}
-
-/// Korean time, which everything on screen is in.
-fn now() -> Time {
-    const HOURS: i32 = 9 * 3600;
-    let zone = FixedOffset::east_opt(HOURS).expect("a valid offset");
-    Utc::now().with_timezone(&zone)
 }
 
 /// Opens an address in the browser, but only one of the web. Returns whether it is one.

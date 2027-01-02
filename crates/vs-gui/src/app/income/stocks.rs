@@ -8,7 +8,7 @@ use eframe::egui::{Align2, Rect, Ui, pos2, vec2};
 use vs_core::{Country, Decimal, Holding, Link, Source as From, Store, Symbol, tr, trf};
 
 use super::sums::{Book, Each, Source, held};
-use super::{Found, Sums, Table, head, name_of, paint, percent, row};
+use super::{Found, Sums, Table, head, name_of, paint, row};
 use crate::app::{Act, Cx, Page, lists};
 use crate::format::{self, own};
 use crate::theme;
@@ -288,7 +288,8 @@ fn text_of(sums: &Sums, stock: &Stock, cell: Cell, found: &Found) -> Text {
     let rate = |price: Decimal| {
         let price = Some(price).filter(|price| *price > Decimal::ZERO);
         let rate = price.and_then(|price| each.checked_div(price));
-        rate.map_or_else(|| quiet(format::UNKNOWN), |rate| plain(percent(rate)))
+        let rate = rate.map(format::dividend_yield);
+        rate.map_or_else(|| quiet(format::UNKNOWN), plain)
     };
     match cell {
         Cell::PerShare => plain(format::per_share(h.currency, each)),

@@ -1,7 +1,7 @@
 //! Accounts that aren't on screen. What this app has left open there goes on, so it is followed
 //! all the same, and the screen gets to know how much it is.
 
-use vs_core::{Elsewhere, tr, trf};
+use vs_core::{Elsewhere, RuleDraft, tr, trf};
 
 use super::rules::{Kept, title};
 use super::{Core, Reading, Task};
@@ -19,6 +19,19 @@ impl Core {
     /// can be read or stopped there.
     pub(super) fn is_reached(&self, account: i64) -> bool {
         self.accounts.iter().any(|a| a.id == account)
+    }
+
+    /// Whether something can still come of a rule at the broker. In an account of other keys nobody
+    /// reads that it is over, so its last day has to tell.
+    pub(super) fn may_order(&self, account: i64, draft: &RuleDraft) -> bool {
+        let today = trading_date(draft.symbol.country(), self.now());
+        self.is_reached(account) || !is_over(draft, today)
+    }
+
+    /// Real rules that can still order, as far as anybody knows.
+    pub(super) fn open_rules(&self) -> impl Iterator<Item = &Kept> {
+        let open = self.kept.iter().filter(|k| k.is_open());
+        open.filter(|k| self.may_order(k.account, &k.rule.draft))
     }
 
     /// Where something is that the screen doesn't show, for after its name.
@@ -128,12 +141,7 @@ impl Core {
         let now = self.now();
         let count = |label: Option<&String>, is_it: &dyn Fn(i64) -> bool| {
             let orders = self.journal.open_orders(now).filter(|e| is_it(e.account));
-            let rules = self.kept.iter().filter(|k| is_it(k.account) && k.is_open());
-            // Nobody reads there that it is over.
-            let rules = rules.filter(|k| {
-                let draft = &k.rule.draft;
-                label.is_some() || !is_over(draft, trading_date(draft.symbol.country(), now))
-            });
+            let rules = self.open_rules().filter(|k| is_it(k.account));
             Elsewhere {
                 account: label.cloned(),
                 orders: orders.count(),

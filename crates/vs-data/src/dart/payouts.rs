@@ -1,11 +1,13 @@
 //! What a Korean company has decided to pay, from its announcements at the exchange.
 
+use std::cell::Cell;
+
 use chrono::{Duration, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use vs_core::{Origin, Payout, Payouts, Symbol};
 
-use super::{Dart, Item, Trouble, number};
+use super::{Dart, Item, Trouble, is_preferred, number};
 
 /// So far back the announcements are read. Before that there are the sums of the years.
 const DAYS: i64 = 3 * 366;
@@ -94,7 +96,8 @@ fn payouts(
 }
 
 impl Dart<'_> {
-    /// `kept` looks up what an announcement says, or reads and keeps it.
+    /// `kept` looks up what an announcement says, or reads and keeps it. Returns whether all
+    /// of them could be asked for, too.
     pub fn payouts(
         &self,
         company: &str,
@@ -102,7 +105,7 @@ impl Dart<'_> {
         today: NaiveDate,
         splits: &[(i32, Decimal)],
         kept: impl Fn(&str, &dyn Fn() -> Option<Decision>) -> Option<Decision>,
-    ) -> Result<Payouts, Trouble> {
+    ) -> Result<(Payouts, bool), Trouble> {
         use chrono::Datelike;
         const PAGES: usize = 8;
         const SIZE: usize = 100;
@@ -128,9 +131,16 @@ impl Dart<'_> {
         found.sort_by(|a, b| b.rcept_no.cmp(&a.rcept_no));
         let filed = |item: &Item| NaiveDate::parse_from_str(&item.rcept_dt, "%Y%m%d").ok();
         let mut all = Vec::new();
+        let is_whole = Cell::new(true);
         for (i, item) in found.iter().enumerate() {
             let number = &item.rcept_no;
-            let ask = || read(&self.document(number, 20_000).ok()?);
+            let ask = || match self.document(number, 20_000) {
+                Ok(page) => read(&page),
+                Err(trouble) => {
+                    is_whole.set(trouble == Trouble::Empty);
+                    None
+                }
+            };
             match (i < MOST).then(|| kept(number, &ask)).flatten() {
                 Some(decision) => all.push(decision),
                 // Nothing before it is known for sure.
@@ -144,17 +154,16 @@ impl Dart<'_> {
             let of = splits.iter().find(|(year, _)| *year == day.year());
             of.map_or(Decimal::ONE, |(_, by)| *by)
         };
-        // Those that end in 0 are the ordinary ones.
-        let is_preferred = !symbol.as_str().ends_with('0');
-        let mut paid = payouts(&all, is_preferred, split);
+        let mut paid = payouts(&all, is_preferred(symbol), split);
         paid.retain(|p| p.day >= since);
-        Ok(Payouts {
+        let found = Payouts {
             symbol: symbol.clone(),
             since,
             paid,
             source: "OpenDART".into(),
             origin: Origin::Live,
-        })
+        };
+        Ok((found, is_whole.get()))
     }
 }
 

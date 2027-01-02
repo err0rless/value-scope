@@ -2,7 +2,7 @@
 
 use vs_core::{Decimal, Metric, MetricGroup, Range, Unit, is_english, tr, trf};
 
-use super::{UNKNOWN, grouped, growth, percent, plain, sign, times, with_unit};
+use super::{UNKNOWN, grouped, growth, percent, percent_of, plain, sign, times, with_unit};
 
 const HUNDRED_MILLION: i64 = 100_000_000;
 const BILLION: i64 = 1_000_000_000;
@@ -74,7 +74,7 @@ pub fn limit(metric: Metric, value: f64) -> String {
         }
         Unit::Won => won(value, HUNDRED_MILLION.into()) + "원",
         Unit::Times => plain(value) + tr!("배"),
-        Unit::Percent => plain(value * Decimal::ONE_HUNDRED) + "%",
+        Unit::Percent => plain(percent_of(value)) + "%",
     }
 }
 
@@ -205,6 +205,26 @@ mod tests {
             for stop in metric.stops() {
                 let read = parse(metric, &typed(metric, Some(*stop))).unwrap();
                 assert!((read - stop).abs() <= stop.abs() * 1e-9, "{metric:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_may_be_larger_than_anything() {
+        let nines = "9".repeat(29);
+        for metric in Metric::ALL {
+            for text in [&nines, "1e30", "-1e30", "1e308"] {
+                let limit = parse(metric, text);
+                let range = Range {
+                    least: limit,
+                    most: limit,
+                };
+                assert!(
+                    self::range(metric, range).contains('–'),
+                    "{metric:?} {text}"
+                );
+                assert!(!typed(metric, limit).is_empty(), "{metric:?} {text}");
+                assert_ne!(value(metric, limit), UNKNOWN, "{metric:?} {text}");
             }
         }
     }

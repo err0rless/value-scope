@@ -8,9 +8,9 @@ use eframe::egui::{
     WidgetType, pos2, vec2,
 };
 use vs_core::{
-    AiJob, AiTask, Command, Country, Decimal, Figures, Flow, Fundamentals, Interval, MarketHours,
-    News, OrderPrice, Origin, Phrase, Quote, RuleState, Session, Side, Store, Symbol, TradeMode,
-    Trigger, phrase, tr, trf,
+    AiJob, AiTask, Command, Country, Currency, Decimal, Figures, Flow, Fundamentals, Interval,
+    MarketHours, News, OrderPrice, Origin, Phrase, Quote, RuleState, Session, Side, Store, Symbol,
+    TradeMode, Trigger, phrase, tr, trf,
 };
 
 use super::ai::{self, Ask, Place};
@@ -390,6 +390,27 @@ pub(super) fn session_text(hours: &MarketHours, now: vs_core::Time) -> String {
         Session::Closed => trf!("{name} · {day}{time}에 열림"),
         _ => trf!("{name} {day}{time}까지"),
     }
+}
+
+/// The price of a stock at the end of a row, and below it how much it has changed. Returns the
+/// place of the price.
+pub(super) fn paint_price(
+    ui: &Ui,
+    [first, second]: [Pos2; 2],
+    (currency, price): (Currency, Option<Decimal>),
+    rate: Option<Decimal>,
+    [size, least]: [f32; 2],
+    room: f32,
+) -> Rect {
+    let end = Align2::RIGHT_CENTER;
+    if let Some(rate) = rate {
+        let text = format::percent_fine(rate.abs());
+        let trend = Trend::of(rate.round_dp(4));
+        paint_fitted_change(ui, second, end, &text, trend, [13.5, 10.0], room);
+    }
+    let price = price.map_or(format::UNKNOWN.into(), |p| format::money(currency, p));
+    let price = text::fitted_number(ui, &price, theme::semibold, size, least, room);
+    text::put(ui.painter(), first, end, price, theme::text())
 }
 
 // --- The chart ----------------------------------------------------------------
@@ -937,7 +958,10 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
             }
             None => {
                 let latest = values.iter().rev().take(5).flatten();
-                (tr!("최근 5일").into(), latest.copied().reduce(|a, b| a + b))
+                (
+                    tr!("최근 5일").into(),
+                    latest.copied().reduce(Decimal::saturating_add),
+                )
             }
         };
         let right = Align2::RIGHT_CENTER;

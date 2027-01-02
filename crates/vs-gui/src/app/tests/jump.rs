@@ -166,7 +166,7 @@ fn the_key_means_that_only_where_it_leads_somewhere() {
         "trade NVDA",
         "page 시장; click 종목 찾기; rest",
         // A fund has no figures of its own.
-        "pays NVDA 5 3; detail NVDA",
+        "detail NVDA; pays NVDA 5 3; rest",
         // Something is open that has the keys for itself.
         "detail NVDA; key ctrl+K; rest",
         "detail NVDA; key ctrl+J; rest",

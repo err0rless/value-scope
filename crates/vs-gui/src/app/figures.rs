@@ -428,7 +428,7 @@ fn growth(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>) {
 struct Steps {
     quarter: Option<Step>,
     year: Option<Step>,
-    years: Option<(Step, usize)>,
+    years: Option<(Step, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -531,7 +531,7 @@ pub(super) fn text_of(f: &Fundamentals, kind: Kind) -> String {
     }
 }
 
-fn color_of(text: &str) -> Color32 {
+pub(super) fn color_of(text: &str) -> Color32 {
     match text {
         format::UNKNOWN => theme::muted(),
         _ => theme::text(),
@@ -547,7 +547,7 @@ fn in_sentence(name: &str) -> String {
 }
 
 /// What screen readers say.
-fn spoken(text: &str) -> &str {
+pub(super) fn spoken(text: &str) -> &str {
     match text {
         format::UNKNOWN => tr!("알 수 없음"),
         text => text,
@@ -632,12 +632,12 @@ fn explain_growth(ui: &mut Ui, f: &Fundamentals, growth: Growth, steps: &Steps) 
         (
             tr!("최근 연도"),
             steps.get(Column::Year),
-            tr!("두 사업연도의 실적이 있어야 합니다."),
+            tr!("1년 전과 견줄 실적이 없습니다."),
         ),
         (
             &*average,
             steps.get(Column::Years),
-            tr!("세 사업연도의 실적이 있어야 합니다."),
+            tr!("2년 이상 전과 견줄 실적이 없습니다."),
         ),
     ];
     let sum = |value: Option<Decimal>| {

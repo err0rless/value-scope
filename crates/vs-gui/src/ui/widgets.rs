@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, EventFilter, FontId, Galley,
-    Id, Key, Layout, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind,
-    TextEdit, Ui, Vec2, WidgetInfo, WidgetType, emath::GuiRounding, layers::ShapeIdx, lerp, pos2,
-    vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, FontId,
+    Galley, Id, Key, Layout, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Shape, Stroke,
+    StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, emath::GuiRounding, layers::ShapeIdx,
+    lerp, pos2, vec2,
 };
 use vs_core::{Decimal, tr};
 
@@ -1163,7 +1163,12 @@ pub fn slide_to_confirm(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> b
     }
     if enabled {
         let steps = arrows(ui, id, [true, false]).x;
-        if steps != 0.0 {
+        // Something may lie on the keyboard, so a key that is held down counts only once.
+        let is_held = ui.input(|i| {
+            let is_repeat = |event: &Event| matches!(event, Event::Key { repeat: true, .. });
+            i.events.iter().any(is_repeat)
+        });
+        if steps != 0.0 && !is_held {
             way = (way + steps / PRESSES).clamp(0.0, 1.0);
             is_done = way >= 0.97;
         }
@@ -1272,9 +1277,13 @@ fn glow(ctx: &Context) -> Option<f32> {
 /// it doesn't look like something that stays empty.
 pub fn skeleton(ui: &Ui, left: Pos2, width: f32, height: f32) {
     let rect = Align2::LEFT_CENTER.anchor_size(left, vec2(width, height));
+    // The light would ask for one frame after the other, and nobody could see it.
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     ui.painter()
         .rect_filled(rect, CornerRadius::from(height / 2.0), theme::fill());
-    let Some(at) = glow(ui.ctx()).filter(|_| ui.is_rect_visible(rect)) else {
+    let Some(at) = glow(ui.ctx()) else {
         return;
     };
     let reach = (0.3 * width).max(24.0);

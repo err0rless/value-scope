@@ -216,11 +216,7 @@ fn hero(
     };
     let mut currency = |ui: &mut Ui, place: Rect| {
         if portfolio.usd_krw.is_some() {
-            let choices = [
-                Choice::new(false, tr!("원화")).named(tr!("원화로 보기")),
-                Choice::new(true, tr!("달러")).named(tr!("달러로 보기")),
-            ];
-            words(ui, "currency", (place, Align::Max), in_dollars, &choices);
+            account::choose_currency(ui, place, in_dollars);
         }
     };
     let around = match found {
@@ -408,7 +404,7 @@ fn expected(ui: &mut Ui, store: &Store, grid: &Grid, sums: &Sums) {
             continue;
         }
         let rate = share(portfolio, all.sum, part).filter(|_| all.known > 0);
-        figures::fact(ui, low, name, rate.map(percent), what);
+        figures::fact(ui, low, name, rate.map(format::dividend_yield), what);
     }
     ui.add_space((bottom - ui.cursor().top()).max(0.0));
 }
@@ -639,11 +635,4 @@ fn head(ui: &mut Ui, right: Pos2, name: &str, what: &str) {
         galley,
         theme::muted(),
     );
-}
-
-fn percent(rate: Decimal) -> String {
-    match rate.is_zero() {
-        true => "0%".into(),
-        false => format::percent_fine(rate),
-    }
 }

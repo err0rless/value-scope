@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use vs_core::{Event, Received, Symbol, sample, tr};
 
-use super::market::{is_askable, or_none};
+use super::market::{is_askable, read_listings};
 use super::{Core, Phase};
 use crate::client::{Call, Client};
 use crate::failure::Failure;
@@ -76,15 +76,11 @@ impl Core {
                 // What has been sold has a name, too. Without it there is still the symbol.
                 let symbols = found.iter().filter_map(|r| r.symbol.as_ref());
                 let new = symbols.filter(|s| is_askable(s) && !listed.contains(s));
-                let new: BTreeSet<&str> = new.map(Symbol::as_str).collect();
-                let new: Vec<&str> = new.into_iter().collect();
+                let new: BTreeSet<Symbol> = new.cloned().collect();
+                let new: Vec<Symbol> = new.into_iter().collect();
                 let mut listings = Vec::new();
                 for some in new.chunks(100) {
-                    let call = Call::get(Group::Stock, "/api/v1/stocks");
-                    let call = call.with("symbols", some.join(","));
-                    if let Ok(Some(result)) = or_none(client.read(&call)) {
-                        listings.extend(wire::listings(&result));
-                    }
+                    listings.extend(read_listings(client, some).unwrap_or_default());
                 }
                 Ok((found, listings))
             },

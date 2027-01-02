@@ -17,7 +17,7 @@ use vs_core::{
 
 use crate::census::Measured;
 use crate::ciks::known;
-use crate::dart::{Dart, Trouble};
+use crate::dart::{self, Dart, Trouble};
 use crate::document;
 use crate::http::{Failure, Http, agent};
 use crate::newsroom::now;
@@ -29,7 +29,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
 const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Goes up when more is made of the reports, as what was kept lacks it.
-const REPORTS: u32 = 5;
+const REPORTS: u32 = 6;
 const FOREVER: Duration = Duration::MAX;
 const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
@@ -55,6 +55,12 @@ const NO_PAY_KEY: Phrase = phrase!(
 );
 const NO_PAY: Phrase = phrase!("Tiingo에 이 종목의 배당 기록이 없습니다.",);
 const OFFLINE: Phrase = phrase!("인터넷에 연결할 수 없습니다.");
+
+const NOT_THERE: Failure = Failure::Status(404);
+
+/// The two kinds of shares of Berkshire Hathaway. One of the first can be changed into 1,500
+/// of the second.
+pub const BERKSHIRE: [&str; 2] = ["BRK.A", "BRK.B"];
 
 /// Files that can be thrown away at any time.
 #[derive(Clone)]
@@ -182,6 +188,8 @@ struct Desk<'a> {
     kept: Kept,
     cache: Cache,
     stocks: HashMap<Symbol, Stock>,
+    /// How many shares there are of each kind, where a company has two.
+    classes: HashMap<Symbol, Decimal>,
     quotes: HashMap<Symbol, Quote>,
     open: Option<Symbol>,
     /// The codes of OpenDART for Korean stocks.
@@ -211,6 +219,8 @@ struct American {
     filings: Vec<Filing>,
     reports: Vec<sec::Report>,
     releases: Vec<sec::Release>,
+    /// What it filed under its number before could not be had.
+    is_behind: bool,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +232,11 @@ struct Listed {
 /// Whether there is nothing newer to get.
 fn is_whole(found: &Result<Statements, String>) -> bool {
     found.as_ref().is_ok_and(|s| !s.is_behind)
+}
+
+/// Whether nobody has to ask again yet. What failed or lacks something may work soon.
+fn is_fresh(at: Instant, is_whole: bool) -> bool {
+    at.elapsed() < if is_whole { STATEMENTS_LAST } else { HOUR / 6 }
 }
 
 pub fn trouble(source: &str, failure: &Failure) -> String {
@@ -247,6 +262,7 @@ impl<'a> Desk<'a> {
             cache: Cache::new(&dir),
             settings,
             stocks: HashMap::new(),
+            classes: HashMap::new(),
             quotes: HashMap::new(),
             open: None,
             companies: None,
@@ -272,15 +288,49 @@ impl Desk<'_> {
         self.tell(Event::Link(source, link));
     }
 
+    fn tell_contact(&self) {
+        self.tell(Event::SecContact(!self.kept.sec_contact.is_empty()));
+    }
+
+    /// Without a price nobody knows, and made-up figures may not look real.
     fn is_sample(&self, symbol: &Symbol) -> bool {
-        self.quotes
-            .get(symbol)
-            .is_none_or(|q| q.origin == Origin::Sample)
+        let quote = self.quotes.get(symbol);
+        quote.is_some_and(|quote| quote.origin == Origin::Sample)
+    }
+
+    fn is_fund(&self, symbol: &Symbol) -> bool {
+        self.stocks.get(symbol).is_some_and(|stock| stock.is_etf)
+    }
+
+    /// How many shares the broker counts for the whole company, as many as if all were of this
+    /// kind. `None` of preferred ones, which are only a small part of it.
+    fn shares_of(&self, symbol: &Symbol) -> Option<Decimal> {
+        let of = |symbol: &Symbol| {
+            let known = self.stocks.get(symbol).and_then(|s| s.shares_outstanding);
+            known.or_else(|| self.classes.get(symbol).copied())
+        };
+        if dart::is_preferred(symbol) {
+            return None;
+        }
+        if !BERKSHIRE.contains(&symbol.as_str()) {
+            return of(symbol);
+        }
+        let [first, second] = BERKSHIRE.map(Symbol::new);
+        let each = Decimal::from(1_500);
+        let all = of(&first)?.checked_mul(each)?.checked_add(of(&second)?)?;
+        match *symbol == first {
+            true => all.checked_div(each),
+            false => Some(all),
+        }
     }
 
     fn take(&mut self, input: Input) {
         match input {
             Input::Command(Command::Open(symbol)) => {
+                // The free plan of Tiingo allows no file of it, and no memory of what isn't
+                // looked at.
+                self.funds
+                    .retain(|known, (_, found)| *known == symbol || found.is_err());
                 self.open = Some(symbol);
                 self.shown = None;
             }
@@ -309,41 +359,17 @@ impl Desk<'_> {
                 self.owned = owned;
                 self.tell(Event::Yearly(self.yearly.clone()));
             }
-            Input::Command(Command::SaveDartKey(key)) => self.save_key(key),
-            Input::Command(Command::DeleteDartKey) => {
-                match (self.settings.keep_key)(Source::Dart, None) {
-                    Ok(()) => {
-                        self.settings.dart_key = None;
-                        self.link(Source::Dart, Link::Missing);
-                        self.forget_korean();
-                    }
-                    Err(detail) => self.tell(Event::Message {
-                        tone: Tone::Problem,
-                        title: tr!("OpenDART 인증키를 삭제하지 못함").into(),
-                        detail,
-                    }),
-                }
-            }
-            Input::Command(Command::SaveFundKey(key)) => self.save_fund_key(key),
-            Input::Command(Command::DeleteFundKey) => {
-                match (self.settings.keep_key)(Source::Tiingo, None) {
-                    Ok(()) => {
-                        self.settings.fund_key = None;
-                        self.link(Source::Tiingo, Link::Missing);
-                        self.forget_funds();
-                    }
-                    Err(detail) => self.tell(Event::Message {
-                        tone: Tone::Problem,
-                        title: tr!("Tiingo 토큰을 삭제하지 못함").into(),
-                        detail,
-                    }),
-                }
-            }
+            Input::Command(Command::SaveDartKey(key)) => self.save_key(Source::Dart, key),
+            Input::Command(Command::DeleteDartKey) => self.delete_key(Source::Dart),
+            Input::Command(Command::SaveFundKey(key)) => self.save_key(Source::Tiingo, key),
+            Input::Command(Command::DeleteFundKey) => self.delete_key(Source::Tiingo),
             Input::Command(Command::SetSecContact(contact)) => {
                 self.kept.sec_contact = contact.trim().to_owned();
                 write(&self.settings.dir.join("research.json"), &self.kept);
-                self.statements.retain(|_, (_, found)| is_whole(found));
-                self.shown = None;
+                self.tell_contact();
+                // The SEC tells more to those who say how to reach them.
+                self.american.clear();
+                self.forget(Country::Us);
             }
             Input::Read(filing, most, answer) => {
                 // The one who asked may have given up.
@@ -351,6 +377,14 @@ impl Desk<'_> {
             }
             Input::Seen(Event::Stock(stock)) => {
                 self.stocks.insert(stock.symbol.clone(), stock);
+            }
+            Input::Seen(Event::Listed(all, _)) => {
+                let known = all.into_iter().filter_map(|s| Some((s.symbol, s.shares?)));
+                let known = known.collect();
+                if self.classes != known {
+                    self.classes = known;
+                    self.shown = None;
+                }
             }
             Input::Seen(Event::Quote(quote)) => {
                 let (symbol, origin) = (quote.symbol.clone(), quote.origin);
@@ -372,10 +406,12 @@ impl Desk<'_> {
         }
     }
 
-    fn forget_korean(&mut self) {
-        self.statements.retain(|s, _| s.country() != Country::Kr);
-        self.filings.retain(|s, _| s.country() != Country::Kr);
+    /// What a country told may be more from now on.
+    fn forget(&mut self, country: Country) {
+        self.statements.retain(|s, _| s.country() != country);
+        self.filings.retain(|s, _| s.country() != country);
         self.shown = None;
+        self.pay_again();
     }
 
     fn forget_funds(&mut self) {
@@ -392,29 +428,82 @@ impl Desk<'_> {
         }
     }
 
-    fn save_fund_key(&mut self, key: Secret) {
+    fn take_key(&mut self, source: Source, key: Option<Secret>) {
+        if source == Source::Tiingo {
+            self.settings.fund_key = key;
+            self.forget_funds();
+        } else {
+            self.settings.dart_key = key;
+            self.forget(Country::Kr);
+        }
+    }
+
+    /// Connected if a key works.
+    fn try_key(&self, source: Source, key: &Secret) -> Link {
+        self.link(source, Link::Connecting);
+        let found = if source == Source::Tiingo {
+            match fund::check(&self.http, key) {
+                Err(fund::Trouble::Key(why) | fund::Trouble::Other(why)) => Err(why),
+                _ => Ok(()),
+            }
+        } else {
+            let (http, agent) = (&self.http, &agent(""));
+            match (Dart { http, key, agent }).check() {
+                Err(Trouble::Key(why) | Trouble::Other(why)) => Err(why),
+                _ => Ok(()),
+            }
+        };
+        found.map_or_else(Link::Failed, |()| Link::Connected)
+    }
+
+    fn save_key(&mut self, source: Source, key: Secret) {
         let key = Secret(key.0.trim().to_owned());
-        if !fund::is_plausible(&key) {
-            let why = tr!("Tiingo 토큰은 영문과 숫자로만 되어 있습니다.");
-            return self.link(Source::Tiingo, Link::Failed(why.into()));
+        let (is_plausible, form, unsaved) = match source {
+            Source::Tiingo => (
+                fund::is_plausible(&key),
+                tr!("Tiingo 토큰은 영문과 숫자로만 되어 있습니다."),
+                tr!("Tiingo 토큰을 저장하지 못함"),
+            ),
+            _ => (
+                dart::is_plausible(&key),
+                tr!("OpenDART 인증키는 영문과 숫자 40자리입니다."),
+                tr!("OpenDART 인증키를 저장하지 못함"),
+            ),
+        };
+        if !is_plausible {
+            return self.link(source, Link::Failed(form.into()));
         }
-        self.link(Source::Tiingo, Link::Connecting);
-        if let Err(fund::Trouble::Key(why) | fund::Trouble::Other(why)) =
-            fund::check(&self.http, &key)
-        {
-            return self.link(Source::Tiingo, Link::Failed(why));
+        let link = self.try_key(source, &key);
+        if link == Link::Connected {
+            if let Err(detail) = (self.settings.keep_key)(source, Some(&key)) {
+                // It works until the app closes.
+                self.tell(Event::Message {
+                    tone: Tone::Problem,
+                    title: unsaved.into(),
+                    detail,
+                });
+            }
+            self.take_key(source, Some(key));
         }
-        if let Err(detail) = (self.settings.keep_key)(Source::Tiingo, Some(&key)) {
-            // It works until the app closes.
-            self.tell(Event::Message {
+        self.link(source, link);
+    }
+
+    fn delete_key(&mut self, source: Source) {
+        match (self.settings.keep_key)(source, None) {
+            Ok(()) => {
+                self.take_key(source, None);
+                self.link(source, Link::Missing);
+            }
+            Err(detail) => self.tell(Event::Message {
                 tone: Tone::Problem,
-                title: tr!("Tiingo 토큰을 저장하지 못함").into(),
+                title: match source {
+                    Source::Tiingo => tr!("Tiingo 토큰을 삭제하지 못함"),
+                    _ => tr!("OpenDART 인증키를 삭제하지 못함"),
+                }
+                .into(),
                 detail,
-            });
+            }),
         }
-        self.settings.fund_key = Some(key);
-        self.link(Source::Tiingo, Link::Connected);
-        self.forget_funds();
     }
 
     fn load_fund(&self, symbol: &Symbol) -> Result<Payouts, String> {
@@ -427,6 +516,10 @@ impl Desk<'_> {
 
     /// `missing` says what to do without a token, and `none` that there is nothing.
     fn ask_tiingo(&self, symbol: &Symbol, missing: &str, none: &str) -> Result<Payouts, String> {
+        // Stocks from China have tickers of six digits there, like those from Korea here.
+        if symbol.country() != Country::Us {
+            return Err(none.into());
+        }
         let key = self.settings.fund_key.as_ref().ok_or(missing)?;
         match fund::load(&self.http, key, symbol, now().date_naive()) {
             Ok(fund) => {
@@ -443,18 +536,8 @@ impl Desk<'_> {
     }
 
     fn show_fund(&mut self, symbol: &Symbol) {
-        let is_fresh = |(at, found): &(Instant, Result<Payouts, String>)| {
-            at.elapsed()
-                < if found.is_ok() {
-                    STATEMENTS_LAST
-                } else {
-                    HOUR / 6
-                }
-        };
-        // The free plan of Tiingo allows no file of it, and no memory of what isn't looked at.
-        self.funds
-            .retain(|known, (_, found)| known == symbol || found.is_err());
-        if !self.funds.get(symbol).is_some_and(is_fresh) {
+        let known = self.funds.get(symbol);
+        if !known.is_some_and(|(at, found)| is_fresh(*at, found.is_ok())) {
             let found = self.load_fund(symbol);
             self.funds.insert(symbol.clone(), (Instant::now(), found));
         }
@@ -462,36 +545,6 @@ impl Desk<'_> {
             Ok(fund) => Event::Fund(Box::new(fund.clone())),
             Err(why) => Event::NoFundamentals(symbol.clone(), why.clone()),
         });
-    }
-
-    fn save_key(&mut self, key: Secret) {
-        let key = Secret(key.0.trim().to_owned());
-        // The key goes into an address, so nothing else may be in it.
-        let is_plausible = key.0.len() == 40 && key.0.bytes().all(|b| b.is_ascii_alphanumeric());
-        if !is_plausible {
-            let why = tr!("OpenDART 인증키는 영문과 숫자 40자리입니다.");
-            return self.link(Source::Dart, Link::Failed(why.into()));
-        }
-        self.link(Source::Dart, Link::Connecting);
-        let dart = Dart {
-            http: &self.http,
-            key: &key,
-            agent: &agent(""),
-        };
-        if let Err(Trouble::Key(why) | Trouble::Other(why)) = dart.check() {
-            return self.link(Source::Dart, Link::Failed(why));
-        }
-        if let Err(why) = (self.settings.keep_key)(Source::Dart, Some(&key)) {
-            // It works until the app closes.
-            self.tell(Event::Message {
-                tone: Tone::Problem,
-                title: tr!("OpenDART 인증키를 저장하지 못함").into(),
-                detail: why,
-            });
-        }
-        self.settings.dart_key = Some(key);
-        self.link(Source::Dart, Link::Connected);
-        self.forget_korean();
     }
 
     /// What DART does with the stock. A problem with the key shows in the settings.
@@ -549,7 +602,7 @@ impl Desk<'_> {
         }
     }
 
-    fn ask_sec<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    fn ask_sec<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
         let url = format!("https://data.sec.gov/{path}");
         let found = self.http.get(&url, &agent(&self.kept.sec_contact));
         let found = found.and_then(|b| serde_json::from_slice(&b).map_err(|_| Failure::Malformed));
@@ -559,7 +612,7 @@ impl Desk<'_> {
             Err(Failure::Status(404)) => {}
             Err(failure) => self.link(Source::Sec, Link::Failed(trouble("SEC", failure))),
         }
-        found.map_err(|f| trouble("SEC", &f))
+        found
     }
 
     /// The number of a company, and what it filed lately.
@@ -571,14 +624,17 @@ impl Desk<'_> {
         }
         let today = now().date_naive();
         let ask = |cik: u32| -> Result<sec::Submissions, String> {
-            self.ask_sec(&format!("submissions/CIK{cik:010}.json"))
+            let found = self.ask_sec(&format!("submissions/CIK{cik:010}.json"));
+            found.map_err(|failure| trouble("SEC", &failure))
         };
         let (cik, old) = self.cik(symbol)?;
         let found = ask(cik)?;
         if !found.is_of(symbol) {
             return Err(NO_CIK.into());
         }
-        let before = old.and_then(|old| Some((old, ask(old).ok()?)));
+        let before = old.map(|old| (old, ask(old)));
+        let is_behind = matches!(before, Some((_, Err(_))));
+        let before = before.and_then(|(old, before)| Some((old, before.ok()?)));
         let before = before.filter(|(_, before)| found.follows(before, today));
         let mut company = American {
             cik,
@@ -586,6 +642,7 @@ impl Desk<'_> {
             reports: found.reports(cik),
             releases: found.releases(cik, today),
             filings: sec::filings(found, symbol, cik),
+            is_behind,
         };
         if let Some((old, before)) = before {
             let is_new = |r: &sec::Report| company.reports.iter().all(|other| other.end != r.end);
@@ -609,21 +666,23 @@ impl Desk<'_> {
             before,
             reports,
             releases,
+            mut is_behind,
             ..
         } = self.american(symbol)?;
-        let ask = |cik: u32| -> Result<sec::Facts, String> {
+        let ask = |cik: u32| -> Result<sec::Facts, Failure> {
             self.ask_sec(&format!("api/xbrl/companyfacts/CIK{cik:010}.json"))
         };
+        let told = |failure| trouble("SEC", &failure);
         let facts = ask(cik);
         let mut facts = match before.map(ask) {
             // A new company may not have told any figures yet.
-            Some(before) if facts.is_err() => before?,
+            Some(before) if matches!(facts, Err(NOT_THERE)) => before.map_err(told)?,
             Some(before) => {
-                let mut facts = facts?;
-                facts.follow(before?);
+                let mut facts = facts.map_err(told)?;
+                facts.follow(before.map_err(told)?);
                 facts
             }
-            None => facts?,
+            None => facts.map_err(told)?,
         };
         let mut unread = None;
         for report in facts.missing(&reports) {
@@ -640,16 +699,19 @@ impl Desk<'_> {
         // what they publish.
         let is_abroad = annual.is_some_and(|r| r.form != "10-K");
         let is_old = |end: NaiveDate| (now().date_naive() - end).num_days() > 110;
-        if is_abroad && statements.as_of.is_none_or(is_old) && !self.kept.sec_contact.is_empty() {
-            let pages = self.pages(releases, &currency);
+        let has_contact = !self.kept.sec_contact.is_empty();
+        if is_abroad && statements.as_of.is_none_or(is_old) && has_contact {
+            let (pages, is_whole) = self.pages(releases, &currency);
             statements = sec::statements(facts, symbol, &pages)?.0;
+            is_behind |= !is_whole;
         }
         // Only those from abroad file this form, and only their stocks may be receipts.
         if let Some(report) = annual.filter(|r| r.form == "20-F") {
             let told = told.or_else(|| sec::known_receipt(symbol));
             let told = told.or_else(|| {
-                let file = self.sec_document(&report.url).ok()?;
-                sec::receipt(&String::from_utf8_lossy(&file))
+                let file = has_contact.then(|| self.sec_page(&report.url))?;
+                is_behind |= file.as_ref().is_err_and(|failure| *failure != NOT_THERE);
+                sec::receipt(&String::from_utf8_lossy(&file.ok()?))
             });
             statements = statements.per_receipt(told);
         }
@@ -658,12 +720,15 @@ impl Desk<'_> {
             let why = trf!("{currency} 환율을 받지 못해 지표를 계산하지 못했습니다.");
             statements = statements.into_dollars(&currency, &worth.map_err(|_| why)?);
         }
+        if is_behind {
+            statements.lack();
+        }
         if let Some(end) = unread {
             let day = end.format(tr!("%Y년 %-m월"));
-            let help = if self.kept.sec_contact.is_empty() {
-                tr!(" 설정에서 SEC 연락처를 입력하면 보고서에서 직접 읽습니다.")
-            } else {
+            let help = if has_contact {
                 ""
+            } else {
+                tr!(" 설정에서 SEC 연락처를 입력하면 보고서에서 직접 읽습니다.")
             };
             let note = trf!("{day}까지의 보고서가 나왔지만 수치를 읽지 못했습니다.{help}");
             statements.notes.insert(0, note);
@@ -672,22 +737,30 @@ impl Desk<'_> {
         Ok(statements)
     }
 
-    /// What the releases of a company tell of its quarters, newest first.
-    fn pages(&self, releases: Vec<sec::Release>, currency: &str) -> Vec<Vec<Told>> {
+    /// What the releases of a company tell of its quarters, newest first, and whether all of
+    /// them could be asked for.
+    fn pages(&self, releases: Vec<sec::Release>, currency: &str) -> (Vec<Vec<Told>>, bool) {
         /// Two years of quarters, as each release sets them against the year before.
         const ENOUGH: usize = 8;
         /// Most companies publish much else. What has been read once is kept.
         const MOST: usize = 40;
         let mut all: Vec<(NaiveDate, Vec<Told>)> = Vec::new();
         let mut quarters = HashSet::new();
-        let mut asked = 0;
+        let (mut asked, mut is_whole) = (0, true);
         for release in releases {
             let name = format!("sec-told-{}-{}", quarterly::VERSION, release.number);
             let told = self.cache.get::<Vec<Told>>(&name, FOREVER).or_else(|| {
+                // After a failure the others would take long and fail, too.
+                if asked >= MOST || !is_whole {
+                    return None;
+                }
                 asked += 1;
-                let told = (asked <= MOST).then(|| self.release(&release, currency))??;
-                self.cache.put(&name, &told);
-                Some(told)
+                let told = self.release(&release, currency);
+                match &told {
+                    Some(told) => self.cache.put(&name, told),
+                    None => is_whole = false,
+                }
+                told
             });
             let Some(told) = told.filter(|told| !told.is_empty()) else {
                 continue;
@@ -700,18 +773,18 @@ impl Desk<'_> {
             }
         }
         all.sort_by_key(|(filed, _)| Reverse(*filed));
-        all.into_iter().map(|(_, told)| told).collect()
+        let told = all.into_iter().map(|(_, told)| told).collect();
+        (told, is_whole)
     }
 
     /// None if it could not be asked for.
     fn release(&self, release: &sec::Release, currency: &str) -> Option<Vec<Told>> {
         /// A release has an appendix or two.
         const MOST: usize = 4;
-        let get = |file: &str| {
-            // The SEC wants to be asked ten times a second at most.
-            std::thread::sleep(Duration::from_millis(60));
-            self.sec_document(&format!("{}/{file}", release.folder))
-                .ok()
+        let get = |file: &str| match self.sec_page(&format!("{}/{file}", release.folder)) {
+            // It won't be there the next time either.
+            Err(NOT_THERE) => Some(Vec::new()),
+            found => found.ok(),
         };
         let mut all = Vec::new();
         for name in document::pages(&get("index.json")?).iter().take(MOST) {
@@ -725,17 +798,27 @@ impl Desk<'_> {
         if self.kept.sec_contact.is_empty() {
             return Err(NO_CONTACT.into());
         }
-        let found = self.http.get(url, &agent(&self.kept.sec_contact));
-        found.map_err(|f| trouble("SEC", &f))
+        self.sec_page(url).map_err(|f| trouble("SEC", &f))
+    }
+
+    fn sec_page(&self, url: &str) -> Result<Vec<u8>, Failure> {
+        self.http.get(url, &agent(&self.kept.sec_contact))
+    }
+
+    /// Where the statements of a company are kept.
+    fn file_of(&self, symbol: &Symbol) -> String {
+        // Notes and names of periods are in the language that they were made in.
+        let language = if is_english() { "-en" } else { "" };
+        let is_short = symbol.country() == Country::Us && self.kept.sec_contact.is_empty();
+        let part = if is_short { "-short" } else { "" };
+        format!("reports-{REPORTS}-{symbol}{part}{language}")
     }
 
     fn load_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
         if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
             return Err(NO_KEY.into());
         }
-        // Notes and names of periods are in the language that they were made in.
-        let language = if is_english() { "-en" } else { "" };
-        let name = format!("reports-{REPORTS}-{symbol}{language}");
+        let name = self.file_of(symbol);
         if let Some(statements) = self.cache.get(&name, STATEMENTS_LAST) {
             return Ok(statements);
         }
@@ -818,15 +901,8 @@ impl Desk<'_> {
     }
 
     fn renew_statements(&mut self, symbol: &Symbol) {
-        let is_fresh = |(at, found): &(Instant, Result<Statements, String>)| {
-            let lasts = if is_whole(found) {
-                STATEMENTS_LAST
-            } else {
-                HOUR / 6
-            };
-            at.elapsed() < lasts
-        };
-        if !self.statements.get(symbol).is_some_and(is_fresh) {
+        let known = self.statements.get(symbol);
+        if !known.is_some_and(|(at, found)| is_fresh(*at, is_whole(found))) {
             let found = self.load_statements(symbol);
             // DART gives the same figures for one company as for all.
             if let (Ok(statements), Country::Us, Some(others)) =
@@ -855,11 +931,11 @@ impl Desk<'_> {
         {
             return self.tell(Event::Fundamentals(Box::new(sample)));
         }
-        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+        if self.is_fund(symbol) {
             return self.show_fund(symbol);
         }
         self.renew_statements(symbol);
-        let shares = self.stocks.get(symbol).and_then(|s| s.shares_outstanding);
+        let shares = self.shares_of(symbol);
         match (&self.statements[symbol].1, quote) {
             (Ok(statements), Some(quote)) => {
                 let f = assess(statements, symbol, quote.price, shares);
@@ -881,7 +957,7 @@ impl Desk<'_> {
         if symbol.country() == Country::Us {
             return self.ask_tiingo(symbol, &NO_PAY_KEY, &NO_PAY);
         }
-        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+        if self.is_fund(symbol) {
             return Err(ETF.into());
         }
         let name = format!("payouts-{symbol}");
@@ -889,9 +965,11 @@ impl Desk<'_> {
             return Ok(found);
         }
         // Without the figures nobody knows of a split, and there is no other trouble.
-        let splits = self.statements_of(symbol).map_or(Vec::new(), |s| s.splits);
+        let statements = self.statements_of(symbol);
+        let knows_splits = is_whole(&statements);
+        let splits = statements.map_or(Vec::new(), |s| s.splits);
         let (cache, today) = (self.cache.clone(), now().date_naive());
-        let found = self.with_dart(symbol, |dart, code| {
+        let (found, is_whole) = self.with_dart(symbol, |dart, code| {
             dart.payouts(code, symbol, today, &splits, |number, ask| {
                 let name = format!("dart-decision-{number}");
                 cache.get(&name, FOREVER).or_else(|| {
@@ -901,7 +979,9 @@ impl Desk<'_> {
                 })
             })
         })?;
-        self.cache.put(&name, &found);
+        if is_whole && knows_splits {
+            self.cache.put(&name, &found);
+        }
         Ok(found)
     }
 
@@ -923,7 +1003,7 @@ impl Desk<'_> {
                 origin: found.origin,
             })
         };
-        if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
+        if self.is_fund(symbol) {
             if symbol.country() != Country::Us {
                 return Err(tr!("국내 ETF의 분배금은 아직 받을 곳이 없습니다.").into());
             }
@@ -935,9 +1015,8 @@ impl Desk<'_> {
         {
             return Ok(yearly);
         }
-        let shares = self.stocks.get(symbol).and_then(|s| s.shares_outstanding);
         let statements = self.statements_of(symbol)?;
-        let per_share = match yearly_of(&statements, shares) {
+        let per_share = match yearly_of(&statements, self.shares_of(symbol)) {
             Some((per_share, true)) => Some(per_share),
             // The sum that was paid is less exact, and some don't tell even that.
             other => {
@@ -990,6 +1069,16 @@ impl Desk<'_> {
                 .any(|s| !self.yearly.contains_key(s) && self.is_known(s))
     }
 
+    /// Whether the figures on screen have to be asked for again, even if the price stands still.
+    fn is_old(&self, symbol: &Symbol) -> bool {
+        let known = match self.is_fund(symbol) {
+            true => self.funds.get(symbol).map(|(at, f)| (at, f.is_ok())),
+            false => self.statements.get(symbol).map(|(at, f)| (at, is_whole(f))),
+        };
+        let is_old = known.is_some_and(|(at, is_whole)| !is_fresh(*at, is_whole));
+        is_old && !self.is_sample(symbol)
+    }
+
     /// Shows what is missing or out of date.
     fn work(&mut self) {
         let Some(symbol) = self.open.clone() else {
@@ -998,7 +1087,9 @@ impl Desk<'_> {
         let price = self.quotes.get(&symbol).map(|q| q.price);
         let shown = self.shown.as_ref().filter(|(shown, ..)| *shown == symbol);
         let is_out_of_date = match shown {
-            Some((_, at, since)) => *at != price && since.elapsed() >= RATIOS_EVERY,
+            Some((_, at, since)) => {
+                *at != price && since.elapsed() >= RATIOS_EVERY || self.is_old(&symbol)
+            }
             // The price of a stock just opened needs a moment.
             None => price.is_some(),
         };
@@ -1018,37 +1109,13 @@ impl Desk<'_> {
 pub fn run(settings: Settings, inbox: &Receiver<Input>, others: &Sender<Input>, emit: &Emit) {
     let mut desk = Desk::new(settings, emit);
     desk.others = Some(others.clone());
-    match desk.settings.dart_key.clone() {
-        Some(key) => {
-            desk.link(Source::Dart, Link::Connecting);
-            let dart = Dart {
-                http: &desk.http,
-                key: &key,
-                agent: &agent(""),
-            };
-            desk.link(
-                Source::Dart,
-                match dart.check() {
-                    Err(Trouble::Key(why) | Trouble::Other(why)) => Link::Failed(why),
-                    _ => Link::Connected,
-                },
-            );
-        }
-        None => desk.link(Source::Dart, Link::Missing),
-    }
-    match desk.settings.fund_key.clone() {
-        Some(key) => {
-            desk.link(Source::Tiingo, Link::Connecting);
-            let found = fund::check(&desk.http, &key);
-            desk.link(
-                Source::Tiingo,
-                match found {
-                    Err(fund::Trouble::Key(why) | fund::Trouble::Other(why)) => Link::Failed(why),
-                    _ => Link::Connected,
-                },
-            );
-        }
-        None => desk.link(Source::Tiingo, Link::Missing),
+    desk.tell_contact();
+    let Settings {
+        dart_key, fund_key, ..
+    } = &desk.settings;
+    for (source, key) in [(Source::Dart, dart_key), (Source::Tiingo, fund_key)] {
+        let link = key.as_ref().map(|key| desk.try_key(source, key));
+        desk.link(source, link.unwrap_or(Link::Missing));
     }
     // Any small answer shows that it can be reached.
     desk.link(Source::Sec, Link::Connecting);
@@ -1157,6 +1224,216 @@ mod tests {
     }
 
     #[test]
+    fn of_the_contact_only_that_there_is_one_is_told() {
+        let dir = std::env::temp_dir().join(format!("value-scope-contact-{}", std::process::id()));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        let emit: Emit = Arc::new(move |event| heard.lock().unwrap().push(format!("{event:?}")));
+        let settings = Settings {
+            dir: dir.clone(),
+            dart_key: None,
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
+        };
+        let mut desk = Desk::new(settings, &emit);
+        for contact in [" somebody@example.com ", " "] {
+            desk.take(Input::Command(Command::SetSecContact(contact.into())));
+        }
+        let told = told.lock().unwrap();
+        assert_eq!(*told, ["SecContact(true)", "SecContact(false)"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn settings(name: &str) -> Settings {
+        let name = format!("value-scope-{name}-{}", std::process::id());
+        Settings {
+            dir: std::env::temp_dir().join(name),
+            dart_key: None,
+            fund_key: None,
+            keep_key: Box::new(|_, _| Ok(())),
+        }
+    }
+
+    /// What is told, and who tells it.
+    fn ear() -> (Arc<Mutex<Vec<Event>>>, Emit) {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        (
+            told,
+            Arc::new(move |event| heard.lock().unwrap().push(event)),
+        )
+    }
+
+    #[test]
+    fn the_shares_of_one_kind_arent_all_of_the_company() {
+        let (_, emit) = ear();
+        let mut desk = Desk::new(settings("kinds"), &emit);
+        for (code, shares) in [("005930", 5_900), ("005935", 800), ("BRK.B", 1_300)] {
+            let symbol = Symbol::new(code);
+            desk.take(Input::Seen(Event::Stock(Stock {
+                currency: symbol.country().currency(),
+                symbol,
+                name: code.into(),
+                market: String::new(),
+                shares_outstanding: Some(shares.into()),
+                is_etf: false,
+            })));
+        }
+        let of = |desk: &Desk, code: &str| desk.shares_of(&Symbol::new(code));
+        assert_eq!(of(&desk, "005930"), Some(Decimal::from(5_900)));
+        assert_eq!(of(&desk, "005935"), None);
+        // Nobody has told how many there are of the other kind.
+        assert_eq!(of(&desk, "BRK.B"), None);
+        let all = BERKSHIRE
+            .into_iter()
+            .zip([2, 1_300])
+            .map(|(code, n)| vs_core::Listed {
+                symbol: Symbol::new(code),
+                name: code.into(),
+                market: String::new(),
+                price: Decimal::ONE,
+                shares: Some(n.into()),
+                is_depositary: false,
+            });
+        desk.take(Input::Seen(Event::Listed(all.collect(), None)));
+        assert_eq!(of(&desk, "BRK.B"), Some(Decimal::from(4_300)));
+        let first = of(&desk, "BRK.A").map(|n| n.round_dp(3));
+        assert_eq!(first, Some(Decimal::new(2_867, 3)));
+    }
+
+    #[test]
+    fn filings_are_only_made_up_next_to_a_price_that_is() {
+        let (told, emit) = ear();
+        let mut desk = Desk::new(settings("made-up"), &emit);
+        let symbol = Symbol::new("005930");
+        desk.take(Input::Command(Command::Open(symbol.clone())));
+        let count = || {
+            let told = told.lock().unwrap();
+            let last = told.iter().rev().find_map(|event| match event {
+                Event::Filings(_, filings) => Some(filings.len()),
+                _ => None,
+            });
+            last.unwrap()
+        };
+        // The price of a real stock may be on its way.
+        desk.work();
+        assert_eq!(count(), 0);
+        let quote = sample::quote(&symbol).unwrap();
+        desk.take(Input::Seen(Event::Quote(quote)));
+        desk.work();
+        assert!(count() > 0);
+    }
+
+    #[test]
+    fn what_has_failed_is_tried_again_even_if_the_price_stands_still() {
+        let (told, emit) = ear();
+        let mut desk = Desk::new(settings("again"), &emit);
+        let symbol = Symbol::new("005930");
+        desk.take(Input::Command(Command::Open(symbol.clone())));
+        let quote = Quote {
+            origin: Origin::Live,
+            ..sample::quote(&symbol).unwrap()
+        };
+        desk.take(Input::Seen(Event::Quote(quote)));
+        let count = || {
+            let told = told.lock().unwrap();
+            let failed = |event: &&Event| matches!(event, Event::NoFundamentals(..));
+            told.iter().filter(failed).count()
+        };
+        desk.work();
+        desk.work();
+        assert_eq!(count(), 1);
+        // A computer that has just started knows no time before.
+        let Some(before) = Instant::now().checked_sub(HOUR / 5) else {
+            return;
+        };
+        desk.statements.get_mut(&symbol).unwrap().0 = before;
+        desk.work();
+        desk.work();
+        assert_eq!(count(), 2);
+    }
+
+    #[test]
+    fn a_contact_opens_more_of_american_companies_at_once() {
+        let (_, emit) = ear();
+        let mut desk = Desk::new(settings("more"), &emit);
+        let (american, korean) = (Symbol::new("TSM"), Symbol::new("005930"));
+        for symbol in [&american, &korean] {
+            let found = (Instant::now(), Ok(crate::statements::empty()));
+            desk.statements.insert(symbol.clone(), found);
+        }
+        let names = |desk: &Desk| [&american, &korean].map(|symbol| desk.file_of(symbol));
+        let before = names(&desk);
+        desk.take(Input::Command(Command::SetSecContact(
+            "me@example.com".into(),
+        )));
+        let after = names(&desk);
+        assert!(!desk.statements.contains_key(&american));
+        assert_ne!(before[0], after[0]);
+        assert!(desk.statements.contains_key(&korean));
+        assert_eq!(before[1], after[1]);
+        let _ = std::fs::remove_dir_all(&desk.settings.dir);
+    }
+
+    #[test]
+    fn what_a_fund_pays_is_gone_once_another_stock_is_open() {
+        let (_, emit) = ear();
+        let mut desk = Desk::new(settings("left"), &emit);
+        let fund = Payouts {
+            symbol: Symbol::new("SCHD"),
+            since: now().date_naive(),
+            paid: Vec::new(),
+            source: "Tiingo".into(),
+            origin: Origin::Live,
+        };
+        let at = Instant::now();
+        desk.funds
+            .insert(fund.symbol.clone(), (at, Ok(fund.clone())));
+        desk.take(Input::Command(Command::Open(fund.symbol.clone())));
+        assert_eq!(desk.funds.len(), 1);
+        desk.take(Input::Command(Command::Open(Symbol::new("KO"))));
+        assert!(desk.funds.is_empty());
+        // There is nothing from Korea, but something else may have the same letters.
+        desk.settings.fund_key = Some(Secret("0".repeat(40)));
+        let found = desk.ask_tiingo(&Symbol::new("005930"), "no token", "nothing");
+        assert_eq!(found, Err("nothing".into()));
+    }
+
+    #[test]
+    fn keys_go_only_if_they_can_be_deleted() {
+        let key = || Some(Secret("0".repeat(40)));
+        for works in [true, false] {
+            let (told, emit) = ear();
+            let settings = Settings {
+                dart_key: key(),
+                fund_key: key(),
+                keep_key: Box::new(move |_, _| works.then_some(()).ok_or("locked".into())),
+                ..settings("keys")
+            };
+            let mut desk = Desk::new(settings, &emit);
+            desk.take(Input::Command(Command::DeleteDartKey));
+            desk.take(Input::Command(Command::DeleteFundKey));
+            let is_there = [&desk.settings.dart_key, &desk.settings.fund_key].map(Option::is_some);
+            assert_eq!(is_there, [!works; 2]);
+            let told = told.lock().unwrap();
+            let is_gone = |source| {
+                let is = |event: &Event| matches!(event, Event::Link(of, Link::Missing) if *of == source);
+                told.iter().any(is)
+            };
+            assert_eq!([Source::Dart, Source::Tiingo].map(is_gone), [works; 2]);
+        }
+        // What can't be a key goes nowhere.
+        let (told, emit) = ear();
+        let mut desk = Desk::new(settings("no-keys"), &emit);
+        for source in [Source::Dart, Source::Tiingo] {
+            desk.save_key(source, Secret("a b".into()));
+        }
+        let told = told.lock().unwrap();
+        let failed = |event: &Event| matches!(event, Event::Link(_, Link::Failed(_)));
+        assert!(told.len() == 2 && told.iter().all(failed));
+    }
+
+    #[test]
     fn a_share_of_a_company_gets_its_part_of_what_was_paid() {
         let mut s = Statements {
             latest: vs_core::Figures {
@@ -1171,13 +1448,9 @@ mod tests {
         assert_eq!(of(&s, 100), Some(Decimal::from(3)));
         // The broker knows one of two classes.
         assert_eq!(of(&s, 50), Some(Decimal::from(3)));
-        s.dividend_per_share = Some(Decimal::from(4));
+        s.latest.dividend_per_share = Some(Decimal::from(4));
         assert_eq!(of(&s, 100), Some(Decimal::from(4)));
-        s = Statements {
-            dividend_per_share: None,
-            latest: Default::default(),
-            ..s
-        };
+        s.latest = Default::default();
         assert_eq!(of(&s, 100), None);
         s.latest.dividends = Some(Decimal::ZERO);
         assert_eq!(of(&s, 100), Some(Decimal::ZERO));

@@ -351,6 +351,23 @@ fn what_is_left_in_an_account_of_other_keys_isnt_kept_quiet() {
     screen.server.wait("the deletion", is_deleted);
 }
 
+/// Nobody can read there that it is over.
+#[test]
+fn a_rule_in_an_account_of_other_keys_is_forgotten_after_its_last_day() {
+    let mut screen = Screen::with_two_accounts();
+    create(&screen, dip("싸게"));
+    start_with_other_keys(&mut screen);
+    screen.go_live(600_000, 1_000_000, 50);
+    let why = || screen.check(buy("NVDA", dec!(140), 3)).blocks.join(" ");
+    assert!(why().contains("켜 둔 규칙 몫 약 528,280원"));
+    screen.server.world().set_clock("2026-09-11T23:30:00+09:00");
+    screen.wait("nothing elsewhere", |s| s.store.elsewhere.is_empty());
+    assert_eq!(why(), "");
+    screen.send(Command::StopAll);
+    screen.hear("전체 중지: 모의투자로 전환하고 모의 규칙을 멈췄습니다");
+    assert!(!screen.seen().has_told("싸게"));
+}
+
 #[test]
 fn nobody_claims_to_look_for_the_last_order_of_a_rule_in_an_account_of_other_keys() {
     let mut screen = Screen::with_two_accounts();

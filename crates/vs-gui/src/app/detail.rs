@@ -162,7 +162,7 @@ pub(super) fn show(
             ui.add_space(SECTION);
             pressure::show(ui, cx.store, grid, symbol);
         }
-        everything::show(ui, cx.store, grid, &mut state.everything, symbol);
+        everything::show(ui, cx, grid, &mut state.everything, symbol);
     });
 }
 
@@ -388,10 +388,7 @@ fn figures(
             break;
         }
         let place = left.anchor_size(pos2(x, at.y), vec2(wide, 20.0));
-        let color = match figure.value.as_str() {
-            format::UNKNOWN => theme::muted(),
-            _ => theme::text(),
-        };
+        let color = figures::color_of(&figure.value);
         text::put(
             ui.painter(),
             place.left_center(),

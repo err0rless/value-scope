@@ -195,6 +195,26 @@ fn an_order_that_may_exist_isnt_sent_again_but_looked_for() {
     assert_eq!(screen.server.world().orders.len(), 1);
 }
 
+/// The same request is repeated for minutes before its answer counts as lost.
+#[test]
+fn nothing_else_is_ordered_for_a_stock_while_an_order_has_no_answer_yet() {
+    let screen = Screen::live();
+    let gate = Arc::new(AtomicBool::new(false));
+    let late = Act::Late(gate.clone());
+    screen.server.world().trouble("POST", ORDERS, late, 1);
+    let before = screen.check(buy("AAPL", dec!(190), 1));
+    screen.order(buy("AAPL", dec!(190), 1));
+    screen.send(Command::ConfirmOrder(before.id));
+    screen.hear("주문을 보내지 않음: 이 종목에 접수 여부를 확인하지 못한 주문이 있습니다");
+    let why = |order| screen.check(order).blocks.join(" ");
+    assert!(why(buy("AAPL", dec!(190), 1)).contains("접수 여부"));
+    assert_eq!(why(buy("NVDA", dec!(140), 1)), "");
+    gate.store(true, Ordering::Relaxed);
+    screen.hear("주문 접수");
+    assert_eq!(why(buy("AAPL", dec!(190), 1)), "");
+    assert_eq!(sent(&screen).len(), 1);
+}
+
 #[test]
 fn the_first_of_several_equal_orders_is_the_lost_one() {
     let screen = Screen::live();

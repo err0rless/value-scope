@@ -10,7 +10,7 @@ use eframe::egui::{
 use vs_core::{Command, Country, Metric, Row, ScreenState, Symbol, Unit, is_english, tr, trf};
 
 use super::{Condition, Wanted, count_of};
-use crate::app::{Act, Cx};
+use crate::app::{Act, Cx, Page};
 use crate::format::{self, metric};
 use crate::theme;
 use crate::ui::icons::paint_arrow;
@@ -483,6 +483,13 @@ fn star(ui: &mut Ui, cx: &mut Cx, row: &Row, right: Pos2, is_stop: bool, shown: 
 fn waiting(ui: &mut Ui, cx: &mut Cx, state: &mut super::State) {
     let screening = &cx.store.screening;
     let why = match &screening.state {
+        _ if super::is_stuck(cx.store) => {
+            let why = tr!("토스증권에 연결하지 못해 재무 정보를 모으지 못했습니다.");
+            if page::empty(ui, why, Some(tr!("연결 설정 보기"))) {
+                cx.act(Act::Go(Page::Settings));
+            }
+            return;
+        }
         ScreenState::Idle | ScreenState::Loading(_) => {
             let text = tr!("하루에 한 번 모든 종목의 재무 정보를 모읍니다. 1분쯤 걸립니다.");
             page::empty(ui, text, None);

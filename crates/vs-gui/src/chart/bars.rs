@@ -1,7 +1,5 @@
 //! Columns for figures of several years or days.
 
-use std::borrow::Cow;
-
 use eframe::egui::{
     Align2, Color32, CornerRadius, Id, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     Ui, pos2, vec2,
@@ -106,7 +104,7 @@ impl<'a> Figure<'a> {
         let all = self
             .values
             .iter()
-            .map(|(period, value)| (period_name(period), value));
+            .map(|(period, value)| (format::period_name(period), value));
         let all = all.map(|(period, value)| match value {
             Some(value) => format!("{period} {}", self.unit.text(*value)),
             None => trf!("{period} 알 수 없음"),
@@ -352,16 +350,6 @@ fn short(period: &str, is_new: bool, fits: impl Fn(&str) -> bool) -> String {
     }
 }
 
-/// A period as it is read: `2026.09`, which is `Sep 2026` in English.
-pub fn period_name(period: &str) -> Cow<'_, str> {
-    let parts = period.split_once('.').filter(|_| is_english());
-    let month = parts.and_then(|(year, month)| Some((year, month.parse().ok()?)));
-    match month {
-        Some((year, month @ 1..=12)) => format!("{} {year}", format::month(month)).into(),
-        _ => period.into(),
-    }
-}
-
 /// The name, the value and how it has changed since the period before.
 fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
     let at = pos2(rect.left(), rect.top() + 9.0);
@@ -383,7 +371,7 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
             ui,
             at,
             Align2::RIGHT_CENTER,
-            &period_name(period),
+            &format::period_name(period),
             font,
             theme::muted(),
         );

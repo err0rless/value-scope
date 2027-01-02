@@ -310,6 +310,21 @@ fn a_stop_goes_on_in_an_account_that_isnt_on_screen() {
     assert_eq!(screen.server.world().calls("POST", &path).len(), 4);
 }
 
+/// Nobody sees anything of that then.
+#[test]
+fn a_stop_doesnt_speak_of_paper_while_trading_is_off() {
+    let mut screen = Screen::off();
+    screen.trades = false;
+    screen.connect();
+    screen.send(Command::StopAll);
+    screen.hear("전체 중지: 토스증권에 중지할 주문이나 규칙이 없습니다");
+    screen.server.world().place("by-hand", at_limit());
+    screen.wait("the order", |s| s.order("by-hand").is_some());
+    screen.send(Command::StopAll);
+    screen.hear("전체 중지: 이 앱에서 내지 않은 미체결 주문 1건은 그대로 두었습니다");
+    assert!(!screen.seen().has_told("모의"));
+}
+
 // --- What a rule has ordered just before it goes ------------------------------
 
 /// The app has sent a rule whose answer got lost. Another one of the user has other prices.

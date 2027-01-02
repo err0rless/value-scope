@@ -600,6 +600,11 @@ pub const TOUR: &[Stop] = &[
     ),
     (
         "no figures at all",
+        World::Empty,
+        "page 시장; click 종목 찾기; rest; figures failed",
+    ),
+    (
+        "no figures without a connection",
         World::Broken,
         "page 시장; click 종목 찾기; rest",
     ),

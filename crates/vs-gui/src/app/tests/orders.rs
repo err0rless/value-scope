@@ -2,7 +2,7 @@
 //! a broker.
 
 use vs_core::rust_decimal::dec;
-use vs_core::{OrderPrice, OrderSize, RuleState, RuleTicket, Trigger};
+use vs_core::{Decimal, OrderPrice, OrderSize, RuleState, RuleTicket, Trigger};
 
 use super::tour::tour;
 use super::*;
@@ -73,7 +73,17 @@ impl Hand {
         for key in [Key::Enter, Key::Space, Key::Enter] {
             self.key(Modifiers::NONE, key);
         }
-        // One press of an arrow is a mistake, too. It slides back when the focus leaves it.
+        // One press of an arrow is a mistake, too, however long it is held down. It slides back
+        // when the focus leaves it.
+        for _ in 0..SECOND {
+            self.event(Event::Key {
+                key: Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: Modifiers::NONE,
+            });
+        }
         self.key(Modifiers::NONE, Key::ArrowRight);
         self.key(Modifiers::NONE, Key::Tab);
         self.rest();
@@ -377,7 +387,54 @@ fn what_is_known_about_an_order_is_shown() {
     assert!(says(&hand, ENDED));
 }
 
+/// The screen looks again by itself whether there is still no answer.
+#[test]
+fn an_order_that_nobody_could_check_can_be_asked_for_again() {
+    const WAITING: &str = "확인하는 중";
+    const PATIENCE: Duration = Duration::from_secs(11);
+    let mut hand = Hand::new(World::Live);
+    hand.engine.think();
+    hand.play("trade NVDA; click 주문 가능 금액의 10%; rest");
+    assert!(!hand.sees(WAITING) && hand.pause() > PATIENCE);
+    hand.play("click 주문 확인; rest");
+    assert!(hand.sees(WAITING) && hand.pause() < PATIENCE);
+    hand.wait(10.0);
+    assert!(!hand.sees(WAITING));
+    hand.play("click 주문 확인; rest");
+    assert_eq!(hand.drafts().len(), 2);
+    assert!(!hand.has_traded());
+}
+
+/// Nobody orders that much, but it can be typed.
+#[test]
+fn the_largest_numbers_do_no_harm() {
+    let most = Decimal::MAX;
+    let mut hand = Hand::new(World::Sample);
+    for (symbol, kind, field) in [
+        ("005930", "지정가", "주문 가격"),
+        ("NVDA", "지정가", "주문 수량"),
+        ("NVDA", "금액", "주문 금액"),
+    ] {
+        hand.play(&format!("trade {symbol}; click {kind}; rest"));
+        hand.play(&format!("focus {field}; key ctrl+A; text {most}; rest"));
+        hand.play("key ArrowUp; rest; key Tab; rest");
+    }
+    assert!(!hand.has_traded());
+}
+
 // --- Real money ---------------------------------------------------------------
+
+/// What was the other kind of money before is the one in use now.
+#[test]
+fn the_lists_are_about_the_new_mode() {
+    const OTHER: &str = "다른 거래 방식의 주문과 규칙 보기";
+    let mut hand = Hand::new(World::Live);
+    hand.play(&format!("page 매매; click {OTHER}; rest"));
+    assert!(!hand.has(OTHER));
+    hand.engine.push(vs_core::Event::Mode(TradeMode::Paper));
+    hand.rest();
+    assert!(hand.has(OTHER));
+}
 
 #[test]
 fn switching_to_real_money_takes_a_pull() {
@@ -571,6 +628,22 @@ fn a_rule_for_real_money_is_explained_and_pulled() {
     let sent = hand.sent();
     let rules = sent.iter().filter(|c| matches!(c, Command::CreateRule(_)));
     assert_eq!(rules.count(), 1);
+}
+
+/// What the assistant writes about the last one would be of no use.
+#[test]
+fn nobody_waits_for_a_rule_about_another_stock() {
+    let mut hand = Hand::new(World::Sample);
+    hand.engine.think();
+    hand.play("open NVDA; page 매매; enter 규칙 만들기; rest; focus 규칙을 말로 적기");
+    hand.play("text 많이 떨어지면 사 줘; click AI로 양식 채우기; rest");
+    let sent = hand.sent();
+    let Some(Command::AskAi(id, _)) = sent.last() else {
+        panic!("the last command is {:?}", sent.last());
+    };
+    hand.play("click 규칙의 종목; rest; click 애플; rest");
+    assert!(hand.has("규칙의 종목: 애플"));
+    assert!(hand.sent().contains(&Command::CancelAi(*id)));
 }
 
 /// Like an order: with what it comes to, and with what the broker warns of.

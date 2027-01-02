@@ -4,10 +4,13 @@
 pub mod metric;
 pub mod own;
 
+use std::borrow::Cow;
+
 use vs_core::chrono::{Datelike, NaiveDate, Timelike};
 use vs_core::rust_decimal::prelude::ToPrimitive;
 use vs_core::{
-    Country, Currency, Decimal, Language, OrderPrice, Side, Symbol, Time, language, tr, trf,
+    Country, Currency, Decimal, Language, OrderPrice, Side, Symbol, Time, is_english, language, tr,
+    trf,
 };
 
 /// Instead of a hyphen, which is too short for a sign.
@@ -249,6 +252,14 @@ pub fn percent_fine(rate: Decimal) -> String {
     )
 }
 
+/// What a price brings in a year: 0.0123 is `1.23%`. Nothing at all is no small amount, but `0%`.
+pub fn dividend_yield(rate: Decimal) -> String {
+    match rate.is_zero() {
+        true => "0%".into(),
+        false => percent_fine(rate),
+    }
+}
+
 fn percent_of(rate: Decimal) -> Decimal {
     rate.checked_mul(Decimal::from(100)).unwrap_or(rate)
 }
@@ -361,6 +372,17 @@ pub fn year_month(date: NaiveDate) -> String {
     trf!("{year}년 {month}")
 }
 
+/// The period of a report as it is read: `2026.09`, which is `Sep 2026` in English. What has no
+/// month stays.
+pub fn period_name(period: &str) -> Cow<'_, str> {
+    let parts = period.split_once('.').filter(|_| is_english());
+    let month = parts.and_then(|(year, month)| Some((year, month.parse().ok()?)));
+    match month {
+        Some((year, month @ 1..=12)) => format!("{} {year}", self::month(month)).into(),
+        _ => period.into(),
+    }
+}
+
 /// `2026년 12월 3일`, `Dec 3, 2026`.
 pub fn full_day(date: NaiveDate) -> String {
     let (year, day) = (date.year(), month_day(date));
@@ -434,7 +456,10 @@ pub fn tick(symbol: &Symbol, is_etf: bool, price: Decimal) -> Decimal {
 /// The closest price that the exchange accepts.
 pub fn on_tick(symbol: &Symbol, is_etf: bool, price: Decimal) -> Decimal {
     let step = tick(symbol, is_etf, price);
-    (price / step).round() * step
+    let steps = price.checked_div(step).map(|steps| steps.round());
+    // Somebody may type a price with more digits than can be counted in steps.
+    let near = steps.and_then(|steps| steps.checked_mul(step));
+    near.unwrap_or(price)
 }
 
 /// `이`/`가`, `을`/`를` and so on, after a word. Words in Latin letters are read by their
@@ -541,6 +566,8 @@ mod tests {
         assert_eq!(self::day(to, from), "Oct 3, 2022");
         assert_eq!(self::day(to, day("2026-12-03")), "Dec 3");
         assert_eq!(year_month(to), "Dec 2026");
+        assert_eq!(period_name("2026.09"), "Sep 2026");
+        assert_eq!(period_name("2025"), "2025");
         assert_eq!(short_day(to), "2026-12-31");
     }
 
@@ -558,7 +585,14 @@ mod tests {
         let samsung = Symbol::new("005930");
         assert_eq!(on_tick(&samsung, false, dec!(84333)), dec!(84300));
         assert_eq!(on_tick(&samsung, true, dec!(84333)), dec!(84335));
-        assert_eq!(tick(&Symbol::new("AAPL"), false, dec!(231)), dec!(0.01));
+        let apple = Symbol::new("AAPL");
+        assert_eq!(tick(&apple, false, dec!(231)), dec!(0.01));
+        assert_eq!(on_tick(&apple, false, dec!(231.126)), dec!(231.13));
+        // Nobody accepts that much, but it can be typed.
+        for symbol in [&samsung, &apple] {
+            let price = parse(&"9".repeat(28)).unwrap();
+            assert!(on_tick(symbol, false, price) >= price, "{symbol}");
+        }
     }
 
     #[test]

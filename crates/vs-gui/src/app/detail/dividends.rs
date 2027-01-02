@@ -4,7 +4,7 @@
 
 mod words;
 
-use eframe::egui::{Align2, Color32, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use eframe::egui::{Align2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{
     Country, Currency, Decimal, Fundamentals, Link, Origin, Payout, Payouts, Phrase, Source, Store,
@@ -292,7 +292,7 @@ fn year(store: &Store, known: &Known, currency: Currency) -> Vec<Fact> {
     };
     let what = match is_reported {
         true => tr!("실적 보고서에 적힌 최근 1년의 금액입니다."),
-        false => tr!("최근 1년에 배당락일이나 기준일이 지난 배당을 모두 더했습니다."),
+        false => tr!("배당락일이나 기준일이 지난 최근 1년 치 배당을 모두 더했습니다."),
     };
     let mut all = vec![Fact::new(tr!("주당 배당"), each.map(amount), what)];
     if each.is_some_and(|each| each.is_zero()) {
@@ -309,7 +309,8 @@ fn year(store: &Store, known: &Known, currency: Currency) -> Vec<Fact> {
             )
         }
     };
-    all.push(Fact::new(tr!("주가 대비"), rate.map(percent), what));
+    let rate = rate.map(format::dividend_yield);
+    all.push(Fact::new(tr!("주가 대비"), rate, what));
     if let (Some(paid), Some(payouts)) = (paid, known.payouts) {
         // What came only once is no part of a rhythm.
         let is_usual = |p: &&Payout| {
@@ -344,6 +345,7 @@ fn held(store: &Store, known: &Known) -> Option<Own> {
     );
     let paid = Some(h.average_price).filter(|paid| *paid > Decimal::ZERO);
     let rate = paid.and_then(|paid| each.checked_div(paid));
+    let rate = rate.map(format::dividend_yield);
     let of_price = tr!("최근 1년의 주당 배당을 내가 산 평균 가격으로 나눈 값입니다.");
     Some(Own {
         title: if is_paper {
@@ -354,16 +356,9 @@ fn held(store: &Store, known: &Known) -> Option<Own> {
         count: own::shares(h.quantity),
         facts: [
             Fact::new(tr!("1년 배당"), sum, of_all),
-            Fact::new(tr!("산 가격 대비"), rate.map(percent), of_price),
+            Fact::new(tr!("산 가격 대비"), rate, of_price),
         ],
     })
-}
-
-fn percent(rate: Decimal) -> String {
-    match rate.is_zero() {
-        true => "0%".into(),
-        false => format::percent_fine(rate),
-    }
 }
 
 // --- Below the chart ----------------------------------------------------------
@@ -473,14 +468,11 @@ fn afford_row(ui: &mut Ui, row: &Afford, ends: [f32; 2], has_cash: bool) {
         write(&row.of_income, tr!("적자")),
         write(&row.of_cash, tr!("부족")),
     );
-    let spoken = |text: &str| match text {
-        format::UNKNOWN => tr!("알 수 없음").to_owned(),
-        text => text.to_owned(),
-    };
     let info = || {
-        let mut words = trf!("{} 배당, 순이익 대비 {}", row.time, spoken(&income));
+        let income = figures::spoken(&income);
+        let mut words = trf!("{} 배당, 순이익 대비 {}", row.time, income);
         if has_cash {
-            words += &trf!(", FCF 대비 {}", spoken(&cash));
+            words += &trf!(", FCF 대비 {}", figures::spoken(&cash));
         }
         WidgetInfo::labeled(WidgetType::Label, true, words)
     };
@@ -517,15 +509,8 @@ fn afford_row(ui: &mut Ui, row: &Afford, ends: [f32; 2], has_cash: bool) {
         if i == 0 || has_cash {
             let at = pos2(ends[i], rect.center().y);
             let font = theme::semibold(SIZE);
-            text::paint_number(ui, at, right, value, font, color_of(value));
+            text::paint_number(ui, at, right, value, font, figures::color_of(value));
         }
-    }
-}
-
-fn color_of(text: &str) -> Color32 {
-    match text {
-        format::UNKNOWN => theme::muted(),
-        _ => theme::text(),
     }
 }
 

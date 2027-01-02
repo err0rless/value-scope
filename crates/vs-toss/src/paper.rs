@@ -521,10 +521,7 @@ fn reaches(side: Side, price: Decimal, limit: Decimal) -> bool {
 
 /// How many shares a new order gets at once, and for how much in total.
 fn taken(side: Side, price: OrderPrice, size: OrderSize, offer: &Offer) -> (Decimal, Decimal) {
-    let limit = match price {
-        OrderPrice::Limit(limit) => Some(limit),
-        OrderPrice::Market => None,
-    };
+    let limit = price.limit();
     // After what the book shows, or without one, it costs a step more.
     let levels = offer.levels(side);
     let last = levels.last().map_or(offer.price, |l| l.price);

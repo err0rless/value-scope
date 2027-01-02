@@ -1,6 +1,7 @@
 //! Every page with every kind of data.
 
 use eframe::egui::pos2;
+use vs_core::rust_decimal::dec;
 
 use super::tour::tour;
 use super::*;
@@ -261,6 +262,79 @@ fn cash_that_nobody_knows_is_not_nothing() {
     // Nothing can be taken of it.
     hand.play("click 주문 가능 금액의 10%; rest");
     assert!(says(&hand, "수량을 입력해 주세요"));
+}
+
+/// The accounts come together with the connection, so nothing else is on its way.
+#[test]
+fn a_connection_without_an_account_isnt_waited_for() {
+    const WHY: &str = "연결되었지만 사용할 수 있는 계좌가 없습니다.";
+    let mut hand = Hand::new(World::Empty);
+    for event in [
+        vs_core::Event::Link(Source::Toss, Link::Connected),
+        vs_core::Event::Accounts(Vec::new(), None),
+    ] {
+        hand.engine.push(event);
+    }
+    hand.play("page 계좌");
+    assert!(hand.sees("계좌 없음") && hand.sees(WHY));
+    assert!(!hand.sees("계좌 정보를 받고 있습니다."));
+    hand.play("click 연결 설정 보기; rest");
+    assert_eq!(hand.app().page, Page::Settings);
+    assert!(hand.sees(WHY) && !hand.sees("계좌를 불러오고 있습니다."));
+}
+
+/// It is an address of the user, so only that there is one is said.
+#[test]
+fn what_the_sec_gets_is_never_shown_again() {
+    const ADDRESS: &str = "somebody@example.com";
+    let mut hand = Hand::new(World::Sample);
+    let save = "focus SEC에 보낼 이메일; rest; click SEC 연락처 저장; rest";
+    hand.play("page 설정");
+    hand.engine.forget();
+    hand.play(save);
+    hand.play("focus SEC에 보낼 이메일; key Enter; rest");
+    assert_eq!(hand.sent(), [], "an empty field deletes nothing");
+    hand.play(&format!("focus SEC에 보낼 이메일; text {ADDRESS}; {save}"));
+    assert_eq!(hand.sent(), [Command::SetSecContact(ADDRESS.into())]);
+    assert!(hand.sees("연락처를 저장해 두었습니다."));
+    assert!(!hand.sees(ADDRESS) && !hand.has(ADDRESS) && !hand.has("SEC에 보낼 이메일"));
+    hand.play("focus SEC 연락처 삭제; rest; click SEC 연락처 삭제; rest");
+    assert_eq!(hand.sent().last(), Some(&Command::SetSecContact("".into())));
+    assert!(hand.has("SEC에 보낼 이메일") && !hand.has(ADDRESS));
+    hand.play("focus SEC에 보낼 이메일; key ctrl+Z; key Enter; rest");
+    assert_eq!(hand.sent().len(), 2, "undoing has brought it back");
+}
+
+/// The others come from elsewhere, where somebody may still answer.
+#[test]
+fn what_only_the_broker_tells_isnt_waited_for_without_it() {
+    const WAITING: &str = "아직 값을 받지 못했습니다.";
+    let mut hand = Hand::new(World::Broken);
+    for (id, is_waiting) in [
+        ("SPY", false),
+        ("KOSPI", false),
+        ("KR_BOND_3Y", false),
+        ("USDKRW", true),
+        ("US_10Y", true),
+    ] {
+        hand.app().market.choose(id);
+        hand.play("page 시장");
+        assert_eq!(hand.sees(WAITING), is_waiting, "{id}");
+    }
+}
+
+/// It has the places of its price, also if it is below a dollar.
+#[test]
+fn a_fund_changes_by_cents() {
+    let mut hand = Hand::new(World::Sample);
+    let mut all = vs_core::sample::indicators();
+    let fund = all.iter_mut().find(|i| i.id == "SPY").unwrap();
+    fund.value = dec!(86.55);
+    (fund.change, fund.change_rate) = (Some(dec!(0.44)), Some(dec!(0.0051)));
+    hand.engine.push(vs_core::Event::Indicators(all));
+    hand.app().market.choose("SPY");
+    hand.play("page 시장");
+    assert!(hand.sees("$0.44 · 0.51%"), "{:?}", hand.texts());
 }
 
 /// Whoever can't see the curve only has its name.
@@ -549,6 +623,24 @@ fn enter_on_its_button_only_opens_the_search() {
     hand.play("page 홈; enter 종목 검색; rest");
     assert!(hand.app().search.is_some());
     assert_eq!(hand.app().page, Page::Home);
+}
+
+/// The engine needs a moment to answer, and until then the list is that of an older search.
+#[test]
+fn enter_opens_what_was_typed_and_not_what_was_found_before() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 홈; key ctrl+K; rest; text NVDA; rest; key Escape; rest");
+    hand.play("key ctrl+K; rest; text TSLA; key Enter");
+    assert_eq!(hand.app().symbol, None);
+    hand.rest();
+    assert_eq!(hand.app().symbol, Some(Symbol::new("TSLA")));
+    assert!(hand.app().search.is_none());
+    // Nothing fits, so there is nothing that could open later.
+    hand.play("key ctrl+K; rest; text nobody; key Enter; rest; key ctrl+A; text NVDA; rest");
+    assert_eq!(hand.app().symbol, Some(Symbol::new("TSLA")));
+    assert!(hand.app().search.is_some());
+    hand.play("key Enter; rest");
+    assert_eq!(hand.app().symbol, Some(Symbol::new("NVDA")));
 }
 
 #[test]

@@ -14,7 +14,7 @@ use tungstenite::client::{ClientRequestBuilder, client_with_config};
 use tungstenite::http::Uri;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error, HandshakeError, Message, WebSocket, client_tls_with_config};
-use vs_core::{Country, OrderBook, Symbol, Time};
+use vs_core::{OrderBook, Symbol, Time};
 
 use crate::client::{AGENT, Client, random};
 use crate::wire::{self, Fields};
@@ -272,10 +272,7 @@ fn say(socket: &mut Wire, text: &str) -> Result<(), Trouble> {
 fn subscriptions(topics: &Topics, number: u32) -> String {
     let mut list = vec![json!({"id": format!("req-{number}")})];
     if let Some(symbol) = &topics.symbol {
-        let market = match symbol.country() {
-            Country::Kr => "kr",
-            Country::Us => "us",
-        };
+        let market = wire::country_code(symbol.country()).to_lowercase();
         for kind in ["trade", "orderbook"] {
             list.push(json!({"type": format!("{kind}:{market}"), "codes": [symbol.as_str()]}));
         }

@@ -1,48 +1,45 @@
-//! Rules that trade by themselves. Those on paper are watched here, as long as the app runs.
-//! Real ones are registered at the broker and work without it; here is only written down
-//! what they are, and the lists of the broker say what became of them.
+//! Rules that trade by themselves. Real ones are registered at the broker and work without this
+//! app; here is only written down what they are, and the lists of the broker say what became of
+//! them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::NaiveDate;
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
-    Country, Currency, Event, Interval, OrderDraft, OrderPrice, OrderSize, Phrase, Rule, RuleDraft,
+    Country, Currency, Event, OrderDraft, OrderPrice, OrderSize, Phrase, Rule, RuleDraft,
     RuleEntry, RuleState, RuleTicket, Side, Symbol, Time, TradeMode, Trigger, phrase, tr, trf,
 };
 
 use super::look::{Look, Purpose};
-use super::market::read_candles;
 use super::recall::{Left, STOPPED, TRACING, Trace, Undone, Work, undo};
-use super::trade::{ARRIVAL, new_key};
+use super::trade::{ARRIVAL, new_key, read_pages};
 use super::{Core, RULES, Reading, Task};
 use crate::auto::{
-    Guard, Listed, Remote, Run, action, bad_rule, cap, excess, is_open_ended, is_over,
-    live_warnings, met, met_daily, needed, order_price, out_of_range, read_conditional, read_guard,
-    read_runs, read_strategy, registration, warnings, worth,
+    Guard, Listed, Remote, Run, action, bad_rule, cap, excess, is_open_ended, live_warnings, met,
+    out_of_range, read_conditional, read_guard, read_runs, read_strategy, registration, warnings,
+    worth,
 };
-use crate::check::{noticed, over_limits};
+use crate::check::{LARGE, noticed, over_limits};
 use crate::client::{Call, Client};
 use crate::deliver::Outcome;
 use crate::failure::Failure;
 use crate::hours::trading_date;
 use crate::journal::{Entry, Fate, Usage, What};
 use crate::limiter::Group;
-use crate::paper::Ledger;
 use crate::wire::{self, Fields, Price};
 
-const NOT_MADE: Phrase = phrase!("규칙을 만들지 않음");
+pub const NOT_MADE: Phrase = phrase!("규칙을 만들지 않음");
 const NOT_CHANGED: Phrase = phrase!("규칙을 바꾸지 않음");
 const NOT_DELETED: Phrase = phrase!("규칙을 삭제하지 못함");
 /// What a rule did, newest first. Older entries go.
 const HISTORY: usize = 30;
-/// Above this the broker wants the user to agree to the amount, and rules have no second
-/// step in which they could.
-const LARGE: Decimal = dec!(100_000_000);
+/// How many confirmations are remembered.
+const SHOWN: usize = 20;
 /// Seconds until a new registration has to be in the list.
 pub const GRACE: u32 = 10;
 /// Seconds between two looks at a strategy that is making its order.
@@ -50,7 +47,6 @@ const SOON: u32 = 3;
 /// Seconds after which a change of the shares surely wasn't the order of the rule itself, as
 /// that would be in the list by then.
 const SETTLED: u32 = 120;
-const PAGES: usize = 10;
 const UNCLEAR: Phrase =
     phrase!("직전에 주문했는지 확인하고 있습니다. 확인된 뒤에 다시 시도해 주세요.",);
 pub const DELETED: Phrase = phrase!("토스증권에서 삭제되어 멈췄습니다.",);
@@ -113,6 +109,42 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// What the journal knows of a rule that hasn't ended yet.
+    fn of(entry: &Entry) -> Option<Self> {
+        let What::Rule(id, draft) = &entry.what else {
+            return None;
+        };
+        let remote = entry.id();
+        Some(Self {
+            rule: Rule {
+                id: id.clone(),
+                mode: TradeMode::Live,
+                draft: draft.clone(),
+                state: RuleState::Watching,
+                is_registered: false,
+                created: entry.at,
+                history: Vec::new(),
+            },
+            account: entry.account,
+            key: entry.key.clone(),
+            remote: remote.map(|id| Remote::of(draft.trigger, id.into())),
+            trace: None,
+            worth: entry.counted,
+            held: None,
+            guard: None,
+            blocked: None,
+            since: None,
+            is_unchecked: false,
+            idle: None,
+            is_leaving: false,
+            is_asked: false,
+            is_ordering: false,
+            is_unwanted: entry.is_unwanted,
+            noted: None,
+            is_stuck: false,
+        })
+    }
+
     /// It hasn't ordered anything, as far as anybody knows.
     pub fn is_waiting(&self) -> bool {
         matches!(self.rule.state, RuleState::Watching | RuleState::Paused)
@@ -179,11 +211,12 @@ pub struct Registry {
     /// What strategies do, by their id, as the list doesn't say it.
     trees: HashMap<String, Value>,
     /// When a daily rule on paper was tried the last time.
-    tried: HashMap<String, Instant>,
+    pub tried: HashMap<String, Instant>,
     /// How many that can't be shown the user has been told of.
     odd: usize,
-    /// The last one that was checked.
-    shown: Option<Shown>,
+    /// What the last confirmations have named, the newest at the end. They can be answered in
+    /// another order than they were asked for, so the user may see an earlier one.
+    shown: Vec<Shown>,
 }
 
 /// What a confirmation has named.
@@ -222,15 +255,6 @@ pub fn note(rule: &mut Rule, at: Time, text: impl Into<String>) {
     let text = text.into();
     rule.history.insert(0, RuleEntry { at, text });
     rule.history.truncate(HISTORY);
-}
-
-/// Rules on paper only.
-pub fn pause_all(ledger: &mut Ledger, now: Time, why: &str) {
-    let rules = ledger.rules.iter_mut();
-    for rule in rules.filter(|r| r.state == RuleState::Watching) {
-        rule.state = RuleState::Paused;
-        note(rule, now, why);
-    }
 }
 
 /// Whether the history has this, which may be from a time with another language.
@@ -282,24 +306,6 @@ fn levels(trigger: Trigger) -> Trigger {
         Trigger::PriceAtLeast(at) => Trigger::PriceAtMost(at),
         other => other,
     }
-}
-
-/// All pages of a list, and whether that was all.
-fn read_pages(client: &Client, call: &Call, key: &str) -> Result<(Vec<Value>, bool), Failure> {
-    let (mut all, mut next) = (Vec::new(), None::<String>);
-    for _ in 0..PAGES {
-        let mut call = call.clone().with("limit", "100");
-        if let Some(next) = &next {
-            call = call.with("cursor", next);
-        }
-        let page = client.read(&call)?;
-        all.extend(page.list(key).iter().cloned());
-        next = wire::next_page(&page);
-        if next.is_none() {
-            return Ok((all, true));
-        }
-    }
-    Ok((all, false))
 }
 
 /// The days of the last week on which a strategy has ordered, the newest first. It is more than
@@ -357,7 +363,8 @@ fn read_strategies(
 ) -> Result<Strategies, Failure> {
     const ID: &str = "strategyId";
     let call = Call::get(Group::StrategyHistory, "/api/v1/strategies").of(account);
-    let (mut all, is_whole) = read_pages(client, &call.with("status", "OPEN"), "strategies")?;
+    let call = call.with("status", "OPEN");
+    let (mut all, is_whole) = read_pages(client, &call, |v| v.list("strategies").to_vec())?;
     let mut trees = Vec::new();
     for strategy in &all {
         let Some(id) = strategy.text(ID) else {
@@ -391,46 +398,16 @@ impl Core {
     /// the file of the rules may be lost.
     pub(super) fn mend_rules(&mut self) {
         let entries = self.journal.entries().iter();
-        for entry in entries.filter(|e| !e.is_over) {
-            let What::Rule(id, draft) = &entry.what else {
-                continue;
-            };
-            let remote = entry.id().map(|id| Remote::of(draft.trigger, id.into()));
-            if let Some(kept) = self.kept.iter_mut().find(|k| k.rule.id == *id) {
-                if kept.key == entry.key {
-                    kept.remote = kept.remote.take().or(remote);
-                    kept.is_unwanted |= entry.is_unwanted;
+        for sent in entries.filter(|e| !e.is_over).filter_map(Kept::of) {
+            let kept = self.kept.iter_mut().find(|k| k.rule.id == sent.rule.id);
+            match kept {
+                Some(kept) if kept.key == sent.key => {
+                    kept.remote = kept.remote.take().or(sent.remote);
+                    kept.is_unwanted |= sent.is_unwanted;
                 }
-                continue;
+                Some(_) => {}
+                None => self.kept.push(sent),
             }
-            self.kept.push(Kept {
-                rule: Rule {
-                    id: id.clone(),
-                    mode: TradeMode::Live,
-                    draft: draft.clone(),
-                    state: RuleState::Watching,
-                    is_registered: false,
-                    created: entry.at,
-                    history: Vec::new(),
-                },
-                account: entry.account,
-                key: entry.key.clone(),
-                remote,
-                trace: None,
-                worth: entry.counted,
-                held: None,
-                guard: None,
-                blocked: None,
-                since: None,
-                is_unchecked: false,
-                idle: None,
-                is_leaving: false,
-                is_asked: false,
-                is_ordering: false,
-                is_unwanted: entry.is_unwanted,
-                noted: None,
-                is_stuck: false,
-            });
         }
         // One whose registration is known to have failed.
         let journal = &self.journal;
@@ -491,7 +468,7 @@ impl Core {
     /// What rules at the broker may order today without asking this app, apart from the one with
     /// this id.
     pub(super) fn reserved(&self, except: Option<&str>) -> Usage {
-        let open = self.kept.iter().filter(|k| k.is_open());
+        let open = self.open_rules();
         let open = open.filter(|k| Some(k.rule.id.as_str()) != except);
         open.fold(Usage::default(), |sum, kept| Usage {
             amount: sum.amount + kept.worth,
@@ -516,15 +493,14 @@ impl Core {
     /// the user is told which rules don't fit.
     pub(super) fn compare_rules(&self) {
         let limits = &self.settings.limits;
-        let open = self.kept.iter().filter(|k| k.is_open());
-        let too_large = open.filter_map(|kept| {
+        let too_large = self.open_rules().filter_map(|kept| {
             let draft = &kept.rule.draft;
             let won = match draft.side {
                 Side::Buy => kept.worth,
                 // It isn't kept free for a sale.
                 Side::Sell => {
                     let price = self.market.quotes.get(&draft.symbol).map(|q| q.price);
-                    let rate = self.rate_for(draft.symbol.country().currency());
+                    let rate = self.rate_for(draft.symbol.country().currency())?;
                     worth(draft, price)?.saturating_mul(rate).ceil()
                 }
             };
@@ -606,7 +582,12 @@ impl Core {
                 self.bad_start(&draft, Some(held), false)
             }
         });
-        self.registry.shown = shown;
+        let all = &mut self.registry.shown;
+        all.retain(|s| s.draft != draft);
+        all.extend(shown);
+        if all.len() > SHOWN {
+            all.remove(0);
+        }
         let (amount, profit_amount) = sent.amounts(price);
         let notices = match &look {
             Some(look) => look.notices.as_deref(),
@@ -664,7 +645,12 @@ impl Core {
     }
 
     /// Why a rule can't start now.
-    fn bad_start(&self, draft: &RuleDraft, held: Option<Decimal>, is_live: bool) -> Option<String> {
+    pub(super) fn bad_start(
+        &self,
+        draft: &RuleDraft,
+        held: Option<Decimal>,
+        is_live: bool,
+    ) -> Option<String> {
         let market = &self.market;
         let Some(listing) = market.listings.get(&draft.symbol) else {
             return Some(
@@ -692,44 +678,6 @@ impl Core {
             )),
             _ => None,
         }
-    }
-
-    fn start_on_paper(&mut self, draft: RuleDraft, old: Option<String>) {
-        let held = self.ledger().held(&draft.symbol);
-        if let Some(why) = self.bad_start(&draft, Some(held), false) {
-            return self.problem(&NOT_MADE, &why);
-        }
-        let now = self.now();
-        let (ledger, _, stale) = self.paper_parts();
-        let text = format!("{}: {}", title(&draft), action(&draft));
-        match old {
-            Some(id) => {
-                let rule = ledger.rules.iter_mut().find(|r| r.id == id);
-                // Started by another request or deleted meanwhile.
-                let Some(rule) = rule.filter(|r| r.state != RuleState::Watching) else {
-                    return;
-                };
-                rule.state = RuleState::Watching;
-                note(rule, now, tr!("다시 시작했습니다."));
-            }
-            None => {
-                let mut rule = Rule {
-                    id: ledger.next_id('r'),
-                    mode: TradeMode::Paper,
-                    draft,
-                    state: RuleState::Watching,
-                    is_registered: false,
-                    created: now,
-                    history: Vec::new(),
-                };
-                note(&mut rule, now, tr!("시작했습니다."));
-                ledger.rules.insert(0, rule);
-            }
-        }
-        stale.rules = true;
-        stale.ledger = true;
-        let text = trf!("{text}. 이 규칙은 앱이 켜져 있는 동안에만 작동합니다.");
-        self.done(tr!("모의 규칙 시작"), &text);
     }
 
     pub(super) fn switch_rule(&mut self, id: &str, is_on: bool) {
@@ -937,12 +885,15 @@ impl Core {
         if self.journal.has_gap(now) {
             return Err(tr!("주문 기록이 손상되어 오늘은 한도를 확인할 수 없습니다.").into());
         }
-        let is_same = |what: &What| match what {
-            What::Rule(_, other) => other.symbol == draft.symbol,
+        let is_same = |e: &Entry| match &e.what {
+            What::Rule(_, other) => {
+                other.symbol == draft.symbol && self.may_order(e.account, other)
+            }
             What::Order(_) => false,
         };
+        // One that is still on its way counts as well.
         let mut lost = self.journal.entries().iter();
-        if lost.any(|e| e.fate == Fate::Unknown && is_same(&e.what)) {
+        if lost.any(|e| e.is_unknown() && is_same(e)) {
             let why = tr!(
                 "이 종목에 등록 여부를 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
                        주세요."
@@ -950,7 +901,7 @@ impl Core {
             return Err(why.into());
         }
         let has_trace = |k: &Kept| k.trace.is_some() && k.rule.draft.symbol == draft.symbol;
-        if self.kept.iter().any(has_trace) {
+        if self.open_rules().any(has_trace) {
             let why = tr!(
                 "이 종목에 주문했는지 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
                        주세요."
@@ -969,6 +920,7 @@ impl Core {
             return Err(tr!("현재 환율을 확인하지 못해 한도를 계산할 수 없습니다.").into());
         };
         let won = amount.saturating_mul(rate).ceil();
+        // The user would have to agree to it once more, and a rule has no second step for that.
         if won >= LARGE {
             return Err(tr!("1억 원 이상을 거래하는 규칙은 만들 수 없습니다.").into());
         }
@@ -1023,7 +975,7 @@ impl Core {
             return;
         }
         let is_daily = draft.trigger.is_daily();
-        let shown = self.registry.shown.as_ref().filter(|s| s.draft == draft);
+        let shown = self.registry.shown.iter().find(|s| s.draft == draft);
         let terms = self.terms(&draft, look, shown.and_then(|s| s.cap), old.as_deref());
         let terms = match (terms, shown) {
             (Ok(terms), Some(shown)) if is_daily && terms.held != shown.held => Err(trf!(
@@ -1084,34 +1036,7 @@ impl Core {
             return self.problem(&NOT_MADE, &why);
         }
         if self.kept_rule(&id).is_none() {
-            self.kept.push(Kept {
-                rule: Rule {
-                    id: id.clone(),
-                    mode: TradeMode::Live,
-                    draft: draft.clone(),
-                    state: RuleState::Watching,
-                    is_registered: false,
-                    created: now,
-                    history: Vec::new(),
-                },
-                account: terms.account,
-                key: String::new(),
-                remote: None,
-                trace: None,
-                worth,
-                held: None,
-                guard: None,
-                blocked: None,
-                since: None,
-                is_unchecked: false,
-                idle: None,
-                is_leaving: false,
-                is_asked: false,
-                is_ordering: false,
-                is_unwanted: false,
-                noted: None,
-                is_stuck: false,
-            });
+            self.kept.extend(self.journal.get(&key).and_then(Kept::of));
         }
         let guard = Guard::new(terms.held, terms.cap);
         if let Some(kept) = self.kept_rule(&id) {
@@ -1326,7 +1251,8 @@ impl Core {
             let list = |status| {
                 let path = "/api/v1/conditional-orders";
                 let call = Call::get(Group::ConditionalHistory, path).of(account);
-                read_pages(client, &call.with("status", status), "conditionalOrders")
+                let call = call.with("status", status);
+                read_pages(client, &call, |v| v.list("conditionalOrders").to_vec())
             };
             let (mut all, mut is_whole) = list("OPEN")?;
             if has_lost {
@@ -1390,7 +1316,12 @@ impl Core {
             }
             Some(listed)
         });
-        let listed: Vec<Listed> = listed.collect();
+        // One that is over may have ordered on its last day, and only its runs say that.
+        let is_told = |l: &Listed| {
+            let is_over = l.state == RuleState::Expired && !l.is_deleted;
+            !is_over || answer.runs.contains_key(l.remote.id())
+        };
+        let listed: Vec<Listed> = listed.filter(is_told).collect();
         let (gone, is_whole) = (answer.gone, answer.is_whole);
         let is_working = self.follow_runs(account, asked, &listed, &gone, &answer.runs);
         self.follow_rules(account, asked, &listed, &gone, is_whole, true);
@@ -1604,9 +1535,10 @@ impl Core {
             price,
             size: OrderSize::Shares(draft.quantity),
         };
-        let sent = self.journal.get(&kept.key).map(|e| e.rate);
-        let rate = sent.unwrap_or_else(|| self.rate_for(draft.symbol.country().currency()));
-        let terms = (rate, kept.worth);
+        // The one of its registration can be a year old.
+        let rate = self.rate_for(draft.symbol.country().currency());
+        let rate = rate.or_else(|| Some(self.journal.get(&kept.key)?.rate));
+        let terms = (rate.unwrap_or_default(), kept.worth);
         let name = draft.name.trim();
         for id in orders {
             let (account, draft) = (kept.account, order.clone());
@@ -2014,201 +1946,6 @@ impl Core {
         }
         self.keep_rules();
         self.problem(tr!("규칙 확인"), &format!("{name}: {text}"));
-    }
-
-    // --- On paper -------------------------------------------------------------
-
-    /// Whether an order of a rule would be taken at this moment.
-    fn may_run(&self, draft: &RuleDraft, at: Time) -> bool {
-        if self.is_sample {
-            return true;
-        }
-        let country = draft.symbol.country();
-        let Some(calendar) = self.market.calendar(country, at) else {
-            return false;
-        };
-        match (country, draft.price) {
-            (Country::Us, OrderPrice::Limit(_)) => calendar.part(at).is_some(),
-            _ => calendar.is_regular(at),
-        }
-    }
-
-    /// Rules about the price that the last trade of a stock has met.
-    pub(super) fn run_price_rules(&mut self, symbol: &Symbol) {
-        let Some(quote) = self.market.quotes.get(symbol) else {
-            return;
-        };
-        let (price, at) = (quote.price, quote.at);
-        let currency = symbol.country().currency();
-        let rules = self.ledger().rules.iter();
-        let rules = rules.filter(|r| r.state == RuleState::Watching && r.draft.symbol == *symbol);
-        let due = rules.filter_map(|r| {
-            let why = met(r.draft.trigger, price, currency)?;
-            // A trade of the last session says nothing about this one.
-            let may_run = at.is_some_and(|at| self.may_run(&r.draft, at));
-            (may_run && self.may_run(&r.draft, self.now())).then(|| (r.id.clone(), why))
-        });
-        for (id, why) in due.collect::<Vec<_>>() {
-            self.fire(&id, &why);
-        }
-    }
-
-    /// Daily rules, once in the last part of a regular session, as the broker does it.
-    pub(super) fn run_daily_rules(&mut self, now: Time) {
-        let pause = self.setup.pace.second * 60;
-        let ledger = self.ledger();
-        let daily = ledger.rules.iter();
-        let daily = daily.filter(|r| r.state == RuleState::Watching && r.draft.trigger.is_daily());
-        let due = daily.filter_map(|r| {
-            let country = r.draft.symbol.country();
-            let day = match self.is_sample {
-                true => now.date_naive(),
-                false => self.market.calendar(country, now)?.daily_rules(now)?,
-            };
-            let is_new = ledger.looked.get(&r.id) != Some(&day);
-            let tried = self.registry.tried.get(&r.id);
-            let is_time = tried.is_none_or(|at| at.elapsed() > pause);
-            (is_new && is_time).then(|| (r.id.clone(), r.draft.clone(), day))
-        });
-        for (id, draft, day) in due.collect::<Vec<_>>() {
-            self.registry.tried.insert(id.clone(), Instant::now());
-            if self.is_sample {
-                let closes = self.market.closes_before(&draft.symbol, day);
-                self.judge_daily(&id, day, closes);
-                continue;
-            }
-            let (symbol, count) = (draft.symbol, needed(draft.trigger) + 1);
-            self.work(
-                move |client| read_candles(client, &symbol, Interval::Day, count),
-                move |core, candles| {
-                    let Ok(candles) = candles else { return };
-                    let before = candles.iter().filter(|c| c.at.date_naive() < day);
-                    core.judge_daily(&id, day, before.map(|c| c.close).collect());
-                },
-            );
-        }
-    }
-
-    /// `closes` are those before this day. The price of now stands for the one of today.
-    fn judge_daily(&mut self, id: &str, day: NaiveDate, mut closes: Vec<Decimal>) {
-        let now = self.now();
-        let rules = self.ledger().rules.iter();
-        let rule = rules.filter(|r| r.state == RuleState::Watching);
-        let Some(draft) = rule
-            .into_iter()
-            .find(|r| r.id == id)
-            .map(|r| r.draft.clone())
-        else {
-            return;
-        };
-        let country = draft.symbol.country();
-        let quote = self.market.quotes.get(&draft.symbol);
-        let today = quote
-            .filter(|q| self.is_sample || q.at.is_some_and(|at| trading_date(country, at) == day));
-        // It is tried again in a while, as long as the session goes on.
-        let Some(today) = today.map(|q| q.price) else {
-            return;
-        };
-        closes.push(today);
-        let seen = met_daily(draft.trigger, &closes);
-        let (ledger, _, stale) = self.paper_parts();
-        ledger.looked.insert(id.into(), day);
-        stale.ledger = true;
-        match seen {
-            Some((true, why)) => self.fire(id, &why),
-            other => {
-                let text = other.map_or_else(
-                    || tr!("지표를 계산할 일봉이 부족합니다.").into(),
-                    |(_, text)| trf!("조건 미충족: {text}"),
-                );
-                let rules = ledger.rules.iter_mut();
-                for rule in rules.filter(|r| r.id == id) {
-                    note(rule, now, text.clone());
-                }
-                stale.rules = true;
-            }
-        }
-    }
-
-    /// Orders on paper what a rule says, and ends it.
-    fn fire(&mut self, id: &str, why: &str) {
-        let now = self.now();
-        let (ledger, market, stale) = self.paper_parts();
-        let rule = ledger.rules.iter().find(|r| r.id == id);
-        let Some(draft) = rule.map(|r| r.draft.clone()) else {
-            return;
-        };
-        let Some(offer) = market.offer(&draft.symbol) else {
-            return;
-        };
-        let mut quantity = draft.quantity;
-        if draft.trigger.is_daily() {
-            // Strategies of the broker order what is possible if not all of it is.
-            quantity = quantity.min(ledger.possible(&draft, &offer)).floor();
-        }
-        let other = match draft.side {
-            Side::Buy => Side::Sell,
-            Side::Sell => Side::Buy,
-        };
-        let (mut trouble, mut fill) = (None, None);
-        if quantity <= Decimal::ZERO {
-            trouble = Some(tr!("주문할 수 있는 돈이나 수량이 없습니다.").to_owned());
-        } else if draft.trigger.is_daily() && ledger.has_open(&draft.symbol, other) {
-            // The broker refuses that to strategies, but not to conditional orders.
-            trouble = Some(tr!("반대 방향의 미체결 주문이 있습니다.").to_owned());
-        } else {
-            let order = OrderDraft {
-                symbol: draft.symbol.clone(),
-                side: draft.side,
-                price: order_price(&draft, offer.price),
-                size: OrderSize::Shares(quantity),
-            };
-            let (name, rule) = (market.name(&draft.symbol), draft.name.trim());
-            let (order, filled) = ledger.place(&order, &name, Some(rule), now, &offer);
-            trouble = trouble.or(ledger.refusal(&order));
-            fill = filled;
-        }
-        let order = trf!(
-            "모의 {} {}",
-            wire::side_word(draft.side),
-            wire::shares(quantity)
-        );
-        let text = match &trouble {
-            Some(trouble) => trf!("{why}. 주문하지 못했습니다: {trouble}"),
-            None if fill.is_some() => trf!("{why}. {order} 체결"),
-            None => trf!("{why}. {order} 접수"),
-        };
-        for rule in ledger.rules.iter_mut().filter(|r| r.id == id) {
-            rule.state = match trouble {
-                Some(_) => RuleState::Failed,
-                None => RuleState::Done,
-            };
-            note(rule, now, text.clone());
-        }
-        stale.rules = true;
-        stale.orders = true;
-        stale.paper = true;
-        stale.ledger = true;
-        let text = format!("{}: {text}", title(&draft));
-        match trouble {
-            Some(_) => self.problem(tr!("모의 규칙 실행 실패"), &text),
-            None => self.done(tr!("모의 규칙 실행"), &text),
-        }
-    }
-
-    /// Rules on paper whose last day has passed.
-    pub(super) fn end_rules(&mut self, now: Time) {
-        let (ledger, _, stale) = self.paper_parts();
-        for rule in &mut ledger.rules {
-            let is_waiting = matches!(rule.state, RuleState::Watching | RuleState::Paused);
-            let today = trading_date(rule.draft.symbol.country(), now);
-            if is_waiting && is_over(&rule.draft, today) {
-                rule.state = RuleState::Expired;
-                note(rule, now, tr!("기한이 지났습니다."));
-                stale.rules = true;
-                stale.ledger = true;
-            }
-        }
     }
 
     // --- What is shown --------------------------------------------------------

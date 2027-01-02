@@ -797,6 +797,8 @@ fn a_daily_rule_starts_with_what_its_confirmation_has_named() {
     let screen = Screen::live();
     let ticket = screen.check_rule(cross("상한"));
     assert!(ticket.warnings.iter().any(|w| w.contains("$260.00 이하")));
+    // The answer to another question may come after the one that the user sees.
+    screen.check_rule(cross("수량"));
     let higher = ("AAPL".to_owned(), dec!(210));
     screen.server.world().prices.extend([higher]);
     screen.wait("the new price", |s| {
@@ -1032,6 +1034,26 @@ fn a_rule_without_an_answer_is_found_in_the_list() {
         screen.wait("no rule", |s| s.store.rules.is_empty());
         assert_eq!(deleted(&screen, path), 1);
     }
+}
+
+/// The same request is repeated for minutes before its answer counts as lost.
+#[test]
+fn no_second_rule_is_made_for_a_stock_while_the_first_has_no_answer_yet() {
+    let screen = Screen::live();
+    let gate = Arc::new(AtomicBool::new(false));
+    let late = Act::Late(gate.clone());
+    screen.server.world().trouble("POST", CONDITIONALS, late, 1);
+    screen.send(Command::CreateRule(dip("하나", dec!(190))));
+    screen
+        .server
+        .wait("the rule", |w| w.conditionals.len() == 1);
+    let why = |draft| screen.check_rule(draft).blocks.join(" ");
+    assert!(why(dip("둘", dec!(180))).contains("등록 여부를 확인하지 못한 규칙"));
+    let other = Trigger::PriceAtMost(dec!(140));
+    assert_eq!(why(rule("셋", "NVDA", other, Side::Buy, 1)), "");
+    gate.store(true, Ordering::Relaxed);
+    screen.hear("규칙 등록: '하나'");
+    assert_eq!(why(dip("둘", dec!(180))), "");
 }
 
 /// A strategy whose registration got no answer and whose rules look different from those that
@@ -1439,6 +1461,37 @@ fn one_rule_that_cant_be_read_doesnt_hide_the_others() {
     screen.wait_rule("다른 것", RuleState::Done);
 }
 
+/// It may have ordered on its last day.
+#[test]
+fn a_strategy_that_is_over_hasnt_expired_until_its_runs_say_so() {
+    let screen = Screen::live();
+    create(&screen, cross("마지막 날"));
+    let mut world = screen.server.world();
+    let id = world.strategies[0]["strategyId"].as_str().unwrap();
+    let (id, runs) = (id.to_owned(), format!("{STRATEGIES}/{id}/runs"));
+    let broken = Act::Say(500, refusal("internal-error"));
+    world.trouble("GET", &runs, broken, usize::MAX);
+    world.strategies[0]["status"] = json!("FINISHED");
+    world.place("at-last", two_apples());
+    let run = json!({"runDate": "2026-07-02", "status": "TRIGGERED", "reason": null,
+        "orders": [{"orderId": "at-last", "symbol": "AAPL", "orderSide": "BUY",
+            "status": "ORDERED", "reason": null}]});
+    world.runs.insert(id, vec![run]);
+    let before = world.calls("GET", &runs).len();
+    drop(world);
+    screen
+        .server
+        .wait("some looks", |w| w.calls("GET", &runs).len() > before + 10);
+    screen.wait_rule("마지막 날", RuleState::Watching);
+    screen.server.world().calm();
+    screen.wait_rule("마지막 날", RuleState::Done);
+    assert!(!has_history(&screen, "마지막 날", "기한이 지났습니다"));
+    screen.wait("the order", |s| {
+        s.order("at-last")
+            .is_some_and(|o| o.rule.as_deref() == Some("마지막 날"))
+    });
+}
+
 #[test]
 fn a_strategy_that_was_deleted_elsewhere_and_cant_be_read_is_looked_for_in_the_orders() {
     for has_ordered in [true, false] {
@@ -1497,6 +1550,62 @@ fn an_order_of_a_rule_is_followed_and_counted() {
     screen.wait("no rule", |s| s.store.rules.is_empty());
     // There was nothing to delete at the broker.
     assert_eq!(deleted(&screen, CONDITIONALS), 0);
+}
+
+/// `dip` at 190 dollars has ordered, and two shares were bought for 199 dollars each.
+fn buy_two(world: &mut World) {
+    world.place("by-rule", two_at_most());
+    world.fill("by-rule", dec!(199));
+    world.conditionals[0]["status"] = json!("COMPLETED");
+    world.conditionals[0]["first"]["triggeredOrderId"] = json!("by-rule");
+}
+
+#[track_caller]
+fn set_rate(screen: &Screen, rate: Decimal) {
+    screen.server.world().rate = Some(rate);
+    screen.send(Command::Refresh);
+    screen.wait("the rate", |s| {
+        let real = s.store.account_portfolio.as_ref();
+        real.is_some_and(|p| p.usd_krw == Some(rate))
+    });
+}
+
+/// Why an order is too large beside what was bought today.
+#[track_caller]
+fn too_much(screen: &Screen) -> String {
+    screen.go_live(1_000_000, 1_000_000, 50);
+    let ticket = screen.check(buy("NVDA", dec!(150), 3));
+    ticket.blocks.join(" ")
+}
+
+/// A rule can wait for a year, and a dollar may cost more by then.
+#[test]
+fn what_a_rule_has_bought_counts_with_the_rate_of_that_time() {
+    let screen = Screen::live();
+    create(&screen, dip("환율", dec!(190)));
+    set_rate(&screen, dec!(1_600));
+    buy_two(&mut screen.server.world());
+    screen.hear("체결: 종목 AAPL 매수 2주");
+    let why = too_much(&screen);
+    assert!(why.contains("오늘 쓴 금액 약 638,790원"), "{why}");
+}
+
+#[test]
+fn what_a_rule_has_bought_counts_as_it_was_kept_free_if_nobody_knows_the_rate() {
+    let mut screen = Screen::live();
+    create(&screen, dip("환율 없음", dec!(190)));
+    screen.stop();
+    let mut world = screen.server.world();
+    // So late that the journal doesn't have the one of the registration any more.
+    world.set_clock("2026-08-12T23:30:00+09:00");
+    world.rate = None;
+    buy_two(&mut world);
+    drop(world);
+    screen.connect();
+    screen.hear("체결: 종목 AAPL 매수 2주");
+    set_rate(&screen, dec!(1_400));
+    let why = too_much(&screen);
+    assert!(why.contains("오늘 쓴 금액 약 560,595원"), "{why}");
 }
 
 #[test]

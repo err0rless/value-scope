@@ -444,6 +444,71 @@ fn a_rule_that_is_being_confirmed_stays_as_it_is() {
     assert_eq!(made[0].quantity, dec!(1));
 }
 
+/// Somebody may choose another one for the next time.
+#[test]
+fn who_is_reading_keeps_its_name() {
+    const READS: &str = "Claude가 읽고 있습니다";
+    const USUAL: &str = "보통 1~2분 안에 끝납니다.";
+    let mut hand = Hand::new(World::Sample);
+    hand.engine.think();
+    hand.play("open NVDA; click AI로 이 회사 정리; rest");
+    assert!(hand.sees(READS) && hand.sees(USUAL));
+    hand.play("page 설정; enter Codex; rest; page 종목");
+    hand.engine.push(vs_core::Event::AiModels(
+        AiTool::Codex,
+        AiModels {
+            chosen_effort: Some(AiEffort::Max),
+            ..vs_core::sample::ai_models(AiTool::Codex)
+        },
+    ));
+    hand.rest();
+    assert!(hand.sees(READS) && hand.sees(USUAL));
+}
+
+/// What a company does is the same tomorrow, but not the news and what the user has.
+#[test]
+fn what_is_about_today_is_asked_again_the_next_day() {
+    let asks = |days: i64, task: AiTask, script: &str| {
+        let mut hand = Hand::new(World::Sample);
+        hand.app().asked = 1;
+        // The engine isn't who tells, or a notice would be in the way.
+        hand.app().store.apply(vs_core::Event::Ai(AiJob {
+            id: 1,
+            task,
+            asked: crate::now() - vs_core::chrono::Duration::days(days),
+            state: AiState::Done(Box::new(world::long_answer())),
+        }));
+        hand.play(script);
+        let sent = hand.sent();
+        let asks = sent.iter().any(|c| matches!(c, Command::AskAi(..)));
+        assert_ne!(asks, hand.sees("데이터센터용 GPU가 매출의"), "{script}");
+        asks
+    };
+    let ask = |symbol: Option<&str>| {
+        let symbol = symbol.map(Symbol::new);
+        AiTask::Ask(symbol, None, "이유?".into())
+    };
+    let company = AiTask::Company(Symbol::new("NVDA"));
+    const QUESTION: &str = "key ctrl+J; rest; text 이유?; key Enter; rest";
+    for (task, script, is_daily) in [
+        (
+            AiTask::Briefing,
+            "page 뉴스; click AI로 내 종목 브리핑; rest".to_owned(),
+            true,
+        ),
+        (ask(None), format!("page 뉴스; {QUESTION}"), true),
+        (ask(Some("NVDA")), format!("open NVDA; {QUESTION}"), false),
+        (
+            company,
+            "open NVDA; click AI로 이 회사 정리; rest".to_owned(),
+            false,
+        ),
+    ] {
+        assert!(!asks(0, task.clone(), &script), "{script}");
+        assert_eq!(asks(1, task, &script), is_daily, "{script}");
+    }
+}
+
 #[test]
 fn what_is_canceled_was_never_asked() {
     let mut hand = Hand::new(World::Live);

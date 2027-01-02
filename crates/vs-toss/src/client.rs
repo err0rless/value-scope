@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::hash::{BuildHasher, RandomState};
+use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -55,8 +56,7 @@ impl Addresses {
     /// The real one, or `None` in any program that cargo built for a test.
     pub fn real() -> Option<Self> {
         let program = std::env::current_exe().ok()?;
-        let folder = program.parent()?.file_name()?;
-        if cfg!(test) || folder == "deps" || folder == "examples" {
+        if cfg!(test) || is_for_tests(&program) {
             return None;
         }
         Some(Self {
@@ -80,6 +80,13 @@ impl Addresses {
     fn is_local(&self) -> bool {
         self.api.starts_with("http://")
     }
+}
+
+/// By the folder in which cargo builds tests and examples. Right below the root of a drive a
+/// program has none.
+fn is_for_tests(program: &Path) -> bool {
+    let folder = program.parent().and_then(Path::file_name);
+    folder.is_some_and(|folder| folder == "deps" || folder == "examples")
 }
 
 /// What the user got from the broker to use the API.
@@ -792,6 +799,19 @@ mod tests {
         }
         assert!(client(addresses("http://127.0.0.1:1", "wss://example.com:1/")).is_none());
         assert!(client(addresses("http://127.0.0.1:1", socket)).is_some());
+    }
+
+    #[test]
+    fn a_program_is_no_test_wherever_it_lies() {
+        for (program, is_test) in [
+            ("/x/target/debug/deps/vs_toss-1", true),
+            ("/x/target/release/examples/value-scope", true),
+            ("/x/target/release/value-scope", false),
+            ("/value-scope", false),
+            ("value-scope", false),
+        ] {
+            assert_eq!(is_for_tests(Path::new(program)), is_test, "{program}");
+        }
     }
 
     #[test]

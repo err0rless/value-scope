@@ -112,13 +112,20 @@ const OFFICES: [Office; 6] = [
 
 pub fn run(cache: &Cache, inbox: &Receiver<Input>, emit: &Emit) {
     let http = Http::new();
-    let mut known: HashMap<&str, Found> = HashMap::new();
+    let mut known: HashMap<&'static str, Found> = HashMap::new();
     let mut shown = Vec::new();
     let mut next = [Instant::now(); OFFICES.len()];
     let mut asked: [Option<Instant>; OFFICES.len()] = [None; OFFICES.len()];
     let mut live_at = Instant::now();
     let mut past = Past::new();
     let mut past_next = Instant::now();
+    let mut tell = |known: &HashMap<&'static str, Found>, past: &Past| {
+        let all = indicators(&whole(known, past));
+        if all != shown {
+            shown.clone_from(&all);
+            emit(Event::Indicators(all));
+        }
+    };
     if let Some(found) = cache.get(STATISTICS, STATISTICS_LAST).map(named)
         && let Some(i) = OFFICES.iter().position(|office| office.every == MONTHLY)
     {
@@ -155,22 +162,14 @@ pub fn run(cache: &Cache, inbox: &Receiver<Input>, emit: &Emit) {
                     known.remove(office.name);
                 }
             }
-            let all = indicators(&whole(&known, &past));
-            if all != shown {
-                shown.clone_from(&all);
-                emit(Event::Indicators(all));
-            }
+            tell(&known, &past);
         }
         // What is new comes first, as the years before take a while.
         if Instant::now() >= past_next {
             if !learn_past(&http, cache, &mut past) {
                 past_next = Instant::now() + PAST_AGAIN;
             }
-            let all = indicators(&whole(&known, &past));
-            if all != shown {
-                shown.clone_from(&all);
-                emit(Event::Indicators(all));
-            }
+            tell(&known, &past);
         }
         match inbox.recv_timeout(MINUTE) {
             Ok(Input::Command(Command::Refresh)) => {
@@ -312,6 +311,8 @@ pub struct Worth {
     /// The averages of months, by their first day. Empty for what the European Central Bank
     /// doesn't follow.
     pub past: BTreeMap<NaiveDate, Decimal>,
+    /// The bank didn't answer, so nobody knows.
+    pub is_behind: bool,
 }
 
 pub fn worth(http: &Http, currency: &str, today: NaiveDate) -> Result<Worth, Failure> {
@@ -326,11 +327,20 @@ pub fn worth(http: &Http, currency: &str, today: NaiveDate) -> Result<Worth, Fai
         "https://data-api.ecb.europa.eu/service/data/EXR/M.USD+{currency}.EUR.SP00.A\
          ?startPeriod={from}&format=csvdata&detail=dataonly"
     );
-    let past =
-        text(http, &url).map_or_else(|_| BTreeMap::new(), |text| read_worth(&text, currency));
+    let past = match text(http, &url) {
+        // It has nothing of this kind.
+        Err(Failure::Status(404)) => Ok(String::new()),
+        answer => answer,
+    };
+    let is_behind = past.is_err();
+    let past = read_worth(&past.unwrap_or_default(), currency);
     let last = past.last_key_value().map(|(_, rate)| *rate);
     let now = now.or(last).ok_or(Failure::Offline)?;
-    Ok(Worth { now, past })
+    Ok(Worth {
+        now,
+        past,
+        is_behind,
+    })
 }
 
 fn read_worth(text: &str, currency: &str) -> BTreeMap<NaiveDate, Decimal> {

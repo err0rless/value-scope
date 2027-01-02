@@ -2,14 +2,16 @@
 //! the price has moved, and every line of the reports, year by year or quarter by quarter.
 
 use eframe::egui::{Align, Align2, Id, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use vs_core::maths::{add, growth, share, subtract};
 use vs_core::{
     Balance, Candle, Currency, Decimal, Figures, Fundamentals, Interval, Origin, Part, Phrase,
-    Store, Symbol, phrase, tr, trf,
+    Symbol, Time, a_year_before, phrase, tr, trading_date, trf,
 };
 
 use super::find::{self, Entry, Turn};
 use super::movement::{Movement, Since};
-use crate::app::figures::{self, kind, kind::Kind};
+use crate::app::Cx;
+use crate::app::figures::{self, kind::Kind};
 use crate::app::stock::figures_of;
 use crate::format;
 use crate::theme;
@@ -55,16 +57,17 @@ impl State {
     }
 }
 
-pub fn show(ui: &mut Ui, store: &Store, grid: &Grid, state: &mut State, symbol: &Symbol) {
-    let Some(Ok(f)) = figures_of(store, symbol) else {
+pub fn show(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &mut State, symbol: &Symbol) {
+    let Some(Ok(f)) = figures_of(cx.store, symbol) else {
         // The top of the page says why there is nothing, or that it is on its way.
         return;
     };
     ui.add_space(SECTION);
-    let days = store.candles.get(&(symbol.clone(), Interval::Day));
+    let days = cx.store.candles.get(&(symbol.clone(), Interval::Day));
     let days = days.map_or(&[][..], |(days, _)| days);
+    let movement = Movement::of(days, trading_date(symbol.country(), cx.now));
     ui.push_id("everything", |ui| {
-        market(ui, grid, symbol, f, days);
+        market(ui, grid, symbol, f, movement.as_ref());
         ui.add_space(SECTION);
         reports(ui, f, state);
         figures::notes(ui, f);
@@ -77,6 +80,7 @@ pub fn entries(
     f: Option<&Fundamentals>,
     days: &[Candle],
     State { by, .. }: &State,
+    now: Time,
 ) -> Vec<Entry> {
     let untold = |name, part| Entry::untold(name, part, tr!("알 수 없음"));
     let start = |name: Phrase, id: Id| match f {
@@ -99,7 +103,7 @@ pub fn entries(
         let value = f.map(|f| figures::text_of(f, kind));
         all.push(line(kind.name(), WORTH, value, id));
     }
-    let movement = Movement::of(days);
+    let movement = Movement::of(days, trading_date(symbol.country(), now));
     let fact = |name: &str| spot::name(("fact", name));
     for (name, since) in SINCE {
         let name = name.get();
@@ -180,9 +184,14 @@ const SINCE: [(Phrase, Since); 8] = [
 ];
 
 /// How highly the company is valued, side by side with how its price got there.
-fn market(ui: &mut Ui, grid: &Grid, symbol: &Symbol, f: &Fundamentals, days: &[Candle]) {
+fn market(
+    ui: &mut Ui,
+    grid: &Grid,
+    symbol: &Symbol,
+    f: &Fundamentals,
+    movement: Option<&Movement>,
+) {
     let is_sample = f.origin == Origin::Sample;
-    let movement = Movement::of(days);
     page::columns(ui, grid, [1, 1, 1], |[value, change, place]| {
         page::section_about(value, &ALL, &WORTH, is_sample, |_| {});
         for kind in VALUE {
@@ -190,14 +199,14 @@ fn market(ui: &mut Ui, grid: &Grid, symbol: &Symbol, f: &Fundamentals, days: &[C
         }
         page::section_about(change, &CHANGE, tr!("배당 제외"), false, |_| {});
         for (name, since) in SINCE {
-            let now = movement.as_ref().and_then(|m| m.since(since));
+            let now = movement.and_then(|m| m.since(since));
             let what = tr!(
                 "그때의 종가와 지금 주가를 견줍니다. 액면분할은 반영하고 배당은 넣지 않았습니다."
             );
             fact(change, &name, now.map(format::signed_percent), what);
         }
         page::section(place, &PLACE, |_| {});
-        for (name, text, what) in places(movement.as_ref(), f.currency) {
+        for (name, text, what) in places(movement, f.currency) {
             fact(place, name, text, what);
         }
     });
@@ -265,20 +274,6 @@ fn places(movement: Option<&Movement>, currency: Currency) -> [Fact; 9] {
 /// As high as the figures beside it.
 pub fn fact(ui: &mut Ui, name: &str, value: Option<String>, what: &str) {
     figures::fact(ui, 34.0, name, value, what);
-}
-
-fn said(value: &str) -> &str {
-    match value {
-        format::UNKNOWN => tr!("알 수 없음"),
-        value => value,
-    }
-}
-
-fn color_of(value: &str) -> eframe::egui::Color32 {
-    match value {
-        format::UNKNOWN => theme::muted(),
-        _ => theme::text(),
-    }
 }
 
 // --- What the reports say -----------------------------------------------------
@@ -349,31 +344,17 @@ const fn yearly(name: Phrase, write: Write, of: Of, what: Phrase) -> Line {
     }
 }
 
-fn share(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    a?.checked_div(b.filter(|b| *b > Decimal::ZERO)?)
-}
-
-fn minus(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    a?.checked_sub(b?)
-}
-
-fn plus(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
-    a?.checked_add(b?)
-}
-
 impl Period {
     fn margin(&self, part: Part) -> Option<Decimal> {
         self.now.margin(part)
     }
 
-    /// Nothing grows from a loss.
     fn growth(&self, part: Part) -> Option<Decimal> {
-        let before = part(self.before.as_ref()?);
-        share(minus(part(&self.now), before), before)
+        growth(part(self.before.as_ref()?), part(&self.now))
     }
 
     fn net_debt(&self) -> Option<Decimal> {
-        minus(self.now.balance.debt, self.now.balance.cash)
+        subtract(self.now.balance.debt, self.now.balance.cash)
     }
 
     fn per_share(&self, part: Part) -> Option<Decimal> {
@@ -396,12 +377,12 @@ impl Period {
     }
 
     fn roic(&self) -> Option<Decimal> {
-        let earned = minus(self.now.operating_income, self.now.taxes);
-        share(earned, plus(self.now.equity, self.net_debt()))
+        let earned = subtract(self.now.operating_income, self.now.taxes);
+        share(earned, add(self.now.equity, self.net_debt()))
     }
 
     fn paid(&self) -> Option<Decimal> {
-        plus(self.now.dividends, self.now.buybacks)
+        add(self.now.dividends, self.now.buybacks)
     }
 }
 
@@ -798,17 +779,14 @@ fn periods(f: &Fundamentals, by: By) -> Vec<Period> {
     let period = |now: &Figures| Period {
         name: match by {
             By::Year => now.period.split('.').next().unwrap_or_default().into(),
-            By::Quarter => kind::period_name(&now.period),
+            By::Quarter => format::period_name(&now.period).into_owned(),
         },
         now: now.clone(),
         before: a_year_before(all, now).cloned(),
         own: None,
     };
     let mut periods: Vec<_> = all.iter().map(period).collect();
-    let is_over = f.years.last().is_some_and(|last| {
-        (last.revenue, last.net_income) == (f.latest.revenue, f.latest.net_income)
-    });
-    if by == By::Year && !is_over {
+    if by == By::Year && !f.is_year_over() {
         let mut now = f.latest.clone();
         // The press may learn of sales before anybody counts what there is.
         now.equity = f.equity;
@@ -834,23 +812,10 @@ fn periods(f: &Fundamentals, by: By) -> Vec<Period> {
     periods
 }
 
-/// `2026.09` and `2025` in months.
-fn months(period: &str) -> Option<i32> {
-    let (year, month) = period.split_once('.').unwrap_or((period, "12"));
-    Some(year.parse::<i32>().ok()? * 12 + month.parse::<i32>().ok()?)
-}
-
-fn a_year_before<'a>(all: &'a [Figures], now: &Figures) -> Option<&'a Figures> {
-    let end = months(&now.period)?;
-    // Weeks may shift the end by a month.
-    let is_it = |f: &&Figures| months(&f.period).is_some_and(|m| (11..=13).contains(&(end - m)));
-    all.iter().find(is_it)
-}
-
 /// The sums of the four quarters before the last four, without a gap between them.
 fn four_quarters_before(quarters: &[Figures]) -> Option<Figures> {
     let last = &quarters[quarters.len().checked_sub(8)?..];
-    let ends: Option<Vec<i32>> = last.iter().map(|f| months(&f.period)).collect();
+    let ends: Option<Vec<i32>> = last.iter().map(Figures::months).collect();
     let is_whole = ends?
         .windows(2)
         .all(|pair| (2..=4).contains(&(pair[1] - pair[0])));
@@ -957,7 +922,7 @@ fn row(ui: &mut Ui, f: &Fundamentals, (group, top): (&str, f32), line: &Line, pe
         .collect();
     let info = || {
         let all = periods.iter().zip(&values);
-        let all = all.map(|(period, value)| format!("{} {}", period.name, said(value)));
+        let all = all.map(|(period, value)| format!("{} {}", period.name, figures::spoken(value)));
         let all = all.collect::<Vec<_>>().join(", ");
         WidgetInfo::labeled(WidgetType::Label, true, format!("{}: {all}", line.name))
     };
@@ -994,7 +959,7 @@ fn row(ui: &mut Ui, f: &Fundamentals, (group, top): (&str, f32), line: &Line, pe
         };
         let at = pos2(end_of(rect, i, count), rect.center().y);
         let galley = text::fitted_number(ui, value, font, SIZE, 10.0, room);
-        text::put(ui.painter(), at, right, galley, color_of(value));
+        text::put(ui.painter(), at, right, galley, figures::color_of(value));
     }
 }
 
@@ -1082,7 +1047,7 @@ mod tests {
             f.quarters[7].revenue.unwrap(),
             f.quarters[3].revenue.unwrap(),
         );
-        assert_eq!(last, Some((now - before) / before));
+        assert_eq!(last, Some(((now - before) / before).round_dp(6)));
         // Nothing grows from a loss, and a gap is no year.
         f.quarters[3].net_income = Some(dec!(-5));
         let quarters = periods(&f, By::Quarter);

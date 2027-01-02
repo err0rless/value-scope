@@ -1,7 +1,8 @@
 //! When the markets trade, and which day it is for them.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+use chrono::{Duration, NaiveDate};
 use serde_json::Value;
+pub use vs_core::trading_date;
 use vs_core::{Country, MarketHours, Session, Time, tr, trf};
 
 use crate::wire::{Fields, clock, seoul};
@@ -10,31 +11,6 @@ use crate::wire::{Fields, clock, seoul};
 const DAILY_RULES: Duration = Duration::minutes(90);
 /// Amounts and parts of a share can't be ordered in the last hour.
 const LAST_PARTS: Duration = Duration::hours(1);
-
-/// The time on a clock in New York.
-pub fn new_york(at: Time) -> NaiveDateTime {
-    let utc = at.naive_utc();
-    let sunday = |month: u32, nth: u32, hour: u32| {
-        let first = NaiveDate::from_ymd_opt(utc.year(), month, 1)?;
-        let days = (7 - first.weekday().num_days_from_sunday()) % 7 + 7 * (nth - 1);
-        (first + Duration::days(days.into())).and_hms_opt(hour, 0, 0)
-    };
-    // From the second Sunday of March to the first one of November, always at 2:00.
-    let is_summer = match (sunday(3, 2, 7), sunday(11, 1, 6)) {
-        (Some(start), Some(end)) => start <= utc && utc < end,
-        _ => false,
-    };
-    utc - Duration::hours(if is_summer { 4 } else { 5 })
-}
-
-/// The trading day a moment belongs to. An American one lasts from 20:00 to 20:00 in New
-/// York and carries the date on which it ends, so it runs past midnight in Korea.
-pub fn trading_date(country: Country, at: Time) -> NaiveDate {
-    match country {
-        Country::Kr => at.with_timezone(&seoul()).date_naive(),
-        Country::Us => (new_york(at) + Duration::hours(4)).date(),
-    }
-}
 
 /// The day that the limits count for. It changes at 8:00 in Korea, after the American
 /// trading day and before the Korean one. At midnight the amount of a day could be spent
@@ -231,41 +207,6 @@ pub mod tests {
             "nextBusinessDay": american("2026-07-06", "2026-07-07"),
         });
         Calendar::read(&result, Country::Us).unwrap()
-    }
-
-    #[test]
-    fn new_york_changes_its_clock_twice_a_year() {
-        for (utc, local) in [
-            ("2026-03-08T06:59:59Z", "2026-03-08T01:59:59"),
-            ("2026-03-08T07:00:00Z", "2026-03-08T03:00:00"),
-            ("2026-11-01T05:59:59Z", "2026-11-01T01:59:59"),
-            ("2026-11-01T06:00:00Z", "2026-11-01T01:00:00"),
-            ("2027-01-01T05:00:00Z", "2027-01-01T00:00:00"),
-            // A March that starts on a Sunday, and a November as well.
-            ("2020-03-08T07:00:00Z", "2020-03-08T03:00:00"),
-            ("2020-11-01T06:00:00Z", "2020-11-01T01:00:00"),
-        ] {
-            assert_eq!(new_york(at(utc)), local.parse().unwrap(), "{utc}");
-        }
-    }
-
-    #[test]
-    fn an_american_trading_day_runs_past_midnight_in_korea() {
-        let day = |text| trading_date(Country::Us, at(text));
-        // In summer it starts at 9:00 in Korea and in winter at 10:00.
-        for (moment, expected) in [
-            ("2026-07-02T08:59:00+09:00", "2026-07-01"),
-            ("2026-07-02T09:00:00+09:00", "2026-07-02"),
-            ("2026-07-02T23:59:00+09:00", "2026-07-02"),
-            ("2026-07-03T04:59:00+09:00", "2026-07-02"),
-            ("2026-12-10T09:59:00+09:00", "2026-12-09"),
-            ("2026-12-10T10:00:00+09:00", "2026-12-10"),
-            ("2026-12-11T05:59:00+09:00", "2026-12-10"),
-        ] {
-            assert_eq!(day(moment), date(expected), "{moment}");
-        }
-        let korean = trading_date(Country::Kr, at("2026-07-03T00:01:00+09:00"));
-        assert_eq!(korean, date("2026-07-03"));
     }
 
     #[test]

@@ -99,10 +99,28 @@ pub enum Side {
     Sell,
 }
 
+impl Side {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Buy => Self::Sell,
+            Self::Sell => Self::Buy,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum OrderPrice {
     Limit(Decimal),
     Market,
+}
+
+impl OrderPrice {
+    pub fn limit(self) -> Option<Decimal> {
+        match self {
+            Self::Limit(price) => Some(price),
+            Self::Market => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
