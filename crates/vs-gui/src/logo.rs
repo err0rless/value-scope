@@ -37,23 +37,27 @@ struct Tube {
 const LARGE: Tube = Tube {
     end: [64.0, 66.0],
     bend: [128.0, 194.0],
-    outside: 26.5,
+    outside: 29.0,
     inside: 20.0,
     levels: [134.0, 90.0],
 };
-/// Without the glass, whose walls are thinner than a pixel here.
+/// With thicker walls and nothing on them, as they would be thinner than a pixel here.
 const SMALL: Tube = Tube {
     end: [60.0, 62.0],
     bend: [128.0, 198.0],
-    outside: 28.0,
-    inside: 28.0,
+    outside: 31.0,
+    inside: 19.0,
     levels: [136.0, 88.0],
 };
 /// The largest icon in pixels that shows the small drawing.
 const SMALL_UP_TO: usize = 32;
+/// The largest one whose empty glass is gray, as white between such thin walls falls apart.
+const TINY_UP_TO: usize = 20;
 
 const WHITE: Color = rgb(0xffffff);
 const INK: Color = rgb(0x1c1c1e);
+/// The glass seen from the side. Dark, or the empty part of the V is lost on the porcelain.
+const WALL: Color = rgb(0x3a3a3e);
 
 impl Tube {
     /// How far a place is from the middle of the tube, and whether it is on the outer side.
@@ -96,7 +100,7 @@ fn slope(stops: &[(f32, f32)], y: f32) -> f32 {
 }
 
 /// The color at a place of the square of 256. Nothing outside of its soft corners.
-fn color_at(at: [f32; 2], is_small: bool) -> Option<Color> {
+fn color_at(at: [f32; 2], size: usize) -> Option<Color> {
     let [x, y] = at;
     let (dx, dy) = ((x - 128.0).abs() / 128.0, (y - 128.0).abs() / 128.0);
     let out = (dx.powi(5) + dy.powi(5)).powf(0.2);
@@ -110,8 +114,13 @@ fn color_at(at: [f32; 2], is_small: bool) -> Option<Color> {
         (1.0, rgb(0xcdcbc7)),
     ];
     let mut color = fade(&ground, height);
-    color = if is_small {
-        small_tube(at, color)
+    color = if size <= SMALL_UP_TO {
+        let empty = if size <= TINY_UP_TO {
+            rgb(0x8e8e93)
+        } else {
+            mix(color, WHITE, 0.6)
+        };
+        small_tube(at, color, empty)
     } else {
         large_tube(at, color)
     };
@@ -130,12 +139,14 @@ fn color_at(at: [f32; 2], is_small: bool) -> Option<Color> {
     Some(color)
 }
 
-fn small_tube(at: [f32; 2], ground: Color) -> Color {
+fn small_tube(at: [f32; 2], ground: Color, empty: Color) -> Color {
     let (away, _) = SMALL.away(at);
     if SMALL.is_ink(at, away) {
         INK
+    } else if away <= SMALL.inside {
+        empty
     } else if away <= SMALL.outside {
-        rgb(0xa09fa0)
+        WALL
     } else {
         ground
     }
@@ -158,8 +169,7 @@ fn large_tube(at: [f32; 2], ground: Color) -> Color {
             slope(&[(0.0, 0.95), (0.5, 0.7), (1.0, 0.35)], height),
         );
         if away > tube.inside {
-            let wall = [(0.0, 0.25), (0.6, 0.34), (1.0, 0.48)];
-            color = mix(color, INK, slope(&wall, height));
+            color = WALL;
         }
     }
     if tube.is_ink(at, away) {
@@ -183,9 +193,9 @@ fn large_tube(at: [f32; 2], ground: Color) -> Color {
     // Light on the edge of the glass, longest on the inner side, and the edge itself.
     let edge = tube.outside - away;
     if (0.0..2.4).contains(&edge) {
-        color = mix(color, WHITE, slope(&[(42.0, 1.0), (120.0, 0.0)], y));
+        color = mix(color, WHITE, slope(&[(42.0, 0.35), (120.0, 0.0)], y));
         if !is_outer && y > tube.end[1] - 12.0 {
-            color = mix(color, WHITE, slope(&[(42.0, 1.0), (142.0, 0.55)], y));
+            color = mix(color, WHITE, slope(&[(42.0, 0.35), (142.0, 0.3)], y));
         }
     }
     if edge.abs() < 0.6 {
@@ -197,7 +207,6 @@ fn large_tube(at: [f32; 2], ground: Color) -> Color {
 /// The logo as rows of RGBA pixels.
 pub fn paint(size: usize) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(size * size * 4);
-    let is_small = size <= SMALL_UP_TO;
     // Samples per pixel in each direction. The thinnest lines need them in a small icon.
     let fine = (320 / size.max(1)).clamp(4, 10);
     let step = 256.0 / (size * fine) as f32;
@@ -208,7 +217,7 @@ pub fn paint(size: usize) -> Vec<u8> {
             for i in 0..fine * fine {
                 let x = (column * fine + i % fine) as f32 + 0.5;
                 let y = (row * fine + i / fine) as f32 + 0.5;
-                if let Some(color) = color_at([x * step, y * step], is_small) {
+                if let Some(color) = color_at([x * step, y * step], size) {
                     count += 1;
                     for (sum, part) in sum.iter_mut().zip(color) {
                         *sum += part;
