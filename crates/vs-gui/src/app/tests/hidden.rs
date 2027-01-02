@@ -211,7 +211,11 @@ fn can_be_read(name: &str, hand: &mut Hand) -> bool {
 #[test]
 fn nothing_tells_how_much_there_is() {
     tour(hidden(), crate::LEAST, false, |name, hand, _| {
-        if WAITING.contains(&name) {
+        // The ring of a ticket follows its seconds a little later than the text does.
+        let has_ring = hand.layers()[1]
+            .iter()
+            .any(|(text, _)| text.contains("초 안에"));
+        if WAITING.contains(&name) || has_ring {
             hand.hold_still();
         }
         // The cursor in a field blinks nevertheless.
