@@ -63,8 +63,8 @@ impl Own {
     /// Counted from the nearer end: `가장 높음`, `3번째로 낮음`.
     pub fn rank(&self) -> String {
         let (before, word) = match self.lower < self.higher {
-            true => (self.lower, tr!("낮음", "lowest")),
-            false => (self.higher, tr!("높음", "highest")),
+            true => (self.lower, tr!("낮음" as rank)),
+            false => (self.higher, tr!("높음" as rank)),
         };
         match before {
             0 if is_english() => match self.lower < self.higher {
@@ -116,22 +116,13 @@ impl Group {
     pub fn words(&self) -> Option<String> {
         const SUBJECTS: [&[(Metric, Phrase)]; 3] = [
             &[
-                (Metric::OperatingMargin, phrase("이익률", "margin")),
-                (
-                    Metric::Roe,
-                    phrase("자본으로 버는 이익", "return on equity"),
-                ),
+                (Metric::OperatingMargin, phrase!("이익률")),
+                (Metric::Roe, phrase!("자본으로 버는 이익")),
             ],
-            &[(
-                Metric::RevenueGrowth,
-                phrase("매출 성장률", "revenue growth"),
-            )],
+            &[(Metric::RevenueGrowth, phrase!("매출 성장률" as inline))],
             &[
-                (Metric::Per, phrase("이익에 견준 주가", "price to earnings")),
-                (
-                    Metric::Pbr,
-                    phrase("순자산에 견준 주가", "price to book value"),
-                ),
+                (Metric::Per, phrase!("이익에 견준 주가")),
+                (Metric::Pbr, phrase!("순자산에 견준 주가")),
             ],
         ];
         let level = |metric| Some(self.standing(metric)?.own?.level());

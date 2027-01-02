@@ -74,35 +74,11 @@ pub(super) fn column(
     for kind in kind::PRICE {
         row(ui, symbol, known, *kind);
     }
-    group(
-        ui,
-        symbol,
-        known,
-        tr!("수익성", "Profitability"),
-        kind::EARNINGS,
-    );
+    group(ui, symbol, known, tr!("수익성"), kind::EARNINGS);
     growth(ui, symbol, known);
-    group(
-        ui,
-        symbol,
-        known,
-        tr!("재무 건전성", "Financial health"),
-        kind::HEALTH,
-    );
-    group(
-        ui,
-        symbol,
-        known,
-        tr!("주주환원", "Shareholder returns"),
-        kind::OWNERS,
-    );
-    group(
-        ui,
-        symbol,
-        known,
-        tr!("규모와 주당 가치", "Size and per-share values"),
-        kind::SIZE,
-    );
+    group(ui, symbol, known, tr!("재무 건전성"), kind::HEALTH);
+    group(ui, symbol, known, tr!("주주환원"), kind::OWNERS);
+    group(ui, symbol, known, tr!("규모와 주당 가치"), kind::SIZE);
     if let Some(f) = known {
         notes(ui, f);
     }
@@ -120,25 +96,16 @@ fn group(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>, title: &str
 pub(super) fn notes(ui: &mut Ui, f: &Fundamentals) {
     ui.add_space(BETWEEN);
     if !f.notes.is_empty() {
-        page::section(ui, tr!("이 지표를 읽을 때", "About these figures"), |_| {});
+        page::section(ui, tr!("이 지표를 읽을 때"), |_| {});
     }
     for note in &f.notes {
         text::paragraph(ui, note, 13.5, theme::muted());
         ui.add_space(4.0);
     }
-    let day = f.as_of.map(|day| {
-        trf!(
-            " · {}까지의 실적",
-            " · results up to {}",
-            format::short_day(day)
-        )
-    });
-    let source = trf!(
-        "자료 {}{}",
-        "Source: {}{}",
-        f.source,
-        day.unwrap_or_default()
-    );
+    let day = f
+        .as_of
+        .map(|day| trf!(" · {}까지의 실적", format::short_day(day)));
+    let source = trf!("자료 {}{}", f.source, day.unwrap_or_default());
     text::paragraph(ui, &source, 13.5, theme::muted());
 }
 
@@ -173,14 +140,14 @@ fn price(
 
     let about = course.map_or(String::new(), |(_, course)| {
         let time = format::duration(course.past.from, course.past.to);
-        trf!("최근 {time}", "last {time}")
+        trf!("최근 {time}")
     });
     // The price at the top of the page says so as well.
     let quote = store.quotes.get(symbol);
     let is_marked = quote.is_some_and(|q| q.origin == Origin::Sample);
     let is_sample = !is_marked && known.is_some_and(|f| f.origin == Origin::Sample);
     let top = ui.cursor().top();
-    page::section_about(ui, tr!("주가 수준", "Valuation"), &about, is_sample, |_| {});
+    page::section_about(ui, tr!("주가 수준"), &about, is_sample, |_| {});
     if course.is_none() && !is_waiting {
         for kind in MULTIPLES {
             row(ui, symbol, known, kind);
@@ -220,14 +187,7 @@ fn price(
         None => {
             let place = rect.with_min_y(rect.top() + candles::LEGEND);
             inside(ui, "no way", place, Layout::default(), |ui| {
-                page::empty(
-                    ui,
-                    tr!(
-                        "지난 흐름을 기다리고 있습니다.",
-                        "Waiting for the past values."
-                    ),
-                    None,
-                );
+                page::empty(ui, tr!("지난 흐름을 기다리고 있습니다."), None);
             });
         }
     }
@@ -302,17 +262,13 @@ fn multiple(
 pub(super) fn way(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: &Course, rect: Rect) {
     let past = &course.past;
     let note = match kind.value(f) {
-        Value::Known(_) => trf!(
-            "지금보다 낮았던 날 {}",
-            "Lower than now on {} of days",
-            share(past.rank)
-        ),
+        Value::Known(_) => trf!("지금보다 낮았던 날 {}", share(past.rank)),
         Value::Word(word, _) => {
             let is = format::particle(word, "이라", "라");
             let lower = word.to_lowercase();
-            trf!("지금은 {word}{is} 값이 없습니다", "No value now: {lower}")
+            trf!("지금은 {word}{is} 값이 없습니다")
         }
-        Value::Unknown => tr!("지금 값은 알 수 없습니다", "The value now is unknown").into(),
+        Value::Unknown => tr!("지금 값은 알 수 없습니다").into(),
     };
     let line = past::Past {
         name: kind.name(),
@@ -336,17 +292,17 @@ fn share(rank: Decimal) -> String {
 /// Why there was no value on a day. One of the last two reports before it counted then.
 fn why_gap(f: &Fundamentals, kind: Kind, day: NaiveDate) -> &'static str {
     let (part, word): (fn(&Basis) -> Option<Decimal>, _) = match kind {
-        Kind::Per => (|basis| basis.net_income, tr!("적자", "Loss")),
-        Kind::Pbr => (|basis| basis.equity, tr!("자본잠식", "Negative equity")),
-        Kind::EvEbitda => (|basis| basis.ebitda, tr!("적자", "Loss")),
-        Kind::Dividend => (|basis| basis.dividends, tr!("배당 없음", "No dividend")),
+        Kind::Per => (|basis| basis.net_income, tr!("적자")),
+        Kind::Pbr => (|basis| basis.equity, tr!("자본잠식")),
+        Kind::EvEbitda => (|basis| basis.ebitda, tr!("적자")),
+        Kind::Dividend => (|basis| basis.dividends, tr!("배당 없음")),
         _ => (|_| None, ""),
     };
     let before = f.history.iter().rev().filter(|basis| basis.end < day);
     let is_below = |basis: &Basis| part(basis).is_some_and(|value| value <= Decimal::ZERO);
     match before.take(2).any(is_below) {
         true => word,
-        false => tr!("값 없음", "No value"),
+        false => tr!("값 없음"),
     }
 }
 
@@ -416,7 +372,7 @@ fn growth(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>) {
     const FRONT: f32 = 66.0;
     const WIDEST: f32 = 98.0;
     ui.add_space(BETWEEN);
-    page::section(ui, tr!("성장", "Growth"), |_| {});
+    page::section(ui, tr!("성장"), |_| {});
     let size = vec2(ui.available_width(), ROW);
     let Some(f) = known else {
         for (i, growth) in GROWTH.iter().enumerate() {
@@ -447,7 +403,7 @@ fn growth(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>) {
             let all = columns.iter().zip(&texts);
             let all = all.map(|((_, name), text)| format!("{name} {}", spoken(text)));
             let all = all.collect::<Vec<_>>().join(", ");
-            let text = trf!("{} 성장 {all}", "{} growth: {all}", growth.name);
+            let text = trf!("{} 성장 {all}", growth.name);
             WidgetInfo::labeled(WidgetType::Label, true, text)
         };
         let response = place(
@@ -508,12 +464,12 @@ impl Steps {
         };
         let mut columns = Vec::new();
         if has(Column::Quarter) {
-            columns.push((Column::Quarter, tr!("최근 분기", "Last qtr").to_owned()));
+            columns.push((Column::Quarter, tr!("최근 분기" as short).to_owned()));
         }
-        columns.push((Column::Year, tr!("최근 연도", "Last FY").to_owned()));
+        columns.push((Column::Year, tr!("최근 연도" as short).to_owned()));
         let years = all.iter().find_map(|steps| Some(steps.years.as_ref()?.1));
         if let Some(years) = years.filter(|_| has(Column::Years)) {
-            columns.push((Column::Years, trf!("{years}년 연평균", "{years}-yr avg")));
+            columns.push((Column::Years, trf!("{years}년 연평균" as short)));
         }
         columns
     }
@@ -593,7 +549,7 @@ fn in_sentence(name: &str) -> String {
 /// What screen readers say.
 fn spoken(text: &str) -> &str {
     match text {
-        format::UNKNOWN => tr!("알 수 없음", "Unknown"),
+        format::UNKNOWN => tr!("알 수 없음"),
         text => text,
     }
 }
@@ -643,76 +599,49 @@ fn before(ui: &mut Ui, kind: Kind, course: &Course, has_now: bool) {
     let values = [past.low, past.middle, past.high];
     let [low, middle, high] = values.map(|value| {
         let value = past::short(kind.unit() * format::float(value));
-        format!(
-            "{value}{}",
-            if kind.is_percent() {
-                "%"
-            } else {
-                tr!("배", "x")
-            }
-        )
+        format!("{value}{}", if kind.is_percent() { "%" } else { tr!("배") })
     });
     let from = format::short_day(past.from);
-    let mut text = trf!(
-        "{from}부터 최저 {low}, 중간 {middle}, 최고 {high}입니다.",
-        "Since {from}: low {low}, median {middle}, high {high}."
-    );
+    let mut text = trf!("{from}부터 최저 {low}, 중간 {middle}, 최고 {high}입니다.");
     if has_now {
-        text += &trf!(
-            " 지금보다 낮았던 날은 {}입니다.",
-            " It was lower than now on {} of days.",
-            share(past.rank)
-        );
+        text += &trf!(" 지금보다 낮았던 날은 {}입니다.", share(past.rank));
     }
     text::paragraph(ui, &text, 13.0, theme::text());
-    let how = tr!(
-        "지난 값은 그날의 주가와 그때까지 나온 실적으로 계산했습니다.",
-        "Past values use the price of each day and the results published by then."
-    );
+    let how = tr!("지난 값은 그날의 주가와 그때까지 나온 실적으로 계산했습니다.");
     text::paragraph(ui, how, 13.0, theme::muted());
 }
 
 fn explain_growth(ui: &mut Ui, f: &Fundamentals, growth: Growth, steps: &Steps) {
-    heading(ui, &trf!("{} 성장", "{} growth", growth.name), "");
+    heading(ui, &trf!("{} 성장", growth.name), "");
     let subject = format::particle(&growth.name, "이", "가");
     let what = trf!(
         "{}{subject} 얼마나 늘거나 줄었는지 나타냅니다.",
-        "How much {} has risen or fallen.",
         in_sentence(&growth.name)
     );
     text::paragraph(ui, &what, 13.5, theme::text());
     let years = steps.years.as_ref();
-    let average = years.map_or(tr!("연평균", "Yearly average").into(), |(_, years)| {
-        trf!("{years}년 연평균", "{years}-year average")
+    let average = years.map_or(tr!("연평균").into(), |(_, years)| {
+        trf!("{years}년 연평균")
     });
     let all = [
         (
-            tr!("최근 분기", "Last quarter"),
+            tr!("최근 분기"),
             steps.get(Column::Quarter),
-            tr!(
-                "1년 전 같은 분기의 실적이 없습니다.",
-                "there are no results for the same quarter a year ago."
-            ),
+            tr!("1년 전 같은 분기의 실적이 없습니다."),
         ),
         (
-            tr!("최근 연도", "Last fiscal year"),
+            tr!("최근 연도"),
             steps.get(Column::Year),
-            tr!(
-                "두 사업연도의 실적이 있어야 합니다.",
-                "results of two fiscal years are needed."
-            ),
+            tr!("두 사업연도의 실적이 있어야 합니다."),
         ),
         (
             &*average,
             steps.get(Column::Years),
-            tr!(
-                "세 사업연도의 실적이 있어야 합니다.",
-                "results of three fiscal years are needed."
-            ),
+            tr!("세 사업연도의 실적이 있어야 합니다."),
         ),
     ];
     let sum = |value: Option<Decimal>| {
-        value.map_or(tr!("알 수 없음", "Unknown").into(), |v| {
+        value.map_or(tr!("알 수 없음").into(), |v| {
             format::amount(f.currency, v)
         })
     };
@@ -723,16 +652,14 @@ fn explain_growth(ui: &mut Ui, f: &Fundamentals, growth: Growth, steps: &Steps) 
         };
         let rate = step
             .text()
-            .unwrap_or(tr!("계산할 수 없음", "can't be calculated").into());
+            .unwrap_or(tr!("계산할 수 없음" as inline).into());
         text::paragraph(ui, &format!("{name} {rate}"), 13.0, theme::text());
         ui.add_space(-4.0);
         let text = format!("{}, {} → {}", step.time, sum(step.before), sum(step.now));
         text::paragraph(ui, &text, 13.0, theme::muted());
     }
-    let how = tr!(
-        "분기는 1년 전 같은 분기와 견줍니다. 계절에 따라 달라지는 회사가 많기 때문입니다.",
-        "Quarters are compared with the same quarter a year ago, as many businesses are seasonal."
-    );
+    let how =
+        tr!("분기는 1년 전 같은 분기와 견줍니다. 계절에 따라 달라지는 회사가 많기 때문입니다.");
     text::paragraph(ui, how, 13.0, theme::muted());
 }
 
@@ -744,7 +671,7 @@ fn scale(ui: &mut Ui, kind: Kind, value: Decimal) {
     let unit = match kind {
         _ if kind.is_percent() => "%",
         Kind::Peg => "",
-        _ => tr!("배", "x"),
+        _ => tr!("배"),
     };
     let end = |value: i64| {
         let sign = if value < 0 { format::MINUS } else { "" };

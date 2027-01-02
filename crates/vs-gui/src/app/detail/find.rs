@@ -29,9 +29,9 @@ use crate::ui::text;
 use crate::ui::widgets::{Touch, focus_ring};
 
 /// Behind what leads to several lines at once, in the place where others have their part.
-pub const START: Phrase = phrase("모아 보기", "Section");
-const SUMMARY: Phrase = phrase("요약", "Summary");
-const NAME: Phrase = phrase("지표 찾기", "Find a figure");
+pub const START: Phrase = phrase!("모아 보기");
+const SUMMARY: Phrase = phrase!("요약");
+const NAME: Phrase = phrase!("지표 찾기");
 
 // --- What there is ------------------------------------------------------------
 
@@ -113,7 +113,7 @@ impl Entry {
     /// As screen readers say it.
     pub fn spoken(&self) -> String {
         let value = match self.value.as_str() {
-            format::UNKNOWN => tr!("알 수 없음", "Unknown"),
+            format::UNKNOWN => tr!("알 수 없음"),
             value => value,
         };
         let words = format!("{} {value}", self.name);
@@ -140,7 +140,7 @@ pub fn entries(
         let Some(f) = f else {
             all.push(Entry {
                 is_start: true,
-                ..Entry::untold(subject.name(), SUMMARY.get(), tr!("알 수 없음", "unknown"))
+                ..Entry::untold(subject.name(), SUMMARY.get(), tr!("알 수 없음" as inline))
             });
             continue;
         };
@@ -348,20 +348,13 @@ pub fn show(
     let shown = state
         .lookup
         .show(ctx, "figures", page.control, |ui, lookup| {
-            lookup.field(ui, &NAME, tr!("지표 이름이나 약자", "Name or abbreviation"));
+            lookup.field(ui, &NAME, tr!("지표 이름이나 약자"));
             if is_waiting {
-                page::empty(
-                    ui,
-                    tr!("지표를 불러오고 있습니다.", "Loading the figures."),
-                    None,
-                );
+                page::empty(ui, tr!("지표를 불러오고 있습니다."), None);
                 return None;
             }
             if found.is_empty() {
-                let words = trf!(
-                    "'{wanted}'에 맞는 지표가 없습니다. 종목은 Ctrl+F로 찾습니다.",
-                    "No figure fits '{wanted}'. Stocks are found with Ctrl+F."
-                );
+                let words = trf!("'{wanted}'에 맞는 지표가 없습니다. 종목은 Ctrl+F로 찾습니다.");
                 page::empty(ui, &words, None);
                 return None;
             }
@@ -388,7 +381,7 @@ fn list(
     sheet::scroll(ui, "found", height, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         if is_start {
-            lookup::title(ui, tr!("많이 보는 지표", "Popular figures"));
+            lookup::title(ui, tr!("많이 보는 지표"));
         }
         let mut index = 0;
         for entry in found {

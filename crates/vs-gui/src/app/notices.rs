@@ -177,7 +177,7 @@ fn message(ui: &mut Ui, notice: &Notice) -> (bool, bool) {
         response = response.on_hover_text(text::tooltip(&about));
     }
     response.widget_info(|| {
-        let text = trf!("알림: {} {about}", "Notification: {} {about}", notice.title);
+        let text = trf!("알림: {} {about}", notice.title);
         WidgetInfo::labeled(WidgetType::Button, true, text.trim_end())
     });
     let touch = Touch::of(ui, &response);

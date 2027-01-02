@@ -74,7 +74,7 @@ impl Known<'_> {
     /// only tell that in a note.
     pub fn is_converted(&self) -> bool {
         let notes = self.f.map_or(&[][..], |f| &f.notes);
-        let mark = tr!("공시한 금액을 지금 환율", "converted at the current rate");
+        let mark = tr!("공시한 금액을 지금 환율");
         let is_it = |note: &String| note.contains(mark);
         notes.iter().any(is_it)
     }
@@ -314,20 +314,13 @@ impl Known<'_> {
         if !self.history.has_paid() {
             return match (self.payouts, self.history.is_reported) {
                 (Some(payouts), _) => {
-                    trf!(
-                        "{}년 이후 배당한 기록이 없습니다.",
-                        "No record of a dividend since {}.",
-                        payouts.since.year()
-                    )
+                    trf!("{}년 이후 배당한 기록이 없습니다.", payouts.since.year())
                 }
                 (None, _) => {
                     let count = self.history.years.len();
                     match count {
                         1 if is_english() => "No dividends in the last fiscal year.".into(),
-                        _ => trf!(
-                            "최근 {count}개 사업연도 동안 배당이 없었습니다.",
-                            "No dividends in the last {count} fiscal years."
-                        ),
+                        _ => trf!("최근 {count}개 사업연도 동안 배당이 없었습니다."),
                     }
                 }
             };
@@ -335,28 +328,16 @@ impl Known<'_> {
         if let Some(day) = self.quiet_since() {
             let time = format::year_month(day);
             return match (self.today - day).num_days() {
-                400.. => trf!(
-                    "{time}을 끝으로 배당이 멈췄습니다.",
-                    "Dividends stopped after {time}."
-                ),
-                _ => trf!(
-                    "{time} 뒤로 배당이 나오지 않았습니다.",
-                    "No dividend has come since {time}."
-                ),
+                400.. => trf!("{time}을 끝으로 배당이 멈췄습니다."),
+                _ => trf!("{time} 뒤로 배당이 나오지 않았습니다."),
             };
         }
         if let Some(year) = self.ended_in() {
-            return trf!(
-                "{year} 사업연도를 끝으로 배당이 멈췄습니다.",
-                "Dividends stopped after FY{year}."
-            );
+            return trf!("{year} 사업연도를 끝으로 배당이 멈췄습니다.");
         }
         let now = self.of_earnings();
         let Some(so_far) = self.so_far() else {
-            let young = tr!(
-                "배당 기록이 짧아 늘고 있는지는 아직 알 수 없습니다.",
-                "The dividend history is too short to tell whether it is growing."
-            );
+            let young = tr!("배당 기록이 짧아 늘고 있는지는 아직 알 수 없습니다.");
             return match now {
                 Some(now) => format!("{young} {now}"),
                 None => young.into(),
@@ -372,21 +353,18 @@ impl Known<'_> {
             (None, Some(now)) if now.starts_with("It ") => format!("{so_far}. {now}"),
             (Some(less), _) => {
                 let less = rounded(less);
-                trf!(
-                    "{so_far}지만, 가장 최근 배당은 1년 전보다 {less} 적습니다.",
-                    "{so_far}, but the latest dividend is {less} lower than a year earlier."
-                )
+                trf!("{so_far}지만, 가장 최근 배당은 1년 전보다 {less} 적습니다.")
             }
-            (None, Some(now)) => trf!("{so_far}고 {now}", "{so_far}, {now}"),
-            (None, None) => trf!("{so_far}습니다.", "{so_far}."),
+            (None, Some(now)) => trf!("{so_far}고 {now}"),
+            (None, None) => trf!("{so_far}습니다."),
         }
     }
 
     /// When something comes next.
     pub fn next(&self) -> Option<String> {
         let what = match self.is_korean() {
-            true => tr!("배당 기준일", "record date"),
-            false => tr!("배당락일", "ex-date"),
+            true => tr!("배당 기준일"),
+            false => tr!("배당락일" as inline),
         };
         payouts::next(self.payouts?, self.today, what)
     }
@@ -394,14 +372,8 @@ impl Known<'_> {
     /// Who gets a payment.
     pub fn who(&self) -> &'static str {
         match self.is_korean() {
-            true => tr!(
-                "기준일의 2거래일 전까지 산 주주가 받습니다.",
-                "Paid to those who bought at least 2 trading days before the record date."
-            ),
-            false => tr!(
-                "배당락일 전날까지 산 주주가 받습니다.",
-                "Paid to those who bought before the ex-date."
-            ),
+            true => tr!("기준일의 2거래일 전까지 산 주주가 받습니다."),
+            false => tr!("배당락일 전날까지 산 주주가 받습니다."),
         }
     }
 
@@ -410,8 +382,8 @@ impl Known<'_> {
         let record = &self.history.record;
         if let Some((year, by)) = record.cut {
             return Some(match by <= -Decimal::ONE {
-                true => trf!("{year}년에 중단", "Stopped in {year}"),
-                false => trf!("{year}년 {}", "{year}, {}", format::growth(by)),
+                true => trf!("{year}년에 중단"),
+                false => trf!("{year}년 {}", format::growth(by)),
             });
         }
         let first = self
@@ -419,7 +391,7 @@ impl Known<'_> {
             .years
             .iter()
             .find(|year| !year.total.is_zero())?;
-        (record.steps > 0).then(|| trf!("{}년 이후 없음", "None since {}", first.year))
+        (record.steps > 0).then(|| trf!("{}년 이후 없음", first.year))
     }
 }
 
@@ -477,10 +449,8 @@ pub fn afforded(f: &Fundamentals) -> Vec<Afford> {
         .last()
         .is_some_and(|last| (last.revenue, last.net_income) == (latest.revenue, latest.net_income));
     let now = (!is_over).then(|| {
-        let time = findings::end_of(latest).map_or(
-            tr!("최근 4분기", "Last 4 quarters").into(),
-            |(year, _)| year.to_string(),
-        );
+        let time = findings::end_of(latest)
+            .map_or(tr!("최근 4분기").into(), |(year, _)| year.to_string());
         of(latest, time)
     });
     let years = f.years.iter().rev().filter_map(|figures| {

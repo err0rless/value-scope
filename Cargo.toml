@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vs-core", "crates/vs-toss", "crates/vs-data", "crates/vs-ai", "crates/vs-engine", "crates/vs-gui"]
+members = ["crates/vs-lang", "crates/vs-core", "crates/vs-toss", "crates/vs-data", "crates/vs-ai", "crates/vs-engine", "crates/vs-gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+vs-lang = { path = "crates/vs-lang" }
 vs-core = { path = "crates/vs-core" }
 vs-toss = { path = "crates/vs-toss" }
 vs-data = { path = "crates/vs-data" }

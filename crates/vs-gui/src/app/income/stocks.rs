@@ -81,7 +81,7 @@ fn all<'a>(
     };
     let sold = book.into_iter().flat_map(|book| &book.stocks);
     stocks.extend(sold.filter(|source| !is_held(source)).map(|source| Stock {
-        group: tr!("판 종목", "Sold"),
+        group: tr!("판 종목"),
         symbol: source.symbol.as_ref(),
         held: None,
         got: Some(source),
@@ -103,11 +103,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, sums: &Sums, found: &Found, edge: f32) {
         return;
     }
     let about = match stocks.len() {
-        count @ 7.. => trf!("{count}개", "{count}"),
+        count @ 7.. => trf!("{count}개"),
         _ => String::new(),
     };
     let top = ui.cursor().top();
-    page::section_about(ui, tr!("종목별", "By stock"), &about, false, |_| {});
+    page::section_about(ui, tr!("종목별"), &about, false, |_| {});
     let line = Rect::from_min_size(
         pos2(ui.cursor().left(), top),
         vec2(ui.available_width(), 20.0),
@@ -117,40 +117,29 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, sums: &Sums, found: &Found, edge: f32) {
         let (name, what) = match cell {
             Quantity => continue,
             PerShare => (
-                tr!("주당 배당", "Per share"),
-                tr!(
-                    "한 주에 최근 1년 동안 나온 배당입니다. 세금을 떼기 전입니다.",
-                    "Dividends of one share over the last 12 months, before tax."
-                ),
+                tr!("주당 배당" as short),
+                tr!("한 주에 최근 1년 동안 나온 배당입니다. 세금을 떼기 전입니다."),
             ),
             Yield => (
-                tr!("주가 대비", "Yield"),
-                tr!(
-                    "주당 배당을 지금 주가로 나눈 값입니다.",
-                    "Dividends per share divided by the current price."
-                ),
+                tr!("주가 대비" as short),
+                tr!("주당 배당을 지금 주가로 나눈 값입니다."),
             ),
             Expected => (
-                tr!("1년 예상", "Next 12 mo"),
+                tr!("1년 예상"),
                 tr!(
                     "지금 가진 수량에 주당 배당을 곱했습니다. 앞으로도 최근 1년만큼 나온다는 뜻은 \
-                 아닙니다.",
-                    "Dividends per share times the shares you hold now. That doesn't mean they will go on as in the last 12 months."
+                 아닙니다."
                 ),
             ),
             OnCost => (
-                tr!("산 가격 대비", "Yield on cost"),
-                tr!(
-                    "주당 배당을 내가 산 평균 가격으로 나눈 값입니다.",
-                    "Dividends per share divided by your average cost."
-                ),
+                tr!("산 가격 대비"),
+                tr!("주당 배당을 내가 산 평균 가격으로 나눈 값입니다."),
             ),
             Received => (
-                tr!("지금까지 받음", "Received"),
+                tr!("지금까지 받음"),
                 tr!(
                     "이 계좌에 들어온 배당을 모두 더했습니다. 달러로 받은 배당을 원화로 볼 때는 받은 \
-                 날의 환율을 씁니다.",
-                    "All dividends paid into this account. In KRW, those in USD are counted at the exchange rate of their day."
+                 날의 환율을 씁니다."
                 ),
             ),
         };
@@ -272,7 +261,7 @@ fn text_of(sums: &Sums, stock: &Stock, cell: Cell, found: &Found) -> Text {
                 is_strong: false,
                 is_quiet: false,
             },
-            (None, Found::Known(..)) => quiet(tr!("없음", "None")),
+            (None, Found::Known(..)) => quiet(tr!("없음")),
             (None, Found::Unknown(_)) => quiet(format::UNKNOWN),
             (None, Found::Waiting) => WAITING,
         };
@@ -291,7 +280,7 @@ fn text_of(sums: &Sums, stock: &Stock, cell: Cell, found: &Found) -> Text {
     };
     if each.is_zero() {
         return quiet(if cell == Cell::PerShare {
-            tr!("없음", "None")
+            tr!("없음")
         } else {
             ""
         });
@@ -319,28 +308,28 @@ fn text_of(sums: &Sums, stock: &Stock, cell: Cell, found: &Found) -> Text {
 /// The row as screen readers say it.
 fn spoken<'a>(name: &str, stock: &Stock, cells: impl Iterator<Item = (Cell, &'a Text)>) -> String {
     let mut words = match stock.symbol {
-        Some(_) => trf!("{name} 종목 보기", "{name}, open stock page"),
+        Some(_) => trf!("{name} 종목 보기"),
         None => name.to_owned(),
     };
     if stock.held.is_none() {
-        words += tr!(", 판 종목", ", sold");
+        words += tr!(", 판 종목");
     }
     for (cell, text) in cells {
         let name = match cell {
-            Cell::Quantity => tr!("보유", "Held"),
-            Cell::PerShare => tr!("주당 배당", "Per share"),
-            Cell::Yield => tr!("주가 대비", "Yield"),
-            Cell::Expected => tr!("1년 예상", "Next 12 mo"),
-            Cell::OnCost => tr!("산 가격 대비", "Yield on cost"),
-            Cell::Received => tr!("지금까지 받음", "Received"),
+            Cell::Quantity => tr!("보유" as group),
+            Cell::PerShare => tr!("주당 배당" as short),
+            Cell::Yield => tr!("주가 대비" as short),
+            Cell::Expected => tr!("1년 예상"),
+            Cell::OnCost => tr!("산 가격 대비"),
+            Cell::Received => tr!("지금까지 받음"),
         };
         let text = text
             .faces
             .as_ref()
-            .map_or(tr!("확인 중", "checking"), |faces| faces.front());
+            .map_or(tr!("확인 중"), |faces| faces.front());
         match text {
             "" => {}
-            format::UNKNOWN => words += &trf!(", {name} 알 수 없음", ", {name} unknown"),
+            format::UNKNOWN => words += &trf!(", {name} 알 수 없음"),
             text => words += &format!(", {name} {text}"),
         }
     }
@@ -387,24 +376,15 @@ fn unknown(ui: &mut Ui, cx: &mut Cx, stocks: &[Stock]) {
                 .map(|s| cx.store.name(s))
                 .collect();
             let others = match symbols.len().checked_sub(MOST) {
-                Some(others @ 1..) => trf!(" 외 {others}개", " and {others} more"),
+                Some(others @ 1..) => trf!(" 외 {others}개"),
                 _ => String::new(),
             };
-            let words = trf!(
-                "예상에서 뺀 종목: {}{others}. {why}",
-                "Not in the estimate: {}{others}. {why}",
-                names.join(", ")
-            );
+            let words = trf!("예상에서 뺀 종목: {}{others}. {why}", names.join(", "));
             page::note(ui, &words, Note::Hint);
             ui.add_space(8.0);
         }
     });
-    if is_keyless
-        && Button::new(tr!("설정 열기", "Open settings"))
-            .small()
-            .show(ui)
-            .clicked()
-    {
+    if is_keyless && Button::new(tr!("설정 열기")).small().show(ui).clicked() {
         cx.act(Act::Go(Page::Settings));
     }
 }

@@ -131,9 +131,9 @@ impl Table {
 /// A name that isn't much wider than the numbers below it.
 fn short(metric: Metric) -> &'static str {
     match metric {
-        Metric::RevenueGrowth => tr!("매출 성장", "Rev. growth"),
-        Metric::IncomeGrowth => tr!("순이익 성장", "NI growth"),
-        Metric::LongGrowth => tr!("3년 성장", "3Y growth"),
+        Metric::RevenueGrowth => tr!("매출 성장"),
+        Metric::IncomeGrowth => tr!("순이익 성장"),
+        Metric::LongGrowth => tr!("3년 성장"),
         Metric::OperatingMargin if is_english() => "Op. margin",
         Metric::DividendYield if is_english() => "Div. yield",
         Metric::DebtRatio if is_english() => "Liab./equity",
@@ -144,10 +144,10 @@ fn short(metric: Metric) -> &'static str {
 /// What comes first then.
 fn way(metric: Metric, is_rising: bool) -> &'static str {
     match (metric.unit(), is_rising) {
-        (Unit::Won, true) => tr!("작은 순", "smallest first"),
-        (Unit::Won, false) => tr!("큰 순", "largest first"),
-        (_, true) => tr!("낮은 순", "lowest first"),
-        (_, false) => tr!("높은 순", "highest first"),
+        (Unit::Won, true) => tr!("작은 순"),
+        (Unit::Won, false) => tr!("큰 순"),
+        (_, true) => tr!("낮은 순"),
+        (_, false) => tr!("높은 순"),
     }
 }
 
@@ -162,8 +162,8 @@ pub(super) fn heads(ui: &mut Ui, state: &mut super::State) {
     let table = Table::of(ui, rect.x_range(), &state.wanted);
     let (y, font) = (rect.center().y, theme::regular(HEAD));
     for (x, anchor, name) in [
-        (table.name.min, Align2::LEFT_CENTER, tr!("종목", "Stock")),
-        (table.price, Align2::RIGHT_CENTER, tr!("현재가", "Price")),
+        (table.name.min, Align2::LEFT_CENTER, tr!("종목")),
+        (table.price, Align2::RIGHT_CENTER, tr!("현재가")),
     ] {
         text::paint(ui, pos2(x, y), anchor, name, font.clone(), theme::muted());
     }
@@ -379,11 +379,11 @@ fn price(row: &Row) -> String {
 }
 
 fn spoken(table: &Table, row: &Row) -> String {
-    let mut name = trf!("{}, 현재가 {}", "{}, price {}", row.name, price(row));
+    let mut name = trf!("{}, 현재가 {}", row.name, price(row));
     for column in &table.columns {
         let metric = column.metric;
         let value = match row.values.get(metric) {
-            None => tr!("알 수 없음", "unknown").into(),
+            None => tr!("알 수 없음" as inline).into(),
             value => metric::value(metric, value),
         };
         name += &format!(", {} {value}", metric.name());
@@ -445,19 +445,10 @@ fn cells(ui: &mut Ui, table: &Table, wanted: &Wanted, row: &Row, rect: Rect) -> 
 fn unknown(row: &Row, metric: Metric) -> &'static str {
     let is_korean = row.symbol.country() == Country::Kr;
     match metric {
-        _ if is_korean && !metric.is_korean() => tr!(
-            "국내 기업에는 없는 자료입니다.",
-            "Not available for Korean companies."
-        ),
-        Metric::Per => tr!(
-            "적자이거나 아직 자료가 없습니다.",
-            "A loss, or no data yet."
-        ),
-        Metric::IncomeGrowth => tr!(
-            "그 전 1년이 적자였거나 아직 자료가 없습니다.",
-            "A loss in the year before, or no data yet."
-        ),
-        _ => tr!("아직 자료가 없습니다.", "No data yet."),
+        _ if is_korean && !metric.is_korean() => tr!("국내 기업에는 없는 자료입니다."),
+        Metric::Per => tr!("적자이거나 아직 자료가 없습니다."),
+        Metric::IncomeGrowth => tr!("그 전 1년이 적자였거나 아직 자료가 없습니다."),
+        _ => tr!("아직 자료가 없습니다."),
     }
 }
 
@@ -478,8 +469,8 @@ fn star(ui: &mut Ui, cx: &mut Cx, row: &Row, right: Pos2, is_stop: bool, shown: 
         ui.multiply_opacity(shown);
         let name = &row.name;
         let label = match is_watched {
-            true => trf!("{name} 관심 해제", "Remove {name} from watchlist"),
-            false => trf!("{name} 관심 등록", "Add {name} to watchlist"),
+            true => trf!("{name} 관심 해제"),
+            false => trf!("{name} 관심 등록"),
         };
         star_button(ui, &label, is_watched, theme::muted()).clicked()
     });
@@ -493,20 +484,14 @@ fn waiting(ui: &mut Ui, cx: &mut Cx, state: &mut super::State) {
     let screening = &cx.store.screening;
     let why = match &screening.state {
         ScreenState::Idle | ScreenState::Loading(_) => {
-            let text = tr!(
-                "하루에 한 번 모든 종목의 재무 정보를 모읍니다. 1분쯤 걸립니다.",
-                "The financials of all stocks are collected once a day. This takes about a minute."
-            );
+            let text = tr!("하루에 한 번 모든 종목의 재무 정보를 모읍니다. 1분쯤 걸립니다.");
             page::empty(ui, text, None);
             ui.add_space(8.0);
             lines(ui);
             return;
         }
         ScreenState::Failed(why) => why.as_str(),
-        ScreenState::Ready => tr!(
-            "재무 정보가 있는 종목이 없습니다.",
-            "No stock has financials."
-        ),
+        ScreenState::Ready => tr!("재무 정보가 있는 종목이 없습니다."),
     };
     page::empty(ui, why, None);
     ui.add_space(12.0);
@@ -535,20 +520,14 @@ fn nothing(ui: &mut Ui, cx: &Cx, state: &mut super::State) {
     let country = wanted.filter.country;
     if found.is_unknown(country) {
         let name = match country {
-            Some(Country::Kr) => tr!("국내", "Korean"),
-            _ => tr!("미국", "US"),
+            Some(Country::Kr) => tr!("국내" as adjective),
+            _ => tr!("미국"),
         };
         let text = match cx.store.screening.state {
-            ScreenState::Loading(_) => trf!(
-                "{name} 종목의 재무 정보를 아직 모으고 있습니다.",
-                "The financials of {name} stocks are still being collected."
-            ),
-            _ => trf!(
-                "{name} 종목의 재무 정보는 아직 없습니다.",
-                "There are no financials of {name} stocks yet."
-            ),
+            ScreenState::Loading(_) => trf!("{name} 종목의 재무 정보를 아직 모으고 있습니다."),
+            _ => trf!("{name} 종목의 재무 정보는 아직 없습니다."),
         };
-        if page::empty(ui, &text, Some(tr!("모든 나라 보기", "Show all countries"))) {
+        if page::empty(ui, &text, Some(tr!("모든 나라 보기"))) {
             state.change(ui.ctx(), |now| now.filter.country = None);
         }
         return;
@@ -560,11 +539,9 @@ fn nothing(ui: &mut Ui, cx: &Cx, state: &mut super::State) {
         let count = count_of(found.elsewhere);
         let text = trf!(
             "{names} 국내 기업에는 없는 자료라 맞는 종목이 없습니다. \
-             미국에는 조건에 맞는 종목이 {count} 있습니다.",
-            "Nothing matches, as there is no data on {names} for Korean companies. \
-             In the US, {count} match."
+             미국에는 조건에 맞는 종목이 {count} 있습니다."
         );
-        if page::empty(ui, &text, Some(tr!("미국 종목 보기", "Show US stocks"))) {
+        if page::empty(ui, &text, Some(tr!("미국 종목 보기"))) {
             state.change(ui.ctx(), |now| now.filter.country = Some(Country::Us));
         }
         return;
@@ -575,24 +552,14 @@ fn nothing(ui: &mut Ui, cx: &Cx, state: &mut super::State) {
     if let Some((line, count)) = best.filter(|(_, count)| *count > 0) {
         let name = line.name();
         let count = count_of(count);
-        let text = trf!(
-            "모든 조건에 맞는 종목이 없습니다. {name} 조건을 빼면 {count}가 맞습니다.",
-            "No stock matches all filters. Without {name}, {count} match."
-        );
-        if page::empty(
-            ui,
-            &text,
-            Some(&trf!("{name} 조건 빼고 보기", "Show without {name}")),
-        ) {
+        let text = trf!("모든 조건에 맞는 종목이 없습니다. {name} 조건을 빼면 {count}가 맞습니다.");
+        if page::empty(ui, &text, Some(&trf!("{name} 조건 빼고 보기"))) {
             state.change(ui.ctx(), |now| now.remove(line));
         }
         return;
     }
-    let text = tr!(
-        "모든 조건에 맞는 종목이 없고, 조건을 하나만 빼도 마찬가지입니다.",
-        "No stock matches all filters, or all but one of them."
-    );
-    if page::empty(ui, text, Some(tr!("조건 모두 지우기", "Clear all filters"))) {
+    let text = tr!("모든 조건에 맞는 종목이 없고, 조건을 하나만 빼도 마찬가지입니다.");
+    if page::empty(ui, text, Some(tr!("조건 모두 지우기"))) {
         state.want(ui.ctx(), Wanted::default());
     }
 }

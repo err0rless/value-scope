@@ -86,7 +86,7 @@ fn places(currency: Currency, value: Decimal) -> u32 {
 fn unsigned(currency: Currency, value: Decimal, places: u32) -> String {
     let number = grouped(value, places, true);
     match currency {
-        Currency::Krw => trf!("{number}원", "₩{number}"),
+        Currency::Krw => trf!("{number}원"),
         Currency::Usd => format!("${number}"),
     }
 }
@@ -194,7 +194,7 @@ fn with_unit(value: Decimal) -> String {
 pub fn amount(currency: Currency, value: Decimal) -> String {
     let minus = sign(value, 2);
     match currency {
-        Currency::Krw => trf!("{minus}{}원", "{minus}₩{}", with_unit(value)),
+        Currency::Krw => trf!("{minus}{}원", with_unit(value)),
         Currency::Usd => format!("{minus}${}", with_unit(value)),
     }
 }
@@ -270,7 +270,7 @@ pub fn times(value: Decimal) -> String {
         2
     };
     let number = number(value, places);
-    trf!("{number}배", "{number}x")
+    trf!("{number}배")
 }
 
 pub fn index(value: Decimal) -> String {
@@ -294,13 +294,13 @@ pub fn ago(now: Time, at: Time) -> String {
     let days = (now.date_naive() - at.date_naive()).num_days();
     match passed.num_minutes() {
         ..0 => format!("{} {}", day(now.date_naive(), at.date_naive()), clock(at)),
-        0 => tr!("방금", "Just now").into(),
-        minutes @ 1..60 => trf!("{minutes}분 전", "{minutes} min ago"),
+        0 => tr!("방금").into(),
+        minutes @ 1..60 => trf!("{minutes}분 전"),
         minutes if days == 0 || minutes < 6 * 60 => {
             let hours = minutes / 60;
-            trf!("{hours}시간 전", "{hours} h ago")
+            trf!("{hours}시간 전")
         }
-        _ if days == 1 => trf!("어제 {}", "Yesterday {}", clock(at)),
+        _ if days == 1 => trf!("어제 {}", clock(at)),
         _ => day(now.date_naive(), at.date_naive()),
     }
 }
@@ -312,8 +312,8 @@ pub fn clock(at: Time) -> String {
 /// `오늘`, `어제`, `12월 3일`, `2025년 12월 3일`.
 pub fn day(today: NaiveDate, date: NaiveDate) -> String {
     match (today - date).num_days() {
-        0 => tr!("오늘", "Today").into(),
-        1 => tr!("어제", "Yesterday").into(),
+        0 => tr!("오늘").into(),
+        1 => tr!("어제").into(),
         _ if today.year() == date.year() || (0..180).contains(&(today - date).num_days()) => {
             month_day(date)
         }
@@ -329,9 +329,9 @@ pub fn duration(from: NaiveDate, to: NaiveDate) -> String {
     let rest = i32::from(days > 15) - i32::from(days < -15);
     let all = (months(to) - months(from) + rest).max(1);
     match (all / 12, all % 12) {
-        (0, months) => trf!("{months}개월", "{months} mo"),
-        (years, 0) => trf!("{years}년", "{years} yr"),
-        (years, months) => trf!("{years}년 {months}개월", "{years} yr {months} mo"),
+        (0, months) => trf!("{months}개월"),
+        (years, 0) => trf!("{years}년" as short),
+        (years, months) => trf!("{years}년 {months}개월"),
     }
 }
 
@@ -358,19 +358,19 @@ pub fn month(month: u32) -> String {
 /// `2026년 12월`, `Dec 2026`.
 pub fn year_month(date: NaiveDate) -> String {
     let (year, month) = (date.year(), month(date.month()));
-    trf!("{year}년 {month}", "{month} {year}")
+    trf!("{year}년 {month}")
 }
 
 /// `2026년 12월 3일`, `Dec 3, 2026`.
 pub fn full_day(date: NaiveDate) -> String {
     let (year, day) = (date.year(), month_day(date));
-    trf!("{year}년 {day}", "{day}, {year}")
+    trf!("{year}년 {day}")
 }
 
 /// `2026.12.31`, `2026-12-31`.
 pub fn short_day(date: NaiveDate) -> String {
     let (year, month, day) = (date.year(), date.month(), date.day());
-    trf!("{year}.{month:02}.{day:02}", "{year}-{month:02}-{day:02}")
+    trf!("{year}.{month:02}.{day:02}")
 }
 
 /// `s` behind what there isn't exactly one of: `1 share`, `2 shares`. Korean needs nothing.
@@ -381,28 +381,28 @@ pub fn plural(count: usize) -> &'static str {
 /// What people call the exchange that the broker names. One that is new stays as it is.
 pub fn exchange(market: &str) -> &str {
     match market {
-        "KOSPI" => tr!("코스피", "KOSPI"),
-        "KOSDAQ" => tr!("코스닥", "KOSDAQ"),
-        "KR_ETC" => tr!("국내 기타", "Other Korean"),
-        "NASDAQ" => tr!("나스닥", "Nasdaq"),
-        "NYSE" => tr!("뉴욕증권거래소", "NYSE"),
-        "AMEX" => tr!("아멕스", "NYSE American"),
-        "US_ETC" => tr!("미국 기타", "Other US"),
+        "KOSPI" => tr!("코스피"),
+        "KOSDAQ" => tr!("코스닥"),
+        "KR_ETC" => tr!("국내 기타"),
+        "NASDAQ" => tr!("나스닥"),
+        "NYSE" => tr!("뉴욕증권거래소"),
+        "AMEX" => tr!("아멕스"),
+        "US_ETC" => tr!("미국 기타"),
         other => other,
     }
 }
 
 pub fn side(side: Side) -> &'static str {
     match side {
-        Side::Buy => tr!("매수", "Buy"),
-        Side::Sell => tr!("매도", "Sell"),
+        Side::Buy => tr!("매수"),
+        Side::Sell => tr!("매도"),
     }
 }
 
 pub fn order_price(currency: Currency, price: OrderPrice) -> String {
     match price {
         OrderPrice::Limit(price) => money(currency, price),
-        OrderPrice::Market => tr!("시장가", "Market").into(),
+        OrderPrice::Market => tr!("시장가").into(),
     }
 }
 

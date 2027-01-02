@@ -119,13 +119,7 @@ impl Research {
             .send(Input::Read(Box::new(filing.clone()), most, sender));
         // The thread may be busy with the figures of another company.
         let waited = answer.recv_timeout(std::time::Duration::from_secs(120));
-        waited.unwrap_or_else(|_| {
-            Err(tr!(
-                "공시 원문을 제시간에 받지 못했습니다.",
-                "The filing did not arrive in time."
-            )
-            .into())
-        })
+        waited.unwrap_or_else(|_| Err(tr!("공시 원문을 제시간에 받지 못했습니다.").into()))
     }
 
     /// Takes what the broker says: names, prices and which stocks count.

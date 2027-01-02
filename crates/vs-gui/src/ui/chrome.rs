@@ -144,7 +144,7 @@ pub struct Pressed {
 
 /// Ends everything that is live. There is one at the left end, and one above every sheet.
 fn stop_button<'a>(is_live: bool) -> Button<'a> {
-    let button = Button::new(tr!("모두 중지", "Stop all")).icon(Icon::Stop);
+    let button = Button::new(tr!("모두 중지")).icon(Icon::Stop);
     if is_live {
         return button.emphasis(Emphasis::OnSolid);
     }
@@ -165,9 +165,9 @@ pub fn stop_above(ui: &mut Ui, is_live: bool) -> Response {
 /// The name of a kind of money.
 pub fn mode_name(is_live: bool) -> &'static str {
     if is_live {
-        tr!("실거래", "Live")
+        tr!("실거래")
     } else {
-        tr!("모의투자", "Paper")
+        tr!("모의투자" as short)
     }
 }
 
@@ -235,7 +235,7 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
     ui.interact(rect, id.with("bar"), COVER);
     let response = ui.interact(area, id, Sense::click());
     response.widget_info(|| {
-        let text = trf!("거래 방식: {title}", "Trading mode: {title}");
+        let text = trf!("거래 방식: {title}");
         WidgetInfo::labeled(WidgetType::Button, true, text)
     });
     let touch = Touch::of(ui, &response);
@@ -289,9 +289,9 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
             pressed.stop = button.clicked();
             pressed.stop_place = Some(button.rect);
             button.on_hover_text(if mode.is_live {
-                tr!("모의투자로 돌아가고, 모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다.", "Returns to paper trading, stops the rules of all accounts and cancels open live orders.")
+                tr!("모의투자로 돌아가고, 모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다.")
             } else {
-                tr!("모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다.", "Stops the rules of all accounts and cancels open live orders.")
+                tr!("모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다.")
             });
         });
     }
@@ -303,7 +303,7 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
 pub fn broker_end(ui: &mut Ui, most: Rect, link: &Link, state: &str) -> Response {
     /// Around the sign.
     const FRONT: f32 = 38.0;
-    const TITLE: Phrase = phrase("토스증권", "Toss Securities");
+    const TITLE: Phrase = phrase!("토스증권");
     let id = Id::new("broker");
     let words = text::line(ui, state, theme::regular(12.5)).size().x;
     let title = text::line(ui, &TITLE, theme::semibold(14.5)).size().x;
@@ -312,10 +312,7 @@ pub fn broker_end(ui: &mut Ui, most: Rect, link: &Link, state: &str) -> Response
     let rect = most.with_max_x(most.left() + within(width.round(), HEIGHT, most.width()));
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
-        let text = trf!(
-            "{TITLE} {state}, 설정 열기",
-            "{TITLE} {state}, open settings"
-        );
+        let text = trf!("{TITLE} {state}, 설정 열기");
         WidgetInfo::labeled(WidgetType::Button, true, text)
     });
     let touch = Touch::of(ui, &response);
@@ -388,8 +385,8 @@ pub fn mode_line(ui: &mut Ui, is_live: bool, about: &str) {
 /// The same for what is ordered now.
 pub fn order_line(ui: &mut Ui, is_live: bool) {
     let about = match is_live {
-        true => tr!("실제 돈으로 주문합니다", "Orders use real money"),
-        false => tr!("실제 주문이 아닙니다", "Orders are not real"),
+        true => tr!("실제 돈으로 주문합니다"),
+        false => tr!("실제 주문이 아닙니다"),
     };
     mode_line(ui, is_live, about);
 }
@@ -418,22 +415,16 @@ pub fn tool_bar(ui: &mut Ui, rect: Rect, asking: Option<&Asking>) -> Tools {
         let at = rect.min + vec2(INSET + side * i as f32, INSET);
         Rect::from_min_size(at, Vec2::splat(side))
     };
-    let search = tool(
-        ui,
-        place(0),
-        Icon::Search,
-        tr!("종목 검색", "Search stocks"),
-        |_, _| {},
-    );
+    let search = tool(ui, place(0), Icon::Search, tr!("종목 검색"), |_, _| {});
     let question = asking.map(|asking| {
         let name = match asking {
             Asking {
                 seconds: Some(_), ..
-            } => tr!("AI에 질문, 답변 작성 중", "Ask AI, writing an answer"),
+            } => tr!("AI에 질문, 답변 작성 중"),
             Asking {
                 is_unread: true, ..
-            } => tr!("AI에 질문, 새 답변 있음", "Ask AI, new answer"),
-            _ => tr!("AI에 질문", "Ask AI"),
+            } => tr!("AI에 질문, 새 답변 있음"),
+            _ => tr!("AI에 질문"),
         };
         tool(ui, place(1), Icon::Sparkle, name, |ui, center| {
             if let Some(seconds) = asking.seconds {
@@ -449,9 +440,8 @@ pub fn tool_bar(ui: &mut Ui, rect: Rect, asking: Option<&Asking>) -> Tools {
         })
     });
     Tools {
-        search: search.on_hover_text(tr!("종목 검색 · Ctrl+F", "Search stocks · Ctrl+F")),
-        question: question
-            .map(|question| question.on_hover_text(tr!("AI에 질문 · Ctrl+J", "Ask AI · Ctrl+J"))),
+        search: search.on_hover_text(tr!("종목 검색 · Ctrl+F")),
+        question: question.map(|question| question.on_hover_text(tr!("AI에 질문 · Ctrl+J"))),
     }
 }
 

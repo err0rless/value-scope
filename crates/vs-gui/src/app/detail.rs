@@ -170,23 +170,11 @@ pub(super) fn show(
 fn nothing(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
     let words = tr!(
         "여러 종목을 담은 상품이라 매출이나 빚처럼 살펴볼 실적이 없습니다. \
-                 지급한 분배금은 종목 화면에서 볼 수 있습니다.",
-        "A fund holds many stocks, so it has no revenue or debt of its own to look at. Its distributions are on the stock page."
+                 지급한 분배금은 종목 화면에서 볼 수 있습니다."
     );
-    page::statement(
-        ui,
-        grid,
-        tr!(
-            "ETF는 한 회사의 주식이 아닙니다.",
-            "An ETF is not the stock of one company."
-        ),
-        words,
-    );
+    page::statement(ui, grid, tr!("ETF는 한 회사의 주식이 아닙니다."), words);
     ui.add_space(18.0);
-    if Button::new(tr!("종목 화면 보기", "Open stock page"))
-        .show(ui)
-        .clicked()
-    {
+    if Button::new(tr!("종목 화면 보기")).show(ui).clicked() {
         cx.act(Act::Go(Page::Stock));
     }
 }
@@ -197,16 +185,8 @@ fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol, control: Option<&
     let store = cx.store;
     let line = page::first_line(ui, grid);
     let title = store.name(symbol);
-    let name = trf!(
-        "{title} 종목 화면으로 돌아가기",
-        "Back to the stock page of {title}"
-    );
-    let is_left = page::way_back(
-        ui,
-        line.min,
-        &name,
-        tr!("종목 화면으로 · Esc", "Back to stock · Esc"),
-    );
+    let name = trf!("{title} 종목 화면으로 돌아가기");
+    let is_left = page::way_back(ui, line.min, &name, tr!("종목 화면으로 · Esc"));
     if is_left {
         cx.act(Act::Go(Page::Stock));
     }
@@ -229,13 +209,7 @@ fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol, control: Option<&
         *place = ui.is_rect_visible(find.rect).then_some(find.rect);
         line.max.x = find.rect.left() - 20.0;
     }
-    page::label(
-        ui,
-        line,
-        &trf!("{title} 상세", "{title} details"),
-        &about,
-        is_sample,
-    );
+    page::label(ui, line, &trf!("{title} 상세"), &about, is_sample);
 }
 
 /// What is known of the company, and its price on earlier days. What it costs can only be told
@@ -261,15 +235,7 @@ fn summary(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &Sy
         Some(Ok(f)) => Some(f),
         Some(Err(why)) => {
             top(ui, cx, grid, symbol, Some(&mut state.control));
-            return page::statement(
-                ui,
-                grid,
-                tr!(
-                    "이 회사의 실적은 알 수 없습니다.",
-                    "The results of this company are unknown."
-                ),
-                why,
-            );
+            return page::statement(ui, grid, tr!("이 회사의 실적은 알 수 없습니다."), why);
         }
         None => None,
     };
@@ -369,7 +335,7 @@ fn row(
         let row = response.rect;
         let at = pos2(row.right() - page::ROW_INSET, row.center().y);
         let place = Align2::RIGHT_CENTER.anchor_size(at, vec2(ASK, ASK));
-        let name = trf!("{} AI에 물어보기", "{}: ask AI", subject.name());
+        let name = trf!("{} AI에 물어보기", subject.name());
         // Five of them at once would only be in the way.
         let (ctx, last) = (ui.ctx().clone(), response.id.with("asks"));
         let button: Option<Id> = ctx.data(|data| data.get_temp(last));
@@ -453,7 +419,7 @@ fn spoken(subject: Subject, finding: &Finding) -> String {
     let verdict = finding
         .verdict
         .as_deref()
-        .unwrap_or(tr!("알 수 없음", "unknown"));
+        .unwrap_or(tr!("알 수 없음" as inline));
     let figures = finding.figures.iter().map(said);
     let figures = figures.collect::<Vec<_>>().join(", ");
     let words = format!("{}, {verdict}. {} {figures}", subject.name(), finding.words);
@@ -462,7 +428,7 @@ fn spoken(subject: Subject, finding: &Finding) -> String {
 
 fn said(figure: &Figure) -> String {
     match figure.value.as_str() {
-        format::UNKNOWN => trf!("{} 알 수 없음", "{} unknown", figure.name),
+        format::UNKNOWN => trf!("{} 알 수 없음", figure.name),
         value => format!("{} {value}", figure.name),
     }
 }

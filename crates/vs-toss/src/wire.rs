@@ -82,8 +82,8 @@ pub fn money(value: Decimal, currency: Currency) -> String {
 pub fn shares(count: Decimal) -> String {
     let number = grouped(count);
     match count == Decimal::ONE {
-        true => trf!("{number}주", "{number} share"),
-        false => trf!("{number}주", "{number} shares"),
+        true => trf!("{number}주" as one),
+        false => trf!("{number}주"),
     }
 }
 
@@ -97,13 +97,13 @@ pub fn counted(count: usize, what: &str) -> String {
 
 /// `1월 2일`, `Jan 2`.
 pub fn month_day(day: NaiveDate) -> String {
-    day.format(tr!("%-m월 %-d일", "%b %-d")).to_string()
+    day.format(tr!("%-m월 %-d일")).to_string()
 }
 
 /// `1월 2일 09:00`, `Jan 2 09:00`.
 pub fn clock(at: Time) -> String {
     at.with_timezone(&seoul())
-        .format(tr!("%-m월 %-d일 %H:%M", "%b %-d %H:%M"))
+        .format(tr!("%-m월 %-d일 %H:%M"))
         .to_string()
 }
 
@@ -199,13 +199,13 @@ pub fn side_name(side: Side) -> &'static str {
 }
 
 /// The usual kind of account.
-pub const BROKERAGE: Phrase = phrase("종합매매", "Brokerage");
+pub const BROKERAGE: Phrase = phrase!("종합매매");
 
 /// For the screen.
 pub fn side_word(side: Side) -> &'static str {
     match side {
-        Side::Buy => tr!("매수", "buy"),
-        Side::Sell => tr!("매도", "sell"),
+        Side::Buy => tr!("매수" as inline),
+        Side::Sell => tr!("매도" as inline),
     }
 }
 
@@ -355,45 +355,21 @@ pub fn notices(result: &Value, symbol: &Symbol, today: NaiveDate) -> Vec<Filing>
     let read = |v: &Value| {
         let kind = v.text("warningType")?;
         let (title, is_critical) = match kind {
-            "LIQUIDATION_TRADING" => (tr!("정리매매 종목", "Liquidation trading"), true),
-            "OVERHEATED" => (tr!("단기과열 종목 지정", "Designated as overheated"), true),
-            "INVESTMENT_WARNING" => (
-                tr!("투자경고 종목 지정", "Designated for investment warning"),
-                true,
-            ),
-            "INVESTMENT_RISK" => (
-                tr!("투자위험 종목 지정", "Designated for investment risk"),
-                true,
-            ),
-            "VI_STATIC" => (
-                tr!(
-                    "정적 변동성 완화장치 발동",
-                    "Static volatility interruption triggered"
-                ),
-                false,
-            ),
-            "VI_DYNAMIC" => (
-                tr!(
-                    "동적 변동성 완화장치 발동",
-                    "Dynamic volatility interruption triggered"
-                ),
-                false,
-            ),
-            "VI_STATIC_AND_DYNAMIC" => (
-                tr!(
-                    "정적·동적 변동성 완화장치 발동",
-                    "Static and dynamic volatility interruption triggered"
-                ),
-                false,
-            ),
-            "STOCK_WARRANTS" => (tr!("신주인수권증권", "Stock warrant certificate"), false),
+            "LIQUIDATION_TRADING" => (tr!("정리매매 종목"), true),
+            "OVERHEATED" => (tr!("단기과열 종목 지정"), true),
+            "INVESTMENT_WARNING" => (tr!("투자경고 종목 지정"), true),
+            "INVESTMENT_RISK" => (tr!("투자위험 종목 지정"), true),
+            "VI_STATIC" => (tr!("정적 변동성 완화장치 발동"), false),
+            "VI_DYNAMIC" => (tr!("동적 변동성 완화장치 발동"), false),
+            "VI_STATIC_AND_DYNAMIC" => (tr!("정적·동적 변동성 완화장치 발동"), false),
+            "STOCK_WARRANTS" => (tr!("신주인수권증권"), false),
             other => (other, false),
         };
         let start = v.date("startDate");
         let mut title = title.to_owned();
         if let Some(end) = v.date("endDate") {
             let end = month_day(end);
-            title.push_str(&trf!(" ({end}까지)", " (until {end})"));
+            title.push_str(&trf!(" ({end}까지)"));
         }
         let exchange = v.text("exchange");
         Some(Filing {
@@ -406,7 +382,7 @@ pub fn notices(result: &Value, symbol: &Symbol, today: NaiveDate) -> Vec<Filing>
             title,
             kind: FilingKind::Notice,
             date: start.unwrap_or(today),
-            source: tr!("토스증권", "Toss Securities").into(),
+            source: tr!("토스증권").into(),
             submitter: exchange.map(Into::into),
             form: None,
             url: None,

@@ -124,11 +124,10 @@ fn shortened(text: &str, most: usize) -> String {
     match heart {
         Some(at) => trf!(
             "{}\n[중략]\n{}\n[이하 생략]",
-            "{}\n[part left out]\n{}\n[rest left out]",
             take(text, begin),
             take(&text[at..], most - begin)
         ),
-        None => trf!("{}\n[이하 생략]", "{}\n[rest left out]", take(text, most)),
+        None => trf!("{}\n[이하 생략]", take(text, most)),
     }
 }
 

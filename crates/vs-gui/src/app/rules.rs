@@ -48,25 +48,25 @@ const DAILY: [Template; 4] = [Golden, Dead, RsiLow, RsiHigh];
 impl Template {
     fn title(self) -> &'static str {
         match self {
-            Fall => tr!("가격이 내려오면", "Price falls"),
-            Rise => tr!("가격이 오르면", "Price rises"),
-            Bracket => tr!("손절·익절", "Stop-loss/take-profit"),
-            Golden => tr!("골든크로스", "Golden cross"),
-            Dead => tr!("데드크로스", "Death cross"),
-            RsiLow => tr!("RSI가 낮아지면", "RSI falls"),
-            RsiHigh => tr!("RSI가 높아지면", "RSI rises"),
+            Fall => tr!("가격이 내려오면"),
+            Rise => tr!("가격이 오르면"),
+            Bracket => tr!("손절·익절"),
+            Golden => tr!("골든크로스"),
+            Dead => tr!("데드크로스"),
+            RsiLow => tr!("RSI가 낮아지면"),
+            RsiHigh => tr!("RSI가 높아지면"),
         }
     }
 
     fn about(self) -> &'static str {
         match self {
-            Fall => tr!("정한 가격 이하에서 주문", "Orders at a price or lower"),
-            Rise => tr!("정한 가격 이상에서 주문", "Orders at a price or higher"),
-            Bracket => tr!("먼저 닿는 쪽에서 매도", "Sells at whichever comes first"),
-            Golden => tr!("짧은 평균이 위로 지날 때", "Short average crosses above"),
-            Dead => tr!("짧은 평균이 아래로 지날 때", "Short average crosses below"),
-            RsiLow => tr!("정한 값 이하일 때", "At a value or lower"),
-            RsiHigh => tr!("정한 값 이상일 때", "At a value or higher"),
+            Fall => tr!("정한 가격 이하에서 주문"),
+            Rise => tr!("정한 가격 이상에서 주문"),
+            Bracket => tr!("먼저 닿는 쪽에서 매도"),
+            Golden => tr!("짧은 평균이 위로 지날 때"),
+            Dead => tr!("짧은 평균이 아래로 지날 때"),
+            RsiLow => tr!("정한 값 이하일 때"),
+            RsiHigh => tr!("정한 값 이상일 때"),
         }
     }
 
@@ -282,15 +282,7 @@ impl Editor {
                     self.fill(rule);
                     self.wish.filled_by = Some(ai::author(answer));
                 }
-                _ => {
-                    self.wish.problem = Some(
-                        tr!(
-                            "이 종목의 규칙으로 옮기지 못했습니다.",
-                            "Couldn't turn this into a rule for this stock."
-                        )
-                        .into(),
-                    )
-                }
+                _ => self.wish.problem = Some(tr!("이 종목의 규칙으로 옮기지 못했습니다.").into()),
             },
             Some(AiState::Failed(why)) => self.wish.problem = Some(why.clone()),
             // It was canceled.
@@ -343,8 +335,7 @@ impl Editor {
             take_profit,
         } = trigger
         else {
-            let limit = known(&self.limit)
-                .ok_or(tr!("주문 가격을 입력해 주세요.", "Enter an order price."))?;
+            let limit = known(&self.limit).ok_or(tr!("주문 가격을 입력해 주세요."))?;
             return Ok((OrderPrice::Limit(limit), None));
         };
         // Above the price that starts it an order would wait, and the other one is gone.
@@ -352,56 +343,34 @@ impl Editor {
             "" => Ok(at),
             text => known(text).filter(|price| *price <= at).ok_or(wrong),
         };
-        let wrong = tr!(
-            "손절 주문 가격은 손절 가격과 같거나 낮아야 합니다.",
-            "The order price of the stop-loss must be at or below the stop-loss price."
-        );
+        let wrong = tr!("손절 주문 가격은 손절 가격과 같거나 낮아야 합니다.");
         let loss = limit(&self.loss, stop_loss, wrong)?;
-        let wrong = tr!(
-            "익절 주문 가격은 익절 가격과 같거나 낮아야 합니다.",
-            "The order price of the take-profit must be at or below the take-profit \
-             price."
-        );
+        let wrong = tr!("익절 주문 가격은 익절 가격과 같거나 낮아야 합니다.");
         let profit = limit(&self.profit, take_profit, wrong)?;
         Ok((OrderPrice::Limit(loss), Some(profit)))
     }
 
     fn trigger(&self) -> Result<Trigger, &'static str> {
         let known = |text: &str| format::parse(text).filter(|v| *v > Decimal::ZERO);
-        let price = || {
-            known(&self.price).ok_or(tr!("기준 가격을 입력해 주세요.", "Enter a trigger price."))
-        };
+        let price = || known(&self.price).ok_or(tr!("기준 가격을 입력해 주세요."));
         let (short, long) = self.averages;
         let period = self.period;
         let rsi = || {
-            let value =
-                known(&self.rsi).ok_or(tr!("RSI 값을 입력해 주세요.", "Enter an RSI value."))?;
+            let value = known(&self.rsi).ok_or(tr!("RSI 값을 입력해 주세요."))?;
             if value < Decimal::ONE_HUNDRED {
                 Ok(value)
             } else {
-                Err(tr!(
-                    "RSI는 0에서 100 사이입니다.",
-                    "The RSI is between 0 and 100."
-                ))
+                Err(tr!("RSI는 0에서 100 사이입니다."))
             }
         };
         Ok(match self.template {
             Fall => Trigger::PriceAtMost(price()?),
             Rise => Trigger::PriceAtLeast(price()?),
             Bracket => {
-                let stop_loss = known(&self.stop).ok_or(tr!(
-                    "손절 가격을 입력해 주세요.",
-                    "Enter a stop-loss price."
-                ))?;
-                let take_profit = known(&self.take).ok_or(tr!(
-                    "익절 가격을 입력해 주세요.",
-                    "Enter a take-profit price."
-                ))?;
+                let stop_loss = known(&self.stop).ok_or(tr!("손절 가격을 입력해 주세요."))?;
+                let take_profit = known(&self.take).ok_or(tr!("익절 가격을 입력해 주세요."))?;
                 if stop_loss >= take_profit {
-                    return Err(tr!(
-                        "손절 가격은 익절 가격보다 낮아야 합니다.",
-                        "The stop-loss price must be lower than the take-profit price."
-                    ));
+                    return Err(tr!("손절 가격은 익절 가격보다 낮아야 합니다."));
                 }
                 Trigger::Bracket {
                     stop_loss,
@@ -424,22 +393,15 @@ impl Editor {
     fn draft(&self, store: &Store, today: NaiveDate) -> Result<RuleDraft, &'static str> {
         let known = |text: &str| format::parse(text).filter(|v| *v > Decimal::ZERO);
         let trigger = self.trigger()?;
-        let quantity =
-            known(&self.shares).ok_or(tr!("수량을 입력해 주세요.", "Enter the quantity."))?;
+        let quantity = known(&self.shares).ok_or(tr!("수량을 입력해 주세요."))?;
         if !quantity.fract().is_zero() {
-            return Err(tr!(
-                "규칙은 1주 단위로만 주문합니다.",
-                "Rules only order whole shares."
-            ));
+            return Err(tr!("규칙은 1주 단위로만 주문합니다."));
         }
         let is_market = self.is_market && !self.is_limit_only(store);
         let (price, profit_limit) = self.prices(trigger, is_market)?;
         let until = self.until.day(today);
         if until < today {
-            return Err(tr!(
-                "기간이 이미 지났습니다.",
-                "This date has already passed."
-            ));
+            return Err(tr!("기간이 이미 지났습니다."));
         }
         let name = match self.name.trim() {
             "" => self.fitting_name(store.name(&self.symbol), trigger),
@@ -461,36 +423,20 @@ impl Editor {
         let side = format::side(self.side);
         let money = |value| format::money(self.currency(), value);
         match trigger {
-            Trigger::PriceAtMost(price) => trf!(
-                "{name} {} 이하 {side}",
-                "{side} {name} at {} or lower",
-                money(price)
-            ),
-            Trigger::PriceAtLeast(price) => trf!(
-                "{name} {} 이상 {side}",
-                "{side} {name} at {} or higher",
-                money(price)
-            ),
-            Trigger::Bracket { .. } => trf!("{name} 손절·익절", "{name} stop-loss/take-profit"),
+            Trigger::PriceAtMost(price) => trf!("{name} {} 이하 {side}", money(price)),
+            Trigger::PriceAtLeast(price) => trf!("{name} {} 이상 {side}", money(price)),
+            Trigger::Bracket { .. } => trf!("{name} 손절·익절"),
             Trigger::GoldenCross { .. } => {
-                trf!("{name} 골든크로스 {side}", "{side} {name} on golden cross")
+                trf!("{name} 골든크로스 {side}")
             }
             Trigger::DeadCross { .. } => {
-                trf!("{name} 데드크로스 {side}", "{side} {name} on death cross")
+                trf!("{name} 데드크로스 {side}")
             }
             Trigger::RsiAtMost { value, .. } => {
-                trf!(
-                    "{name} RSI {} 이하 {side}",
-                    "{side} {name} at RSI {} or lower",
-                    format::quantity(value)
-                )
+                trf!("{name} RSI {} 이하 {side}", format::quantity(value))
             }
             Trigger::RsiAtLeast { value, .. } => {
-                trf!(
-                    "{name} RSI {} 이상 {side}",
-                    "{side} {name} at RSI {} or higher",
-                    format::quantity(value)
-                )
+                trf!("{name} RSI {} 이상 {side}", format::quantity(value))
             }
         }
     }
@@ -502,55 +448,32 @@ pub(super) fn sentence(draft: &RuleDraft, name: &str) -> String {
     let money = |value| format::money(currency, value);
     let when = match draft.trigger {
         Trigger::PriceAtMost(price) => {
-            trf!(
-                "{name} 현재가가 {} 이하가 되면",
-                "When the price of {name} is {} or lower",
-                money(price)
-            )
+            trf!("{name} 현재가가 {} 이하가 되면", money(price))
         }
         Trigger::PriceAtLeast(price) => {
-            trf!(
-                "{name} 현재가가 {} 이상이 되면",
-                "When the price of {name} is {} or higher",
-                money(price)
-            )
+            trf!("{name} 현재가가 {} 이상이 되면", money(price))
         }
         Trigger::Bracket {
             stop_loss,
             take_profit,
         } => trf!(
             "{name} 현재가가 {} 이하로 내려가거나 {} 이상으로 오르면",
-            "When the price of {name} falls to {} or lower or rises to {} or higher",
             money(stop_loss),
             money(take_profit)
         ),
         Trigger::GoldenCross { short, long } => {
-            trf!(
-                "{name}의 {short}일 평균선이 {long}일 평균선을 위로 지나면",
-                "When the {short}-day average of {name} crosses above its {long}-day \
-                 average"
-            )
+            trf!("{name}의 {short}일 평균선이 {long}일 평균선을 위로 지나면")
         }
         Trigger::DeadCross { short, long } => {
-            trf!(
-                "{name}의 {short}일 평균선이 {long}일 평균선을 아래로 지나면",
-                "When the {short}-day average of {name} crosses below its {long}-day \
-                 average"
-            )
+            trf!("{name}의 {short}일 평균선이 {long}일 평균선을 아래로 지나면")
         }
         Trigger::RsiAtMost { period, value } => {
             let value = format::quantity(value);
-            trf!(
-                "{name}의 {period}일 RSI가 {value} 이하가 되면",
-                "When the {period}-day RSI of {name} is {value} or lower"
-            )
+            trf!("{name}의 {period}일 RSI가 {value} 이하가 되면")
         }
         Trigger::RsiAtLeast { period, value } => {
             let value = format::quantity(value);
-            trf!(
-                "{name}의 {period}일 RSI가 {value} 이상이 되면",
-                "When the {period}-day RSI of {name} is {value} or higher"
-            )
+            trf!("{name}의 {period}일 RSI가 {value} 이상이 되면")
         }
     };
     let shares = own::shares(draft.quantity);
@@ -558,21 +481,17 @@ pub(super) fn sentence(draft: &RuleDraft, name: &str) -> String {
     let how = match (draft.trigger, draft.price, draft.profit_price()) {
         (Trigger::Bracket { .. }, OrderPrice::Limit(loss), OrderPrice::Limit(profit)) => trf!(
             "손절은 {}, 익절은 {}에 지정가로",
-            "with a limit of {} for the stop-loss and {} for the take-profit",
             money(loss),
             money(profit)
         ),
-        (_, OrderPrice::Market, _) => tr!("시장가로", "at the market price").into(),
+        (_, OrderPrice::Market, _) => tr!("시장가로").into(),
         (_, OrderPrice::Limit(price), _) => {
-            trf!("{}에 지정가로", "with a limit of {}", money(price))
+            trf!("{}에 지정가로", money(price))
         }
     };
     let side = format::side(draft.side);
     let low = side.to_lowercase();
-    trf!(
-        "{when} {shares}{object} {how} {side}합니다.",
-        "{when}, {low} {shares} {how}."
-    )
+    trf!("{when} {shares}{object} {how} {side}합니다.")
 }
 
 /// Returns whether the sheet stays.
@@ -615,14 +534,8 @@ pub(super) fn edit(
 /// Whose money a rule moves, and how long it works.
 fn mode_line(ui: &mut Ui, is_live: bool) {
     let about = match is_live {
-        true => tr!(
-            "실제 돈으로 주문하고, 앱을 꺼도 계속 작동합니다",
-            "Orders with real money, and goes on even if the app is closed"
-        ),
-        false => tr!(
-            "실제 주문이 아니며, 앱이 켜져 있는 동안만 작동합니다",
-            "Not real orders, and only works while the app is running"
-        ),
+        true => tr!("실제 돈으로 주문하고, 앱을 꺼도 계속 작동합니다"),
+        false => tr!("실제 주문이 아니며, 앱이 켜져 있는 동안만 작동합니다"),
     };
     chrome::mode_line(ui, is_live, about);
 }
@@ -631,7 +544,7 @@ fn form(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
     /// The width of the list of templates.
     const TEMPLATES: f32 = 256.0;
     const BETWEEN: f32 = 44.0;
-    let stays = !sheet::head(ui, tr!("새 자동매매 규칙", "New rule"));
+    let stays = !sheet::head(ui, tr!("새 자동매매 규칙"));
     mode_line(ui, cx.store.mode == TradeMode::Live);
     ui.add_space(6.0);
     // What to wait for on the left, its values and the button on the right.
@@ -663,14 +576,8 @@ fn fields(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) -> bool {
     preview(ui, store, editor, draft.as_ref().map_err(|e| *e));
     let is_live = store.mode == TradeMode::Live;
     let (text, emphasis) = match is_live {
-        true => (
-            tr!("다음: 실거래 규칙 확인", "Next: review live rule"),
-            Emphasis::Normal,
-        ),
-        false => (
-            tr!("모의 규칙 만들기", "Create paper rule"),
-            Emphasis::Primary,
-        ),
+        true => (tr!("다음: 실거래 규칙 확인"), Emphasis::Normal),
+        false => (tr!("모의 규칙 만들기"), Emphasis::Primary),
     };
     let button = Button::new(text)
         .emphasis(emphasis)
@@ -702,21 +609,12 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     let place = rect.with_max_x(rect.right() - BUTTON - 8.0);
     let field = Field {
         hint: match editor.currency() {
-            Currency::Usd => tr!(
-                "말로 적기: 150달러까지 떨어지면 10주 매수",
-                "In words: buy 10 shares if it falls to $150"
-            ),
-            Currency::Krw => tr!(
-                "말로 적기: 7만원까지 떨어지면 10주 매수",
-                "In words: buy 10 shares if it falls to ₩70,000"
-            ),
+            Currency::Usd => tr!("말로 적기: 150달러까지 떨어지면 10주 매수"),
+            Currency::Krw => tr!("말로 적기: 7만원까지 떨어지면 10주 매수"),
         },
         unit: passed.as_deref().unwrap_or_default(),
         inset: [40.0, 14.0],
-        ..Field::new(
-            tr!("규칙을 말로 적기", "Describe the rule in words"),
-            place.width(),
-        )
+        ..Field::new(tr!("규칙을 말로 적기"), place.width())
     };
     let response = field.put(ui, Id::new("rule wish"), place, &mut editor.wish.text);
     let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -731,14 +629,8 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     let place = rect.with_min_x(rect.right() - BUTTON);
     let is_clicked = inside(ui, "fill in", place, Layout::default(), |ui| {
         let (text, name) = match job {
-            Some(_) => (
-                tr!("취소", "Cancel"),
-                tr!("양식 채우기 취소", "Cancel filling in"),
-            ),
-            None => (
-                tr!("양식 채우기", "Fill in"),
-                tr!("AI로 양식 채우기", "Fill in with AI"),
-            ),
+            Some(_) => (tr!("취소"), tr!("양식 채우기 취소")),
+            None => (tr!("양식 채우기"), tr!("AI로 양식 채우기")),
         };
         let button = Button::new(text).named(name).width(BUTTON).height(FIELD);
         button.enabled(is_ready).show(ui).clicked()
@@ -759,18 +651,15 @@ fn wish(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor) {
     if let Some(problem) = &editor.wish.problem {
         note(ui, problem, Note::Problem);
     } else if let Some(name) = &editor.wish.filled_by {
-        let text = trf!(
-            "AI({name})가 아래 양식을 채웠습니다. 값이 맞는지 확인한 뒤 만들어 주세요.",
-            "AI ({name}) has filled in the form below. Check the values before you \
-                 create the rule."
-        );
+        let text =
+            trf!("AI({name})가 아래 양식을 채웠습니다. 값이 맞는지 확인한 뒤 만들어 주세요.");
         point(ui, Icon::Check, &text);
     }
 }
 
 /// What a rule for real money means, and the slide that creates it.
 fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal) -> bool {
-    let stays = !sheet::head(ui, tr!("실거래 규칙 확인", "Review live rule"));
+    let stays = !sheet::head(ui, tr!("실거래 규칙 확인"));
     mode_line(ui, true);
     let draft = &proposal.draft;
     said(ui, &sentence(draft, cx.store.name(&draft.symbol)), 20.0);
@@ -780,45 +669,23 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
         let until = format::full_day(draft.until);
         let once = match draft.trigger.is_daily() {
             // The broker looks at it every day, until the app takes it back after its order.
-            true => tr!(
-                "앱이 켜져 있으면 한 번 주문하고 끝납니다",
-                "it ends after one order if the app is running"
-            ),
-            false => tr!("한 번 주문하면 끝납니다", "it ends after one order"),
+            true => tr!("앱이 켜져 있으면 한 번 주문하고 끝납니다"),
+            false => tr!("한 번 주문하면 끝납니다"),
         };
         for (icon, text) in [
             (
                 Icon::Bolt,
-                tr!(
-                    "앱을 닫거나 컴퓨터를 꺼도 계속 실행됩니다. 규칙은 토스증권에 등록됩니다.",
-                    "It goes on even if the app is closed or the computer is off. The \
-                     rule is registered at Toss Securities."
-                )
-                .into(),
+                tr!("앱을 닫거나 컴퓨터를 꺼도 계속 실행됩니다. 규칙은 토스증권에 등록됩니다.")
+                    .into(),
             ),
             (
                 Icon::Warning,
-                tr!(
-                    "조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.",
-                    "Once the condition is met, it orders with real money without asking \
-                     again."
-                )
-                .into(),
+                tr!("조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.").into(),
             ),
-            (
-                Icon::Clock,
-                trf!(
-                    "{until}까지 기다리며, {once}.",
-                    "It waits until {until}, and {once}."
-                ),
-            ),
+            (Icon::Clock, trf!("{until}까지 기다리며, {once}.")),
             (
                 Icon::Stop,
-                tr!(
-                    "'모두 중지'를 누르면 이 규칙도 멈춥니다.",
-                    "'Stop all' pauses this rule as well."
-                )
-                .into(),
+                tr!("'모두 중지'를 누르면 이 규칙도 멈춥니다.").into(),
             ),
         ] {
             point(ui, icon, &text);
@@ -827,14 +694,13 @@ fn confirm(ui: &mut Ui, cx: &mut Cx, editor: &mut Editor, mut proposal: Proposal
     });
     let text = trf!(
         "밀어서 {} 규칙 시작",
-        "Slide to start {} rule",
         order_name(TradeMode::Live, draft.side).to_lowercase()
     );
     if start(ui, cx, &mut proposal, &text) {
         cx.send(Command::CreateRule(proposal.draft));
         return false;
     }
-    let back = Button::new(tr!("뒤로", "Back")).width(ui.available_width());
+    let back = Button::new(tr!("뒤로")).width(ui.available_width());
     if !back.show(ui).clicked() {
         editor.confirming = Some(proposal);
     }
@@ -848,16 +714,8 @@ fn session_note(ui: &mut Ui, draft: &RuleDraft) {
     let is_market = (draft.side, draft.price) == (Side::Sell, OrderPrice::Market);
     if is_american && !draft.trigger.is_daily() {
         let text = match is_market {
-            true => tr!(
-                "정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다.",
-                "If the condition is met outside the regular session, the market order \
-                 may be refused."
-            ),
-            false => tr!(
-                "정규장이 아닐 때도 조건이 맞으면 주문하고, 그때 체결될 수 있습니다.",
-                "It also orders if the condition is met outside the regular session, and \
-                 may be filled then."
-            ),
+            true => tr!("정규장이 아닐 때 조건이 맞으면 시장가 주문이 거부될 수 있습니다."),
+            false => tr!("정규장이 아닐 때도 조건이 맞으면 주문하고, 그때 체결될 수 있습니다."),
         };
         point(ui, Icon::Info, text);
     }
@@ -882,30 +740,17 @@ pub(super) fn resume(
     let shown = sheet::show(ctx, "resume", sheet, |ui| {
         sheet::scroll(ui, "contents", sheet::room(ctx), |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
-            let stays = !sheet::head(
-                ui,
-                tr!(
-                    "실거래 규칙을 다시 시작할까요?",
-                    "Start the live rule again?"
-                ),
-            );
+            let stays = !sheet::head(ui, tr!("실거래 규칙을 다시 시작할까요?"));
             chrome::order_line(ui, true);
             let draft = &proposal.draft;
             said(ui, &sentence(draft, cx.store.name(&draft.symbol)), 18.0);
             amounts(ui, cx.store, proposal);
             let about = tr!(
-                "앱을 닫아도 계속 실행되고, 조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다.",
-                "It goes on even if the app is closed, and orders with real money \
-                     without asking again once the condition is met."
+                "앱을 닫아도 계속 실행되고, 조건이 맞으면 다시 묻지 않고 실제 돈으로 주문합니다."
             );
             point(ui, Icon::Bolt, about);
             session_note(ui, &proposal.draft);
-            if start(
-                ui,
-                cx,
-                proposal,
-                tr!("밀어서 실거래 규칙 시작", "Slide to start live rule"),
-            ) {
+            if start(ui, cx, proposal, tr!("밀어서 실거래 규칙 시작")) {
                 cx.send(Command::SetRuleActive(id.to_owned(), true));
                 return false;
             }
@@ -934,38 +779,23 @@ fn amounts(ui: &mut Ui, store: &Store, proposal: &Proposal) {
         let ticket = proposal.ticket.as_ref();
         match ticket.map(|ticket| text(ticket, amount(ticket))) {
             Some(Some(text)) => page::fact(ui, label, &text, theme::text()),
-            Some(None) => page::fact(ui, label, tr!("알 수 없음", "Unknown"), theme::muted()),
-            None => page::fact(ui, label, tr!("확인하는 중", "Checking"), theme::muted()),
+            Some(None) => page::fact(ui, label, tr!("알 수 없음"), theme::muted()),
+            None => page::fact(ui, label, tr!("확인하는 중"), theme::muted()),
         };
     };
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         if let Trigger::Bracket { .. } = proposal.draft.trigger {
+            row(ui, tr!("손절 예상 금액 (수수료·세금 제외)"), |t| t.amount);
             row(
                 ui,
-                tr!(
-                    "손절 예상 금액 (수수료·세금 제외)",
-                    "Stop-loss estimate (before fees and taxes)"
-                ),
-                |t| t.amount,
-            );
-            row(
-                ui,
-                tr!(
-                    "익절 예상 금액 (수수료·세금 제외)",
-                    "Take-profit estimate (before fees and taxes)"
-                ),
+                tr!("익절 예상 금액 (수수료·세금 제외)"),
                 |t| t.profit_amount,
             );
         } else {
-            row(
-                ui,
-                tr!(
-                    "예상 금액 (수수료·세금 제외)",
-                    "Estimated amount (before fees and taxes)"
-                ),
-                |t| t.amount,
-            );
+            row(ui, tr!("예상 금액 (수수료·세금 제외)"), |t| {
+                t.amount
+            });
         }
     });
 }
@@ -983,12 +813,9 @@ fn start(ui: &mut Ui, cx: &mut Cx, proposal: &mut Proposal, text: &str) -> bool 
         note(ui, text, Note::Warning);
     }
     if is_late {
-        let text = tr!(
-            "규칙을 확인하지 못했습니다. 확인한 뒤에 시작할 수 있습니다.",
-            "Couldn't check the rule. It can be started once it is checked."
-        );
+        let text = tr!("규칙을 확인하지 못했습니다. 확인한 뒤에 시작할 수 있습니다.");
         note(ui, text, Note::Problem);
-        let button = Button::new(tr!("다시 확인하기", "Check again"))
+        let button = Button::new(tr!("다시 확인하기"))
             .icon(Icon::Refresh)
             .large();
         if button.width(ui.available_width()).show(ui).clicked() {
@@ -1029,13 +856,13 @@ const HEAD: f32 = 40.0;
 /// any other one can be chosen on the page below.
 fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
     let name = store.name(&editor.symbol);
-    let label = trf!("규칙의 종목: {name}", "Stock of the rule: {name}");
+    let label = trf!("규칙의 종목: {name}");
     let response = page::row(ui, "stock", HEAD, &label, |ui, rect, _| {
         let left = Align2::LEFT_CENTER;
         let mut right = rect.right();
         if let Some(quote) = store.quotes.get(&editor.symbol) {
             let price = format::money(editor.currency(), quote.price);
-            let text = trf!("지금 {price}", "Now {price}");
+            let text = trf!("지금 {price}");
             let galley = text::number(ui, &text, theme::regular(14.5));
             let at = rect.right_center();
             let end = Align2::RIGHT_CENTER;
@@ -1052,16 +879,16 @@ fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
     });
     let held = store.portfolio_of(store.mode);
     let held = held.into_iter().flat_map(|p| &p.holdings);
-    let mut all: Vec<(&Symbol, &str)> = held.map(|h| (&h.symbol, tr!("보유", "Holding"))).collect();
+    let mut all: Vec<(&Symbol, &str)> = held.map(|h| (&h.symbol, tr!("보유"))).collect();
     for symbol in &store.watched {
         if all.iter().all(|(known, _)| *known != symbol) {
-            all.push((symbol, tr!("관심", "Watchlist")));
+            all.push((symbol, tr!("관심")));
         }
     }
     all.sort_by_key(|(symbol, _)| symbol.country() == Country::Kr);
     menus::menu(
         &response,
-        tr!("종목 고르기", "Choose a stock"),
+        tr!("종목 고르기"),
         RectAlign::BOTTOM_START,
         |ui| {
             for (symbol, note) in all {
@@ -1082,20 +909,8 @@ fn stock(ui: &mut Ui, store: &Store, editor: &mut Editor) {
 fn templates(ui: &mut Ui, editor: &mut Editor) {
     ui.spacing_mut().item_spacing.y = 0.0;
     for (when, list) in [
-        (
-            tr!(
-                "장이 열려 있는 동안 계속 확인",
-                "Checked while the market is open"
-            ),
-            &BY_PRICE[..],
-        ),
-        (
-            tr!(
-                "하루 한 번, 장 마감 전에 확인",
-                "Checked once a day before the close"
-            ),
-            &DAILY[..],
-        ),
+        (tr!("장이 열려 있는 동안 계속 확인"), &BY_PRICE[..]),
+        (tr!("하루 한 번, 장 마감 전에 확인"), &DAILY[..]),
     ] {
         // As high as the line with the stock beside the first one.
         let size = vec2(ui.available_width(), HEAD);
@@ -1284,13 +1099,9 @@ fn distance(store: &Store, editor: &Editor, text: &str) -> String {
         .and_then(|(price, now)| (price - now).checked_div(now));
     match rate {
         Some(rate) if !rate.round_dp(4).is_zero() => {
-            trf!(
-                " (지금보다 {})",
-                " ({} from now)",
-                format::signed_percent(rate)
-            )
+            trf!(" (지금보다 {})", format::signed_percent(rate))
         }
-        Some(_) => tr!(" (지금과 같음)", " (same as now)").into(),
+        Some(_) => tr!(" (지금과 같음)").into(),
         None => String::new(),
     }
 }
@@ -1299,7 +1110,7 @@ fn money_field<'a>(name: &'a str, currency: Currency, width: f32) -> Field<'a> {
     Field {
         is_number: true,
         unit: match currency {
-            Currency::Krw => tr!("원", "₩"),
+            Currency::Krw => tr!("원" as sign),
             Currency::Usd => "$",
         },
         ..Field::new(name, width)
@@ -1311,64 +1122,44 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
     let id = Id::new("rule form");
     match editor.template {
         Fall | Rise => {
-            let name = trf!(
-                "기준 가격{}",
-                "Trigger price{}",
-                distance(store, editor, &editor.price)
-            );
+            let name = trf!("기준 가격{}", distance(store, editor, &editor.price));
             labeled(ui, &[&name], &[1.0], |ui, _, rect| {
-                let field = money_field(tr!("기준 가격", "Trigger price"), currency, rect.width());
+                let field = money_field(tr!("기준 가격"), currency, rect.width());
                 field.put(ui, id.with("price"), rect, &mut editor.price);
             });
         }
         Bracket => {
-            let stop = trf!(
-                "손절 가격{}",
-                "Stop-loss price{}",
-                distance(store, editor, &editor.stop)
-            );
-            let take = trf!(
-                "익절 가격{}",
-                "Take-profit price{}",
-                distance(store, editor, &editor.take)
-            );
+            let stop = trf!("손절 가격{}", distance(store, editor, &editor.stop));
+            let take = trf!("익절 가격{}", distance(store, editor, &editor.take));
             labeled(ui, &[&stop, &take], &[1.0, 1.0], |ui, i, rect| match i {
                 0 => {
-                    let field =
-                        money_field(tr!("손절 가격", "Stop-loss price"), currency, rect.width());
+                    let field = money_field(tr!("손절 가격"), currency, rect.width());
                     field.put(ui, id.with("stop"), rect, &mut editor.stop);
                 }
                 _ => {
-                    let field = money_field(
-                        tr!("익절 가격", "Take-profit price"),
-                        currency,
-                        rect.width(),
-                    );
+                    let field = money_field(tr!("익절 가격"), currency, rect.width());
                     field.put(ui, id.with("take"), rect, &mut editor.take);
                 }
             });
         }
         Golden | Dead => averages(ui, editor),
         RsiLow | RsiHigh => {
-            let names = [
-                tr!("RSI 기준값 (0~100)", "RSI level (0–100)"),
-                tr!("RSI 기간", "RSI period"),
-            ];
+            let names = [tr!("RSI 기준값 (0~100)"), tr!("RSI 기간")];
             labeled(ui, &names, &[1.0, 1.0], |ui, i, rect| match i {
                 0 => {
                     let field = Field {
                         is_number: true,
-                        ..Field::new(tr!("RSI 기준값", "RSI level"), rect.width())
+                        ..Field::new(tr!("RSI 기준값"), rect.width())
                     };
                     field.put(ui, id.with("rsi"), rect, &mut editor.rsi);
                 }
                 _ => {
                     let mut choices = vec![
-                        Choice::new(9, tr!("9일", "9 days")),
-                        Choice::new(14, tr!("14일", "14 days")),
-                        Choice::new(21, tr!("21일", "21 days")),
+                        Choice::new(9, tr!("9일")),
+                        Choice::new(14, tr!("14일")),
+                        Choice::new(21, tr!("21일")),
                     ];
-                    let other = trf!("{}일", "{} days", editor.period);
+                    let other = trf!("{}일", editor.period);
                     if choices.iter().all(|c| c.value != editor.period) {
                         choices.push(Choice::new(editor.period, &other));
                     }
@@ -1387,16 +1178,16 @@ fn values(ui: &mut Ui, store: &Store, editor: &mut Editor, today: NaiveDate) {
 fn averages(ui: &mut Ui, editor: &mut Editor) {
     labeled(
         ui,
-        &[tr!("짧은 평균선과 긴 평균선", "Short and long average")],
+        &[tr!("짧은 평균선과 긴 평균선")],
         &[1.0],
         |ui, _, rect| {
             let mut choices = vec![
-                Choice::new((5, 20), tr!("5일·20일", "5/20 days")),
-                Choice::new((20, 60), tr!("20일·60일", "20/60 days")),
-                Choice::new((60, 120), tr!("60일·120일", "60/120 days")),
+                Choice::new((5, 20), tr!("5일·20일")),
+                Choice::new((20, 60), tr!("20일·60일")),
+                Choice::new((60, 120), tr!("60일·120일")),
             ];
             let (short, long) = editor.averages;
-            let other = trf!("{short}일·{long}일", "{short}/{long} days");
+            let other = trf!("{short}일·{long}일");
             if choices.iter().all(|c| c.value != editor.averages) {
                 choices.push(Choice::new(editor.averages, &other));
             }
@@ -1414,29 +1205,25 @@ fn still(ui: &Ui, rect: Rect, text: &str) {
 fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
     let id = Id::new("rule form");
     let names = [
-        tr!("무엇을 하나", "Side"),
-        tr!("수량", "Quantity"),
-        tr!("주문 방식", "Order type"),
-        tr!("주문 가격", "Order price"),
+        tr!("무엇을 하나"),
+        tr!("수량"),
+        tr!("주문 방식"),
+        tr!("주문 가격"),
     ];
     labeled(ui, &names, &[1.0, 0.8, 1.1, 1.0], |ui, i, rect| match i {
-        0 if editor.template == Bracket => still(ui, rect, tr!("매도", "Sell")),
+        0 if editor.template == Bracket => still(ui, rect, tr!("매도")),
         0 => {
             let sides = [
-                Choice::new(Side::Buy, tr!("매수", "Buy")).color(theme::up()),
-                Choice::new(Side::Sell, tr!("매도", "Sell")).color(theme::down()),
+                Choice::new(Side::Buy, tr!("매수")).color(theme::up()),
+                Choice::new(Side::Sell, tr!("매도")).color(theme::down()),
             ];
             put_words(ui, "side", rect, &mut editor.side, &sides);
         }
         1 => shares(ui, rect, editor),
         2 => kind(ui, rect, editor),
-        _ if editor.is_market => still(ui, rect, tr!("그때의 가격", "Price at that time")),
+        _ if editor.is_market => still(ui, rect, tr!("그때의 가격")),
         _ => {
-            let field = money_field(
-                tr!("규칙 주문 가격", "Order price of the rule"),
-                currency,
-                rect.width(),
-            );
+            let field = money_field(tr!("규칙 주문 가격"), currency, rect.width());
             field.put(ui, id.with("limit"), rect, &mut editor.limit);
         }
     });
@@ -1445,8 +1232,8 @@ fn order(ui: &mut Ui, editor: &mut Editor, currency: Currency) {
 fn shares(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
     let field = Field {
         is_number: true,
-        unit: tr!("주", "sh"),
-        ..Field::new(tr!("규칙 수량", "Quantity of the rule"), rect.width())
+        unit: tr!("주"),
+        ..Field::new(tr!("규칙 수량"), rect.width())
     };
     let id = Id::new("rule form").with("shares");
     field.put(ui, id, rect, &mut editor.shares);
@@ -1454,8 +1241,8 @@ fn shares(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
 
 fn kind(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
     let kinds = [
-        Choice::new(true, tr!("시장가", "Market")),
-        Choice::new(false, tr!("지정가", "Limit")),
+        Choice::new(true, tr!("시장가")),
+        Choice::new(false, tr!("지정가")),
     ];
     put_words(ui, "kind", rect, &mut editor.is_market, &kinds);
 }
@@ -1464,31 +1251,21 @@ fn kind(ui: &mut Ui, rect: Rect, editor: &mut Editor) {
 fn sales(ui: &mut Ui, editor: &mut Editor, currency: Currency, can_be_market: bool) {
     let id = Id::new("rule form");
     let names = [
-        tr!("수량", "Quantity"),
-        tr!("주문 방식", "Order type"),
-        tr!("손절 주문 가격", "Stop-loss order at"),
-        tr!("익절 주문 가격", "Take-profit order at"),
+        tr!("수량"),
+        tr!("주문 방식"),
+        tr!("손절 주문 가격" as field),
+        tr!("익절 주문 가격" as field),
     ];
     labeled(ui, &names, &[0.8, 1.1, 1.0, 1.0], |ui, i, rect| match i {
         0 => shares(ui, rect, editor),
-        1 if !can_be_market => still(ui, rect, tr!("지정가", "Limit")),
+        1 if !can_be_market => still(ui, rect, tr!("지정가")),
         1 => kind(ui, rect, editor),
-        _ if can_be_market && editor.is_market => {
-            still(ui, rect, tr!("그때의 가격", "Price at that time"))
-        }
+        _ if can_be_market && editor.is_market => still(ui, rect, tr!("그때의 가격")),
         i => {
             // Empty it is the price that is waited for.
             let (name, hint, text) = match i {
-                2 => (
-                    tr!("손절 주문 가격", "Stop-loss order price"),
-                    &editor.stop,
-                    &mut editor.loss,
-                ),
-                _ => (
-                    tr!("익절 주문 가격", "Take-profit order price"),
-                    &editor.take,
-                    &mut editor.profit,
-                ),
+                2 => (tr!("손절 주문 가격"), &editor.stop, &mut editor.loss),
+                _ => (tr!("익절 주문 가격"), &editor.take, &mut editor.profit),
             };
             let field = Field {
                 hint,
@@ -1501,32 +1278,29 @@ fn sales(ui: &mut Ui, editor: &mut Editor, currency: Currency, can_be_market: bo
 
 fn ending(ui: &mut Ui, editor: &mut Editor, today: NaiveDate) {
     let until = editor.until.day(today);
-    let term = trf!("기간 ({}까지)", "Term (until {})", format::short_day(until));
+    let term = trf!("기간 ({}까지)", format::short_day(until));
     labeled(
         ui,
-        &[
-            &term,
-            tr!("이름 (비워 두면 자동)", "Name (empty: automatic)"),
-        ],
+        &[&term, tr!("이름 (비워 두면 자동)")],
         &[1.9, 1.0],
         |ui, i, rect| {
             if i == 1 {
-                let field = Field::new(tr!("규칙 이름", "Name of the rule"), rect.width());
+                let field = Field::new(tr!("규칙 이름"), rect.width());
                 field.put(ui, Id::new("rule name"), rect, &mut editor.name);
                 return;
             }
             let mut choices: Vec<Choice<Until>> = [
-                (1, tr!("1개월", "1 mo")),
-                (3, tr!("3개월", "3 mo")),
-                (6, tr!("6개월", "6 mo")),
-                (12, tr!("1년", "1 yr")),
+                (1, tr!("1개월" as short)),
+                (3, tr!("3개월" as short)),
+                (6, tr!("6개월" as short)),
+                (12, tr!("1년" as short)),
             ]
             .map(|(count, text)| Choice::new(Until::Months(count), text))
             .into();
             let text;
             if let Until::Day(day) = editor.until {
                 // The whole date is in the label above.
-                text = trf!("{}.{}까지", "to {}/{}", day.month(), day.day());
+                text = trf!("{}.{}까지", day.month(), day.day());
                 choices.push(Choice::new(editor.until, &text));
             }
             put_words(ui, "until", rect, &mut editor.until, &choices);

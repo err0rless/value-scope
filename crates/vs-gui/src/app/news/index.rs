@@ -35,9 +35,9 @@ fn tie_room() -> f32 {
 /// What all groups of a part are called.
 pub fn all_name(part: Part) -> &'static str {
     match part {
-        Part::Market => tr!("모든 주제", "All topics"),
-        Part::Fields => tr!("모든 분야", "All sectors"),
-        Part::Stocks => tr!("모든 종목", "All stocks"),
+        Part::Market => tr!("모든 주제"),
+        Part::Fields => tr!("모든 분야"),
+        Part::Stocks => tr!("모든 종목"),
     }
 }
 
@@ -82,11 +82,11 @@ pub fn show(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &mut State, spot: &Spot, g
         }
     }
     if !others.is_empty() {
-        let text = trf!("다른 종목 {}개", "{} other stocks", others.len());
+        let text = trf!("다른 종목 {}개", others.len());
         let button = look.others(ui, &text);
         menus::menu(
             &button,
-            tr!("다른 종목", "Other stocks"),
+            tr!("다른 종목"),
             RectAlign::BOTTOM_START,
             |ui| {
                 let mut tie = None;
@@ -187,11 +187,7 @@ impl Look {
             text::paint_choice(ui, left, end - left.x, name, 15.0, on);
         });
         if group.tie.is_none() {
-            let text = trf!(
-                "가장 중요한 기사의 중요도 {} / 100",
-                "Its most important article has an importance of {} / 100",
-                group.importance()
-            );
+            let text = trf!("가장 중요한 기사의 중요도 {} / 100", group.importance());
             menus::hint_beside(&row, &text);
         }
         row.clicked()
@@ -210,7 +206,7 @@ impl Look {
 
     /// Opens the list of those that have no line of their own.
     fn others(&self, ui: &mut Ui, words: &str) -> Response {
-        let label = trf!("{words} 보기", "Show {words}");
+        let label = trf!("{words} 보기");
         page::row(ui, "others", self.height, &label, |ui, rect, touch| {
             let left = if self.has_ties { tie_room() } else { 0.0 };
             let at = rect.left_center() + vec2(left, 0.0);
@@ -276,25 +272,13 @@ fn silent(store: &Store, part: Part, groups: &[Group]) -> Option<String> {
     let names = names.join(", ");
     match (names.as_str(), more) {
         ("", _) => None,
-        (names, 0) => Some(trf!(
-            "최근 기사 없음: {names}",
-            "No recent articles: {names}"
-        )),
-        (names, more) => Some(trf!(
-            "최근 기사 없음: {names} 외 {more}개",
-            "No recent articles: {names} and {more} more"
-        )),
+        (names, 0) => Some(trf!("최근 기사 없음: {names}")),
+        (names, more) => Some(trf!("최근 기사 없음: {names} 외 {more}개")),
     }
 }
 
 /// Stocks of the user would come first if there were any.
 fn hint(store: &Store, part: Part) -> Option<String> {
     let has_none = part == Part::Stocks && own(store).next().is_none();
-    has_none.then(|| {
-        tr!(
-            "보유 종목과 관심 종목의 뉴스가 있으면 맨 위에 표시합니다.",
-            "News on your holdings and watchlist comes first when there is any."
-        )
-        .into()
-    })
+    has_none.then(|| tr!("보유 종목과 관심 종목의 뉴스가 있으면 맨 위에 표시합니다.").into())
 }

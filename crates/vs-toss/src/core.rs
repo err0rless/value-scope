@@ -399,29 +399,24 @@ impl Core {
             setup,
         };
         core.settings = core
-            .load(SETTINGS, tr!("설정", "settings"))
+            .load(SETTINGS, tr!("설정" as inline))
             .unwrap_or_default();
-        if let Some(ledger) = core.load(SAMPLES, tr!("예시 모의투자", "sample paper trading"))
-        {
+        if let Some(ledger) = core.load(SAMPLES, tr!("예시 모의투자")) {
             core.samples = ledger;
         }
-        if let Some(ledger) = core.load::<Ledger>(PAPER, tr!("모의투자", "paper trading")) {
+        if let Some(ledger) = core.load::<Ledger>(PAPER, tr!("모의투자" as inline)) {
             core.paper = ledger;
             // Those of older versions don't say what a profit is taken for.
             let rules = core.paper.rules.iter_mut();
             rules.for_each(|rule| rule.draft.add_profit_limit());
         }
-        core.kept = core
-            .load(RULES, tr!("자동매매 규칙", "rules"))
-            .unwrap_or_default();
+        core.kept = core.load(RULES, tr!("자동매매 규칙")).unwrap_or_default();
         core.mend_rules();
         if is_lost {
             core.problem(
-                tr!("주문 기록이 손상됨", "The order record is damaged"),
+                tr!("주문 기록이 손상됨"),
                 tr!("오늘 보낸 주문을 모두 알 수 없어 다음 오전 8시까지 실거래를 막습니다. 토스증권 \
-                 앱에서 주문 내역을 확인해 주세요. 손상된 파일은 데이터 폴더에 남겨 두었습니다.", "Not all orders sent today are known, so live trading is blocked \
-                     until the next 8:00 AM. Check the order history in the Toss \
-                     Securities app. The damaged file was kept in the data folder."),
+                 앱에서 주문 내역을 확인해 주세요. 손상된 파일은 데이터 폴더에 남겨 두었습니다."),
             );
         }
         core
@@ -431,37 +426,25 @@ impl Core {
         let found = self.folder.load(name);
         let detail = match &found {
             Found::Older(_) => {
-                tr!(
-                    "바로 전 상태로 되돌렸습니다. 마지막 변경이 빠졌을 수 있으니 확인해 주세요.",
-                    "The state from just before was restored. The last change may be \
-                     missing, so check it."
-                )
+                tr!("바로 전 상태로 되돌렸습니다. 마지막 변경이 빠졌을 수 있으니 확인해 주세요.")
             }
             Found::Damaged => {
                 tr!(
-                    "읽을 수 없어 처음 상태로 시작합니다. 손상된 파일은 데이터 폴더에 남겨 두었습니다.",
-                    "It can't be read, so the app starts from the initial state. The \
-                     damaged file was kept in the data folder."
+                    "읽을 수 없어 처음 상태로 시작합니다. 손상된 파일은 데이터 폴더에 남겨 두었습니다."
                 )
             }
             Found::Whole(_) | Found::Nothing => "",
         };
         if !detail.is_empty() {
-            self.problem(
-                &trf!("{what} 파일이 손상됨", "Damaged file: {what}"),
-                detail,
-            );
+            self.problem(&trf!("{what} 파일이 손상됨"), detail);
         }
         found.value()
     }
 
     fn save(&self, name: &str, value: &impl Serialize) {
         if let Err(e) = self.folder.save(name, value) {
-            let detail = trf!(
-                "변경한 내용이 다음 실행 때 사라질 수 있습니다 ({e}).",
-                "Changes may be lost at the next start ({e})."
-            );
-            self.problem(tr!("저장하지 못함", "Couldn't save"), &detail);
+            let detail = trf!("변경한 내용이 다음 실행 때 사라질 수 있습니다 ({e}).");
+            self.problem(tr!("저장하지 못함"), &detail);
         }
     }
 
@@ -501,11 +484,9 @@ impl Core {
         self.go_paper();
         if is_new {
             self.problem(
-                tr!("내부 오류", "Internal error"),
+                tr!("내부 오류"),
                 tr!(
-                    "예상하지 못한 오류가 발생해 모의투자로 전환했습니다. 앱을 다시 시작해 주세요.",
-                    "An unexpected error occurred, so the app switched to paper trading. \
-                     Restart the app."
+                    "예상하지 못한 오류가 발생해 모의투자로 전환했습니다. 앱을 다시 시작해 주세요."
                 ),
             );
         }
@@ -539,11 +520,8 @@ impl Core {
     fn obey(&mut self, command: Command) {
         if self.is_off(&command) {
             return self.problem(
-                tr!("매매가 꺼져 있음", "Trading is off"),
-                tr!(
-                    "지금은 주문과 자동매매를 쓸 수 없습니다.",
-                    "Orders and rules can't be used now."
-                ),
+                tr!("매매가 꺼져 있음"),
+                tr!("지금은 주문과 자동매매를 쓸 수 없습니다."),
             );
         }
         match command {

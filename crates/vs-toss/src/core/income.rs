@@ -52,10 +52,7 @@ impl Core {
         if self.is_sample {
             return self.tell(Event::Received(Ok(sample::received())));
         }
-        let why = tr!(
-            "토스증권에 연결되면 받은 배당을 불러옵니다.",
-            "Received dividends are loaded once Toss Securities is connected."
-        );
+        let why = tr!("토스증권에 연결되면 받은 배당을 불러옵니다.");
         let (Some(account), Phase::Up) = (self.account, self.phase) else {
             return self.tell(Event::Received(Err(why.into())));
         };

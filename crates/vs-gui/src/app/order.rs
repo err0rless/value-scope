@@ -162,21 +162,18 @@ impl State {
         let kind = self.kind(subject);
         let known = |text: &str| format::parse(text).filter(|v| *v > Decimal::ZERO);
         let price = match kind {
-            Kind::Limit => OrderPrice::Limit(
-                known(&self.price).ok_or(tr!("가격을 입력해 주세요", "Enter a price"))?,
-            ),
+            Kind::Limit => {
+                OrderPrice::Limit(known(&self.price).ok_or(tr!("가격을 입력해 주세요"))?)
+            }
             Kind::Market | Kind::Amount => OrderPrice::Market,
         };
         if self.side == Side::Sell && subject.held.is_none() {
-            return Err(tr!("보유한 수량이 없습니다", "You don't hold any shares").into());
+            return Err(tr!("보유한 수량이 없습니다").into());
         }
         let size = if kind == Kind::Amount {
-            OrderSize::Amount(
-                known(&self.dollars).ok_or(tr!("금액을 입력해 주세요", "Enter an amount"))?,
-            )
+            OrderSize::Amount(known(&self.dollars).ok_or(tr!("금액을 입력해 주세요"))?)
         } else {
-            let shares =
-                known(&self.shares).ok_or(tr!("수량을 입력해 주세요", "Enter the quantity"))?;
+            let shares = known(&self.shares).ok_or(tr!("수량을 입력해 주세요"))?;
             self.check_shares(subject, kind, shares)?;
             OrderSize::Shares(shares)
         };
@@ -193,24 +190,16 @@ impl State {
         if let Some(held) = subject.held.filter(|_| self.side == Side::Sell)
             && shares > held.quantity
         {
-            return Err(tr!("보유한 수량보다 많습니다", "More than the shares you hold").into());
+            return Err(tr!("보유한 수량보다 많습니다").into());
         }
         if shares.fract().is_zero() {
             return Ok(());
         }
         match (subject.symbol.country(), self.side, kind) {
             (Country::Us, Side::Sell, Kind::Market) => Ok(()),
-            (Country::Us, Side::Sell, _) => Err(tr!(
-                "1주 미만은 시장가로 팝니다",
-                "Parts of a share sell at market"
-            )
-            .into()),
-            (Country::Us, Side::Buy, _) => Err(tr!(
-                "1주 미만은 금액으로 삽니다",
-                "Buy parts of a share by amount"
-            )
-            .into()),
-            (Country::Kr, ..) => Err(tr!("1주 단위로 입력해 주세요", "Enter whole shares").into()),
+            (Country::Us, Side::Sell, _) => Err(tr!("1주 미만은 시장가로 팝니다").into()),
+            (Country::Us, Side::Buy, _) => Err(tr!("1주 미만은 금액으로 삽니다").into()),
+            (Country::Kr, ..) => Err(tr!("1주 단위로 입력해 주세요").into()),
         }
     }
 
@@ -346,11 +335,8 @@ pub(super) fn panel(
         ui.add_space(8.0);
         let Some(symbol) = symbol else {
             ui.add_space(8.0);
-            let text = tr!(
-                "주문할 종목을 먼저 골라 주세요.",
-                "Choose a stock to order first."
-            );
-            if page::empty(ui, text, Some(tr!("종목 찾기", "Find a stock"))) {
+            let text = tr!("주문할 종목을 먼저 골라 주세요.");
+            if page::empty(ui, text, Some(tr!("종목 찾기" as one))) {
                 cx.act(Act::Search);
             }
             return;
@@ -385,10 +371,7 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
     let response = ui.interact(lit, ui.id().with("stock"), Sense::click());
     let name = subject.store.name(subject.symbol);
     response.widget_info(|| {
-        let text = trf!(
-            "주문할 종목: {name}, 바꾸기",
-            "Stock to order: {name}, change"
-        );
+        let text = trf!("주문할 종목: {name}, 바꾸기");
         WidgetInfo::labeled(WidgetType::Button, true, text)
     });
     let touch = Touch::of(ui, &response);
@@ -425,10 +408,7 @@ fn header(ui: &mut Ui, cx: &mut Cx, subject: &Subject) {
     }
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tr!(
-            "다른 종목 고르기 (Ctrl+F)",
-            "Choose another stock (Ctrl+F)"
-        ));
+        .on_hover_text(tr!("다른 종목 고르기 (Ctrl+F)"));
 }
 
 // --- The book -----------------------------------------------------------------
@@ -438,11 +418,11 @@ fn book(ui: &mut Ui, state: &mut State, subject: &Subject, rect: Rect) {
     let known = subject.store.books.get(subject.symbol);
     let Some(book) = known.filter(|b| !(b.asks.is_empty() && b.bids.is_empty())) else {
         let text = match known {
-            Some(_) => tr!("지금은 호가가 없습니다.", "There is no order book now."),
+            Some(_) => tr!("지금은 호가가 없습니다."),
             None if is_cut_off(subject.store) => {
-                tr!("호가를 받지 못했습니다.", "Couldn't get the order book.")
+                tr!("호가를 받지 못했습니다.")
             }
-            None => tr!("호가를 기다리고 있습니다.", "Waiting for the order book."),
+            None => tr!("호가를 기다리고 있습니다."),
         };
         inside(ui, "no book", rect, Layout::default(), |ui| {
             page::empty(ui, text, None);
@@ -507,48 +487,36 @@ fn whole_book(ui: &mut Ui, state: &mut State, subject: &Subject, line: Rect, is_
         theme::muted()
     };
     let button = inside(ui, "whole book", place, Layout::default(), |ui| {
-        tinted_icon_button(
-            ui,
-            Icon::Expand,
-            tr!("호가 모두 보기", "Show the whole order book"),
-            true,
-            color,
-        )
+        tinted_icon_button(ui, Icon::Expand, tr!("호가 모두 보기"), true, color)
     });
-    menus::menu(
-        &button,
-        tr!("모든 호가", "Whole order book"),
-        RectAlign::BOTTOM_END,
-        |ui| {
-            let size = vec2(WIDTH, 2.0 * HEIGHT * count as f32 + MIDDLE + 40.0);
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let inner = rect.shrink2(vec2(14.0, 6.0));
-            levels(
-                ui,
-                state,
-                subject,
-                book,
-                inner.with_max_y(inner.bottom() - 28.0),
-                count,
+    menus::menu(&button, tr!("모든 호가"), RectAlign::BOTTOM_END, |ui| {
+        let size = vec2(WIDTH, 2.0 * HEIGHT * count as f32 + MIDDLE + 40.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let inner = rect.shrink2(vec2(14.0, 6.0));
+        levels(
+            ui,
+            state,
+            subject,
+            book,
+            inner.with_max_y(inner.bottom() - 28.0),
+            count,
+        );
+        // How much waits on either side.
+        let sum = |levels: &[Level]| levels.iter().map(|l| l.volume).sum::<Decimal>();
+        let y = inner.bottom() - 10.0;
+        let font = || theme::regular(13.0);
+        for (side, levels, x, anchor) in [
+            (Side::Sell, &book.asks, inner.left(), Align2::LEFT_CENTER),
+            (Side::Buy, &book.bids, inner.right(), Align2::RIGHT_CENTER),
+        ] {
+            let text = trf!(
+                "{} 잔량 {}주",
+                format::side(side),
+                format::count(sum(levels))
             );
-            // How much waits on either side.
-            let sum = |levels: &[Level]| levels.iter().map(|l| l.volume).sum::<Decimal>();
-            let y = inner.bottom() - 10.0;
-            let font = || theme::regular(13.0);
-            for (side, levels, x, anchor) in [
-                (Side::Sell, &book.asks, inner.left(), Align2::LEFT_CENTER),
-                (Side::Buy, &book.bids, inner.right(), Align2::RIGHT_CENTER),
-            ] {
-                let text = trf!(
-                    "{} 잔량 {}주",
-                    "{} volume {} shares",
-                    format::side(side),
-                    format::count(sum(levels))
-                );
-                text::paint_number(ui, pos2(x, y), anchor, &text, font(), theme::muted());
-            }
-        },
-    );
+            text::paint_number(ui, pos2(x, y), anchor, &text, font(), theme::muted());
+        }
+    });
 }
 
 /// The part of a row that the bar of the largest volume takes.
@@ -567,11 +535,7 @@ fn level(
     let price = format::price(subject.currency, level.price);
     let volume = format::count(level.volume);
     response.widget_info(|| {
-        let text = trf!(
-            "{} 호가 {price}, 잔량 {volume}주",
-            "{} level {price}, {volume} shares",
-            format::side(side)
-        );
+        let text = trf!("{} 호가 {price}, 잔량 {volume}주", format::side(side));
         WidgetInfo::labeled(WidgetType::Button, true, text)
     });
     let touch = Touch::of(ui, &response);
@@ -627,21 +591,18 @@ fn level(
 fn form(ui: &mut Ui, cx: &mut Cx, state: &mut State, subject: &Subject, sizes: &Sizes) {
     let width = ui.available_width();
     let sides = [
-        Choice::new(Side::Buy, tr!("매수", "Buy")).color(theme::up()),
-        Choice::new(Side::Sell, tr!("매도", "Sell")).color(theme::down()),
+        Choice::new(Side::Buy, tr!("매수")).color(theme::up()),
+        Choice::new(Side::Sell, tr!("매도")).color(theme::down()),
     ];
     segmented(ui, &mut state.side, &sides, sizes.sides);
     ui.add_space(sizes.close);
     let mut kind = state.kind(subject);
     let mut kinds = vec![
-        Choice::new(Kind::Limit, tr!("지정가", "Limit")),
-        Choice::new(Kind::Market, tr!("시장가", "Market")),
+        Choice::new(Kind::Limit, tr!("지정가")),
+        Choice::new(Kind::Market, tr!("시장가")),
     ];
     if subject.has_amounts(state.side) {
-        kinds.push(
-            Choice::new(Kind::Amount, tr!("금액", "Amount"))
-                .named(tr!("금액으로 주문", "Order by amount")),
-        );
+        kinds.push(Choice::new(Kind::Amount, tr!("금액")).named(tr!("금액으로 주문")));
     }
     let (line, _) = ui.allocate_exact_size(vec2(width, sizes.kinds), Sense::hover());
     let line = line.with_min_x(line.left() + AROUND_WORD);
@@ -667,13 +628,9 @@ fn form(ui: &mut Ui, cx: &mut Cx, state: &mut State, subject: &Subject, sizes: &
         }
         Kind::Market => {
             let now = subject.price.map_or(format::UNKNOWN.into(), |p| {
-                trf!(
-                    "시장가 · 지금 {}",
-                    "Market · now {}",
-                    format::money(subject.currency, p)
-                )
+                trf!("시장가 · 지금 {}", format::money(subject.currency, p))
             });
-            still_slot(ui, first, tr!("가격", "Price"), &now);
+            still_slot(ui, first, tr!("가격"), &now);
             is_entered |= shares_slot(ui, second, state);
         }
         Kind::Amount => {
@@ -682,14 +639,11 @@ fn form(ui: &mut Ui, cx: &mut Cx, state: &mut State, subject: &Subject, sizes: &
                 .zip(subject.price)
                 .and_then(|(amount, price)| amount.checked_div(price))
                 .filter(|shares| !shares.is_zero());
-            let text = bought.map_or(
-                tr!("시장가로 살 수 있는 만큼", "As many as the market gives").into(),
-                |shares| {
-                    let shares = own::in_full(|| own::shares(shares.round_dp(4)));
-                    trf!("시장가 · 약 {shares}", "Market · about {shares}")
-                },
-            );
-            still_slot(ui, second, tr!("수량", "Shares"), &text);
+            let text = bought.map_or(tr!("시장가로 살 수 있는 만큼").into(), |shares| {
+                let shares = own::in_full(|| own::shares(shares.round_dp(4)));
+                trf!("시장가 · 약 {shares}")
+            });
+            still_slot(ui, second, tr!("수량" as column), &text);
         }
     }
     ui.add_space(sizes.close);
@@ -765,8 +719,8 @@ fn stepper(
     slot_name(ui, rect, name);
     let areas = [minus..=minus + END, rect.right() - END..=rect.right()];
     for (area, (icon, way, turn)) in areas.into_iter().zip([
-        (Icon::Minus, tr!("줄이기", "down"), -1.0),
-        (Icon::Plus, tr!("늘리기", "up"), 1.0),
+        (Icon::Minus, tr!("줄이기" as step), -1.0),
+        (Icon::Plus, tr!("늘리기"), 1.0),
     ]) {
         let label = format!("{what} {way}");
         let center = Rect::from_x_y_ranges(area, rect.y_range()).center();
@@ -791,9 +745,9 @@ fn price_slot(ui: &mut Ui, rect: Rect, state: &mut State, subject: &Subject) -> 
     let field = Field {
         is_number: true,
         unit: unit(subject.currency),
-        ..Field::new(tr!("주문 가격", "Order price"), rect.width())
+        ..Field::new(tr!("주문 가격"), rect.width())
     };
-    let (steps, is_entered) = stepper(ui, id, tr!("가격", "Price"), field, rect, &mut state.price);
+    let (steps, is_entered) = stepper(ui, id, tr!("가격"), field, rect, &mut state.price);
     let has_focus = ui.memory(|m| m.has_focus(id));
     let value = format::parse(&state.price);
     if steps != 0.0 {
@@ -817,7 +771,7 @@ fn price_slot(ui: &mut Ui, rect: Rect, state: &mut State, subject: &Subject) -> 
 
 fn unit(currency: Currency) -> &'static str {
     match currency {
-        Currency::Krw => tr!("원", "₩"),
+        Currency::Krw => tr!("원" as sign),
         Currency::Usd => "$",
     }
 }
@@ -826,18 +780,11 @@ fn shares_slot(ui: &mut Ui, rect: Rect, state: &mut State) -> bool {
     let id = Id::new("order shares");
     let field = Field {
         is_number: true,
-        unit: tr!("주", "sh"),
+        unit: tr!("주"),
         hint: "0",
-        ..Field::new(tr!("주문 수량", "Order quantity"), rect.width())
+        ..Field::new(tr!("주문 수량"), rect.width())
     };
-    let (steps, is_entered) = stepper(
-        ui,
-        id,
-        tr!("수량", "Quantity"),
-        field,
-        rect,
-        &mut state.shares,
-    );
+    let (steps, is_entered) = stepper(ui, id, tr!("수량"), field, rect, &mut state.shares);
     if steps != 0.0 {
         let value = format::parse(&state.shares).unwrap_or_default();
         let value = (value + Decimal::from(steps as i64)).max(Decimal::ZERO);
@@ -852,16 +799,9 @@ fn dollars_slot(ui: &mut Ui, rect: Rect, state: &mut State) -> bool {
         is_number: true,
         unit: "$",
         hint: "0.00",
-        ..Field::new(tr!("주문 금액", "Order amount"), rect.width())
+        ..Field::new(tr!("주문 금액"), rect.width())
     };
-    let (steps, is_entered) = stepper(
-        ui,
-        id,
-        tr!("금액", "Amount"),
-        field,
-        rect,
-        &mut state.dollars,
-    );
+    let (steps, is_entered) = stepper(ui, id, tr!("금액"), field, rect, &mut state.dollars);
     if steps != 0.0 {
         const STEP: i64 = 10;
         let value = format::parse(&state.dollars).unwrap_or_default();
@@ -880,15 +820,15 @@ fn quick(ui: &mut Ui, state: &mut State, subject: &Subject, sizes: &Sizes) {
         let left = rect.left() + i as f32 * (width + SPACE);
         let place = Rect::from_min_size(pos2(left, rect.top()), vec2(width, sizes.quick));
         let text = if percent == 100 {
-            tr!("최대", "Max").into()
+            tr!("최대").into()
         } else {
             format!("{percent}%")
         };
         let what = match state.side {
-            Side::Buy => tr!("주문 가능 금액의", "of the buying power"),
-            Side::Sell => tr!("보유 수량의", "of the shares you hold"),
+            Side::Buy => tr!("주문 가능 금액의"),
+            Side::Sell => tr!("보유 수량의"),
         };
-        let name = trf!("{what} {text}", "{text} {what}");
+        let name = trf!("{what} {text}");
         let button = Button::new(&text).named(&name).small();
         let button = button.height(sizes.quick).width(width);
         let salt = ("quick", i);
@@ -897,10 +837,7 @@ fn quick(ui: &mut Ui, state: &mut State, subject: &Subject, sizes: &Sizes) {
             state.take(subject, percent);
         }
         if percent == 100 && state.side == Side::Buy {
-            response.on_hover_text(tr!(
-                "수수료로 0.3%를 남겨 둡니다.",
-                "Leaves 0.3% for the fee."
-            ));
+            response.on_hover_text(tr!("수수료로 0.3%를 남겨 둡니다."));
         }
     }
 }
@@ -918,27 +855,19 @@ fn summary(
     let (first, second) = (rect.top() + 0.5 * sizes.line, rect.top() + 1.5 * sizes.line);
     let currency = subject.currency;
     let (label, value) = match (state.side, subject.cash(), subject.held) {
-        (Side::Buy, Some(cash), _) => (tr!("주문 가능", "Buying power"), own::sum(currency, cash)),
+        (Side::Buy, Some(cash), _) => (tr!("주문 가능"), own::sum(currency, cash)),
         (Side::Sell, _, Some(held)) => {
             let text = own::text(|| {
                 let average = own::price(currency, held.average_price);
-                trf!(
-                    "{} · 평균 {average}",
-                    "{} · average {average}",
-                    own::shares(held.quantity)
-                )
+                trf!("{} · 평균 {average}", own::shares(held.quantity))
             });
-            (tr!("보유", "Holding"), text)
+            (tr!("보유"), text)
         }
-        (Side::Sell, _, None) => (tr!("보유", "Holding"), tr!("없음", "None").into()),
-        (Side::Buy, None, _) if subject.portfolio.is_some() || is_cut_off(subject.store) => (
-            tr!("주문 가능", "Buying power"),
-            tr!("알 수 없음", "Unknown").into(),
-        ),
-        (Side::Buy, None, _) => (
-            tr!("주문 가능", "Buying power"),
-            tr!("계좌 정보를 기다리는 중", "Waiting for the account").into(),
-        ),
+        (Side::Sell, _, None) => (tr!("보유"), tr!("없음").into()),
+        (Side::Buy, None, _) if subject.portfolio.is_some() || is_cut_off(subject.store) => {
+            (tr!("주문 가능"), tr!("알 수 없음").into())
+        }
+        (Side::Buy, None, _) => (tr!("주문 가능"), tr!("계좌 정보를 기다리는 중").into()),
     };
     line(ui, rect, first, label, &value, false);
     let amount = draft.and_then(|d| estimate(d, subject.price));
@@ -962,23 +891,9 @@ fn summary(
         let mark = pos2(rect.left() + 7.0, second);
         paint_icon(ui.painter(), mark, 14.0, Icon::Warning, theme::text());
         let rect = rect.with_min_x(rect.left() + 20.0);
-        line(
-            ui,
-            rect,
-            second,
-            tr!("가능 금액 초과", "Over buying power"),
-            &value,
-            true,
-        );
+        line(ui, rect, second, tr!("가능 금액 초과"), &value, true);
     } else {
-        line(
-            ui,
-            rect,
-            second,
-            tr!("예상 금액", "Estimated amount"),
-            &value,
-            true,
-        );
+        line(ui, rect, second, tr!("예상 금액"), &value, true);
     }
 }
 
@@ -1017,10 +932,9 @@ fn submit(
         state.is_checking = false;
     }
     let text = match &draft {
-        _ if state.is_checking => tr!("확인하는 중", "Checking").into(),
+        _ if state.is_checking => tr!("확인하는 중").into(),
         Ok(_) => trf!(
             "{} 주문 확인",
-            "Review {} order",
             order_name(cx.store.mode, state.side).to_lowercase()
         ),
         Err(missing) => missing.clone(),
@@ -1031,7 +945,7 @@ fn submit(
     };
     let is_ready = draft.is_ok() && !state.is_checking;
     let button = Button::new(&text)
-        .named(tr!("주문 확인", "Review order"))
+        .named(tr!("주문 확인" as button))
         .emphasis(emphasis)
         .enabled(is_ready)
         .large()
@@ -1054,8 +968,6 @@ fn submit(
     {
         let text = trf!(
             "금액 주문과 1주 미만 주문은 정규장에서만 접수됩니다. 지금은 {}입니다.",
-            "Orders for an amount or part of a share are only accepted in the \
-                 regular session. Current session: {}.",
             session_name(session)
         );
         response.on_hover_text(text);
@@ -1069,11 +981,11 @@ pub(super) fn session(store: &Store, country: Country) -> Option<Session> {
 
 pub(super) fn session_name(session: Session) -> &'static str {
     match session {
-        Session::Day => tr!("데이마켓", "Day market"),
-        Session::Pre => tr!("프리마켓", "Pre-market"),
-        Session::Regular => tr!("정규장", "Regular"),
-        Session::After => tr!("애프터마켓", "After-hours"),
-        Session::Closed => tr!("장 마감", "Closed"),
+        Session::Day => tr!("데이마켓"),
+        Session::Pre => tr!("프리마켓"),
+        Session::Regular => tr!("정규장" as short),
+        Session::After => tr!("애프터마켓"),
+        Session::Closed => tr!("장 마감"),
     }
 }
 

@@ -47,20 +47,20 @@ pub(super) fn first_line(seen: &str) -> &str {
 /// What was asked for, in a few words.
 pub(super) fn title(store: &Store, task: &AiTask) -> String {
     match task {
-        AiTask::Company(symbol) => trf!("{} 정리", "{} overview", store.name(symbol)),
+        AiTask::Company(symbol) => trf!("{} 정리", store.name(symbol)),
         AiTask::Filing(symbol, id) => {
             let filings = store.filings.get(symbol).into_iter().flatten();
             let title = filings.clone().find(|f| f.id == *id).map(|f| &*f.title);
             format!(
                 "{} · {}",
                 store.name(symbol),
-                title.unwrap_or(tr!("공시 요약", "Filing summary"))
+                title.unwrap_or(tr!("공시 요약"))
             )
         }
-        AiTask::Briefing => tr!("내 종목 브리핑", "Briefing on my stocks").into(),
+        AiTask::Briefing => tr!("내 종목 브리핑").into(),
         AiTask::Ask(_, None, question) => question.clone(),
         AiTask::Ask(_, Some(seen), question) => format!("{} · {question}", first_line(seen)),
-        AiTask::Rule(..) => tr!("규칙 양식 채우기", "Filling in the rule form").into(),
+        AiTask::Rule(..) => tr!("규칙 양식 채우기").into(),
         AiTask::Screen(wish) => wish.clone(),
     }
 }
@@ -77,8 +77,8 @@ pub(super) fn seconds(ctx: &Context, now: Time, job: &AiJob) -> u64 {
 /// `12초`, `1분 5초`.
 pub(super) fn duration(seconds: u64) -> String {
     match seconds {
-        ..60 => trf!("{seconds}초", "{seconds} s"),
-        _ => trf!("{}분 {}초", "{} min {} s", seconds / 60, seconds % 60),
+        ..60 => trf!("{seconds}초"),
+        _ => trf!("{}분 {}초", seconds / 60, seconds % 60),
     }
 }
 
@@ -115,11 +115,7 @@ impl Ask<'_> {
 
     fn name(&self, passed: Option<&String>) -> String {
         match passed {
-            Some(passed) => trf!(
-                "{}, {passed}째 작성 중",
-                "{}, writing for {passed}",
-                self.name
-            ),
+            Some(passed) => trf!("{}, {passed}째 작성 중", self.name),
             None => self.name.to_owned(),
         }
     }
@@ -192,20 +188,12 @@ pub(super) fn section(ui: &mut Ui, cx: &mut Cx, job: &AiJob, place: &Place) -> b
         ui.add_space(-8.0);
         is_left = icon_button(ui, Icon::Close, place.leave, true).clicked();
         let is_done = matches!(job.state, AiState::Done(_));
-        if is_done
-            && icon_button(ui, Icon::Refresh, tr!("새로 작성", "Write again"), true).clicked()
-        {
+        if is_done && icon_button(ui, Icon::Refresh, tr!("새로 작성"), true).clicked() {
             cx.act(Act::Explain(job.task.clone()));
         }
         if let Some(address) = place.address {
             ui.add_space(6.0);
-            if more(
-                ui,
-                tr!("원문", "Original"),
-                tr!("브라우저에서 원문 열기", "Open the original in the browser"),
-            )
-            .clicked()
-            {
+            if more(ui, tr!("원문"), tr!("브라우저에서 원문 열기")).clicked() {
                 cx.act(Act::Browse(address.into()));
             }
         }
@@ -260,11 +248,8 @@ fn is_private(cx: &Cx, job: &AiJob) -> bool {
 
 /// In the place of such an answer.
 fn hidden(ui: &mut Ui, cx: &mut Cx) {
-    let why = tr!(
-        "내 보유 수량이나 금액이 들어 있을 수 있어 답변을 가렸습니다.",
-        "The answer is hidden, as it may contain your share counts or amounts."
-    );
-    if page::empty(ui, why, Some(tr!("자산 보기", "Show amounts"))) {
+    let why = tr!("내 보유 수량이나 금액이 들어 있을 수 있어 답변을 가렸습니다.");
+    if page::empty(ui, why, Some(tr!("자산 보기"))) {
         cx.act(Act::Arrange(Choices {
             hides_money: false,
             ..cx.choices.clone()
@@ -291,7 +276,7 @@ pub(super) fn author(answer: &AiAnswer) -> String {
 }
 
 fn thinking(effort: AiEffort) -> String {
-    trf!("추론 {}", "{} effort", effort.name())
+    trf!("추론 {}", effort.name())
 }
 
 /// The same, and how long it has thought.
@@ -319,46 +304,30 @@ fn successor(store: &Store, answer: &AiAnswer) -> Option<String> {
 /// What a button is called that opens them.
 pub(super) fn models_label(models: &AiModels) -> String {
     let now = models.current().map_or("", |model| &model.name);
-    trf!("AI 모델 고르기, 지금 {now}", "Choose AI model, now {now}")
+    trf!("AI 모델 고르기, 지금 {now}")
 }
 
 /// A menu with all of them, and how long they think. What is chosen answers from the next time
 /// on, and nothing is asked again because of it.
 fn model_menu(cx: &mut Cx, button: &Response, (tool, models): (AiTool, &AiModels)) {
-    menus::menu(
-        button,
-        tr!("AI 모델", "AI model"),
-        RectAlign::BOTTOM_START,
-        |ui| {
-            model_choices(ui, cx, tool, models);
-            if models.effort().is_some() {
-                menus::heading(ui, tr!("추론 강도", "Reasoning effort"));
-                effort_choices(ui, cx, tool, models);
-            }
-        },
-    );
+    menus::menu(button, tr!("AI 모델"), RectAlign::BOTTOM_START, |ui| {
+        model_choices(ui, cx, tool, models);
+        if models.effort().is_some() {
+            menus::heading(ui, tr!("추론 강도"));
+            effort_choices(ui, cx, tool, models);
+        }
+    });
 }
 
 /// What is known about a choice, in a line.
 fn hint(about: &str, is_usual: bool) -> String {
-    let usual = if is_usual {
-        tr!("기본", "default")
-    } else {
-        ""
-    };
+    let usual = if is_usual { tr!("기본") } else { "" };
     let parts = [about, usual].into_iter().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(" · ")
 }
 
 pub(super) fn model_choices(ui: &mut Ui, cx: &mut Cx, tool: AiTool, models: &AiModels) {
-    menus::heading(
-        ui,
-        &trf!(
-            "다음 답변에 쓸 {} 모델",
-            "{} model for the next answers",
-            tool.name()
-        ),
-    );
+    menus::heading(ui, &trf!("다음 답변에 쓸 {} 모델", tool.name()));
     for (i, model) in models.all.iter().enumerate() {
         let is_chosen = models.current() == Some(model);
         let hint = hint("", i == 0);
@@ -375,11 +344,11 @@ pub(super) fn effort_choices(ui: &mut Ui, cx: &mut Cx, tool: AiTool, models: &Ai
     };
     for &effort in &model.efforts {
         let about = match effort {
-            AiEffort::Low => tr!("가장 빠름", "Fastest"),
+            AiEffort::Low => tr!("가장 빠름"),
             AiEffort::Medium => "",
-            AiEffort::High => tr!("더 깊게 생각", "Thinks deeper"),
-            AiEffort::Xhigh => tr!("몇 분 걸릴 수 있음", "May take minutes"),
-            AiEffort::Max => tr!("가장 느림, 한도 소모 큼", "Slowest, uses much of the limit"),
+            AiEffort::High => tr!("더 깊게 생각"),
+            AiEffort::Xhigh => tr!("몇 분 걸릴 수 있음"),
+            AiEffort::Max => tr!("가장 느림, 한도 소모 큼"),
         };
         let is_chosen = models.effort() == Some(effort);
         let hint = hint(about, model.effort == Some(effort));
@@ -399,15 +368,9 @@ fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
     ui.add_space(12.0);
     let size = vec2(ui.available_width(), 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let text = trf!("{tool}가 읽고 있습니다", "{tool} is reading");
+    let text = trf!("{tool}가 읽고 있습니다");
     let time = duration(passed);
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Label,
-            true,
-            trf!("{text}, {time}째", "{text}, for {time}"),
-        )
-    });
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, trf!("{text}, {time}째")));
     let font = theme::semibold(14.0);
     let left = Align2::LEFT_CENTER;
     let end = text::paint(ui, rect.left_center(), left, &text, font, theme::text());
@@ -416,20 +379,14 @@ fn working(ui: &mut Ui, cx: &mut Cx, job: &AiJob) {
     ui.add_space(3.0);
     let effort = models(cx.store).and_then(|(_, models)| models.effort());
     let about = if effort.is_some_and(AiEffort::is_slow) {
-        tr!(
-            "추론 강도가 높아 몇 분 걸릴 수 있습니다. 다른 화면을 봐도 계속합니다.",
-            "This effort may take a few minutes. It goes on while you look at other pages."
-        )
+        tr!("추론 강도가 높아 몇 분 걸릴 수 있습니다. 다른 화면을 봐도 계속합니다.")
     } else {
-        tr!(
-            "보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다.",
-            "Usually done in 1–2 minutes. It goes on while you look at other pages."
-        )
+        tr!("보통 1~2분 안에 끝납니다. 다른 화면을 봐도 계속합니다.")
     };
     text::paragraph(ui, about, 13.0, theme::muted());
     ui.add_space(12.0);
-    if Button::new(tr!("취소", "Cancel"))
-        .named(tr!("작성 취소", "Cancel writing"))
+    if Button::new(tr!("취소"))
+        .named(tr!("작성 취소"))
         .show(ui)
         .clicked()
     {
@@ -475,11 +432,11 @@ fn failed(ui: &mut Ui, cx: &mut Cx, task: &AiTask, why: &str) {
     note(ui, why, Note::Problem);
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        let again = Button::new(tr!("다시 시도", "Try again")).icon(Icon::Refresh);
+        let again = Button::new(tr!("다시 시도")).icon(Icon::Refresh);
         if again.show(ui).clicked() {
             cx.act(Act::Explain(task.clone()));
         }
-        let settings = Button::new(tr!("AI 설정", "AI settings")).emphasis(Emphasis::Quiet);
+        let settings = Button::new(tr!("AI 설정")).emphasis(Emphasis::Quiet);
         if settings.show(ui).clicked() {
             cx.act(Act::Go(Page::Settings));
         }
@@ -514,11 +471,9 @@ impl Cited {
 }
 
 /// What a point says that comes from no source, at the place where their numbers would be.
-const BARE: Phrase = phrase("AI 배경지식", "AI's own knowledge");
-const WHY_BARE: Phrase = phrase(
-    "앱이 넘긴 자료가 아니라 AI가 원래 알던 내용입니다. 최신이 아닐 수 있습니다.",
-    "Not from the data of the app, but what the AI already knew. It may be out of date.",
-);
+const BARE: Phrase = phrase!("AI 배경지식");
+const WHY_BARE: Phrase =
+    phrase!("앱이 넘긴 자료가 아니라 AI가 원래 알던 내용입니다. 최신이 아닐 수 있습니다.",);
 const SIZE: f32 = 15.0;
 /// Between two sections next to each other.
 const BETWEEN: f32 = 56.0;
@@ -630,7 +585,7 @@ fn mark(
     let source = &answer.sources[source];
     let response = ui.interact(rect.expand(2.0), id, Sense::click());
     response.widget_info(|| {
-        let name = trf!("근거 {}: {}", "Source {}: {}", place + 1, source.title);
+        let name = trf!("근거 {}: {}", place + 1, source.title);
         WidgetInfo::labeled(WidgetType::Link, true, name)
     });
     let touch = Touch::of(ui, &response);
@@ -658,10 +613,7 @@ fn open_on_click(
     title: &str,
 ) {
     let Some(address) = address else {
-        response.on_hover_text(trf!(
-            "{title}\n앱에 표시된 자료입니다.",
-            "{title}\nShown in the app."
-        ));
+        response.on_hover_text(trf!("{title}\n앱에 표시된 자료입니다."));
         return;
     };
     if response.clicked() {
@@ -669,10 +621,7 @@ fn open_on_click(
     }
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(trf!(
-            "{title}\n브라우저에서 열기",
-            "{title}\nOpen in the browser"
-        ));
+        .on_hover_text(trf!("{title}\n브라우저에서 열기"));
 }
 
 /// A section, laid out for a width.
@@ -763,10 +712,7 @@ fn answer(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, is_wide: bool) {
     sources(ui, cx, answer, &cited, count);
 }
 
-const WARNING: Phrase = phrase(
-    "틀릴 수 있으며 투자 조언이 아닙니다",
-    "May be wrong, not investment advice",
-);
+const WARNING: Phrase = phrase!("틀릴 수 있으며 투자 조언이 아닙니다",);
 
 /// Who wrote it, and what it is not. The name opens the models for the next answer, and what is
 /// chosen there is told right behind it: this answer stays what it is.
@@ -776,25 +722,19 @@ fn byline(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer) {
     const SIGN: f32 = 17.0;
     let models = models(cx.store);
     let name = signature(answer);
-    let next = successor(cx.store, answer).map(|next| trf!("다음부터 {next}", "Next time {next}"));
+    let next = successor(cx.store, answer).map(|next| trf!("다음부터 {next}"));
     let written = format::ago(cx.now, answer.at);
     let sign = if models.is_some() { SIGN } else { 0.0 };
     let width = ui.available_width();
     let who = text::elided(ui, &name, theme::regular(13.5), width - FRONT - sign);
-    let about = trf!("AI 작성 · {written}", "Written by AI · {written}");
+    let about = trf!("AI 작성 · {written}");
     let parts = next
         .as_deref()
         .into_iter()
         .chain([about.as_str(), &WARNING]);
     let (parts, height) = flow(ui, parts, [FRONT, FRONT + who.size().x + sign]);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let heard = [
-        trf!(
-            "AI({name}) 작성 · {written}",
-            "Written by AI ({name}) · {written}"
-        ),
-        WARNING.into(),
-    ];
+    let heard = [trf!("AI({name}) 작성 · {written}"), WARNING.into()];
     let heard: Vec<String> = heard.into_iter().chain(next.clone()).collect();
     let heard = heard.join(" · ");
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &heard));
@@ -894,7 +834,7 @@ fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: 
         ui,
         at,
         Align2::LEFT_CENTER,
-        tr!("근거", "Sources"),
+        tr!("근거"),
         font,
         theme::muted(),
     );
@@ -913,12 +853,7 @@ fn sources(ui: &mut Ui, cx: &mut Cx, answer: &AiAnswer, cited: &Cited, columns: 
         let lit = row.expand2(vec2(8.0, -1.0));
         let response = ui.interact(lit, ui.id().with(("source", place)), Sense::click());
         response.widget_info(|| {
-            let name = trf!(
-                "근거 {} 열기: {}",
-                "Open source {}: {}",
-                place + 1,
-                source.title
-            );
+            let name = trf!("근거 {} 열기: {}", place + 1, source.title);
             WidgetInfo::labeled(WidgetType::Link, source.url.is_some(), name)
         });
         let touch = Touch::of(ui, &response);

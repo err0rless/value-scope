@@ -10,7 +10,7 @@ use crate::format::own::MASK;
 /// Says it in a word, wherever the dots are in the name of something.
 pub struct Spoken;
 
-const WORD: Phrase = phrase("숨김", "hidden");
+const WORD: Phrase = phrase!("숨김");
 
 impl Plugin for Spoken {
     fn debug_name(&self) -> &'static str {

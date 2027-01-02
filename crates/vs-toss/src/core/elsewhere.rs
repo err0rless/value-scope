@@ -27,12 +27,8 @@ impl Core {
             return String::new();
         }
         match self.accounts.iter().find(|a| a.id == account) {
-            Some(found) => trf!(" ({} 계좌)", " ({} account)", found.label),
-            None => tr!(
-                " (지금 키로 볼 수 없는 계좌)",
-                " (an account that this key can't see)"
-            )
-            .into(),
+            Some(found) => trf!(" ({} 계좌)", found.label),
+            None => tr!(" (지금 키로 볼 수 없는 계좌)").into(),
         }
     }
 

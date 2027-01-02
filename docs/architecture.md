@@ -2,7 +2,8 @@
 
 | Crate | Contents | Depends on |
 | --- | --- | --- |
-| `vs-core` | Data types, `Command` and `Event`, the `Store`, samples. No network, no clock-driven work | – |
+| `vs-lang` | The macros that put the English texts of `lang/en.toml` into the code while it is built | – |
+| `vs-core` | Data types, `Command` and `Event`, the `Store`, samples. No network, no clock-driven work | `vs-lang` |
 | `vs-toss` | Toss Securities Open API, order checks, paper trading, rules, the credential store | `vs-core` |
 | `vs-data` | News, filings (OpenDART, SEC EDGAR), fundamentals and their ratios, published rates and statistics | `vs-core` |
 | `vs-ai` | Explains figures, filings and news with the Claude Code or Codex of the user. Can't reach the broker | `vs-core` |

@@ -35,7 +35,7 @@ const BOOK_AGE: Duration = Duration::from_secs(5);
 const RATE_AGE: u32 = 300;
 
 /// Who says so, in the words of the screen.
-const BROKER: Phrase = phrase("토스증권", "Toss Securities");
+const BROKER: Phrase = phrase!("토스증권");
 const DOLLAR: &str = "USDKRW";
 const INDICES: [&str; 8] = [
     "KOSPI",
@@ -69,21 +69,11 @@ const RANKINGS: [(&str, ReasonKind, Phrase, usize); 3] = [
     (
         "MARKET_TRADING_AMOUNT",
         ReasonKind::Turnover,
-        phrase("거래대금", "Turnover"),
+        phrase!("거래대금"),
         10,
     ),
-    (
-        "TOP_GAINERS",
-        ReasonKind::Gain,
-        phrase("상승률", "Gainers"),
-        5,
-    ),
-    (
-        "TOP_LOSERS",
-        ReasonKind::Loss,
-        phrase("하락률", "Losers"),
-        5,
-    ),
+    ("TOP_GAINERS", ReasonKind::Gain, phrase!("상승률"), 5),
+    ("TOP_LOSERS", ReasonKind::Loss, phrase!("하락률"), 5),
 ];
 const BOUGHT: usize = 5;
 const NOTABLE: usize = 10;
@@ -828,13 +818,7 @@ impl Core {
                 Ok(listed) => core.tell(Event::Listed(listed, rate)),
                 Err(failure) => {
                     core.market.told_all = None;
-                    core.problem(
-                        tr!(
-                            "종목의 시세를 모두 받지 못함",
-                            "Couldn't get all stock prices"
-                        ),
-                        &failure.text(),
-                    );
+                    core.problem(tr!("종목의 시세를 모두 받지 못함"), &failure.text());
                 }
             },
         );
@@ -1239,17 +1223,17 @@ impl Core {
         for ranks in all {
             let mut places = Places::default();
             let country = match ranks.country {
-                Country::Us => tr!("미국 ", "US "),
+                Country::Us => tr!("미국 "),
                 Country::Kr => "",
             };
             for ((_, kind, name, most), list) in RANKINGS.iter().zip(&ranks.lists) {
                 for ranked in list.iter().filter(|r| r.rank <= *most) {
                     let rank = ranked.rank;
                     let text = match country {
-                        "" => trf!("{name} {rank}위", "{name} #{rank}"),
+                        "" => trf!("{name} {rank}위"),
                         _ => {
                             let low = name.to_lowercase();
-                            trf!("{country}{name} {rank}위", "{country}{low} #{rank}")
+                            trf!("{country}{name} {rank}위")
                         }
                     };
                     if let Some(place) = places.add(&ranked.symbol, *kind, text) {
@@ -1260,16 +1244,12 @@ impl Core {
             }
             if ranks.country == Country::Kr {
                 let kinds = [
-                    (ReasonKind::ForeignBuying, tr!("외국인", "Foreign")),
-                    (ReasonKind::InstitutionBuying, tr!("기관", "Institutional")),
+                    (ReasonKind::ForeignBuying, tr!("외국인")),
+                    (ReasonKind::InstitutionBuying, tr!("기관" as reason)),
                 ];
                 for ((kind, who), list) in kinds.into_iter().zip(bought) {
                     for (rank, symbol) in list.iter().filter(|(rank, _)| *rank <= BOUGHT) {
-                        places.add(
-                            symbol,
-                            kind,
-                            trf!("{who} 순매수 {rank}위", "{who} net buying #{rank}"),
-                        );
+                        places.add(symbol, kind, trf!("{who} 순매수 {rank}위"));
                     }
                 }
             }

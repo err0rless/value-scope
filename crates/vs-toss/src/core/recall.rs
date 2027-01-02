@@ -20,22 +20,13 @@ use crate::hours::trading_date;
 use crate::journal::{Entry, Fate};
 use crate::wire::{Placed, counted};
 
-pub const NOT_CANCELED: Phrase = phrase("주문을 취소하지 못함", "Couldn't cancel the order");
-const NOT_DELETED: Phrase = phrase("규칙을 해제하지 못함", "Couldn't remove the rule");
-const OFFLINE: Phrase = phrase(
-    "토스증권에 연결되지 않음",
-    "not connected to Toss Securities",
-);
+pub const NOT_CANCELED: Phrase = phrase!("주문을 취소하지 못함");
+const NOT_DELETED: Phrase = phrase!("규칙을 해제하지 못함");
+const OFFLINE: Phrase = phrase!("토스증권에 연결되지 않음",);
 /// What is said of a rule until it is known what it has done before it went.
-pub const TRACING: Phrase = phrase(
-    "등록이 해제되었습니다. 직전에 주문했는지 확인하고 있습니다.",
-    "It was removed. Checking whether it ordered just before.",
-);
+pub const TRACING: Phrase = phrase!("등록이 해제되었습니다. 직전에 주문했는지 확인하고 있습니다.",);
 /// Why a rule is paused after a stop.
-pub const STOPPED: Phrase = phrase(
-    "전체 중지로 등록을 해제했습니다.",
-    "Removed because everything was stopped.",
-);
+pub const STOPPED: Phrase = phrase!("전체 중지로 등록을 해제했습니다.",);
 /// How often something is tried while the broker is busy with it.
 const TRIES: u32 = 4;
 /// Seconds until a stop tries again what it couldn't take back.
@@ -340,10 +331,7 @@ impl Core {
         let (Some(client), Some(id)) = (client, entry.id()) else {
             let why = trf!(
                 "{text}: 전체 중지 전에 보낸 주문입니다. 연결되면 바로 취소합니다. 급하면 \
-                 토스증권 앱에서 직접 취소해 주세요.",
-                "{text}: this order was sent before everything was stopped. It is \
-                     canceled as soon as the app is connected. If it is urgent, cancel \
-                     it yourself in the Toss Securities app."
+                 토스증권 앱에서 직접 취소해 주세요."
             );
             return self.problem(&NOT_CANCELED, &why);
         };
@@ -385,20 +373,14 @@ impl Core {
             match undone {
                 undone if undone.is_taken() => {
                     if !was_taken {
-                        let text = trf!(
-                            "{text}: 전체 중지 전에 보낸 주문의 취소를 요청했습니다.",
-                            "{text}: this order was sent before everything was \
-                                 stopped. Its cancellation was requested."
-                        );
-                        core.inform(tr!("주문 취소 요청", "Cancellation requested"), &text);
+                        let text = trf!("{text}: 전체 중지 전에 보낸 주문의 취소를 요청했습니다.");
+                        core.inform(tr!("주문 취소 요청"), &text);
                     }
                 }
                 Undone::Failed(failure) if !was_told => {
                     let why = trf!(
                         "{text}: {} 취소될 때까지 계속 시도합니다. 급하면 토스증권 앱에서 직접 \
                          취소해 주세요.",
-                        "{text}: {} The app keeps trying until it is canceled. If it \
-                             is urgent, cancel it yourself in the Toss Securities app.",
                         failure.text()
                     );
                     core.problem(&NOT_CANCELED, &why);
@@ -491,12 +473,9 @@ impl Core {
                     let text = trf!(
                         "{}: 전략을 삭제하기 직전에 다시 주문했을 수 있습니다. 토스증권 앱에서 주문 \
                          내역을 확인해 주세요.",
-                        "{}: it may have ordered again just before the strategy was \
-                             deleted. Check the order history in the Toss Securities \
-                             app.",
                         self.name_of(&kept)
                     );
-                    self.problem(tr!("규칙 확인", "Check the rule"), &text);
+                    self.problem(tr!("규칙 확인"), &text);
                 }
             }
             return match undone {
@@ -587,13 +566,10 @@ impl Core {
                 return self.let_go(id, &STOPPED);
             }
         }
-        let why = tr!(
-            "직전에 낸 주문이 없는 것을 확인했습니다.",
-            "Confirmed that it made no order just before."
-        );
+        let why = tr!("직전에 낸 주문이 없는 것을 확인했습니다.");
         self.end_rule(id, RuleState::Paused, why);
         let text = format!("{}: {why}", self.name_of(kept));
-        self.inform(tr!("규칙 확인", "Rule checked"), &text);
+        self.inform(tr!("규칙 확인" as done), &text);
     }
 
     /// What the user has to know of a rule that isn't simply gone. `undone` says that they didn't
@@ -608,23 +584,16 @@ impl Core {
             Left::Ordering => {
                 let text = tr!(
                     "지금 실행 중이라 해제하지 못했습니다. 주문하면 주문 내역에 표시합니다. \
-                            계속 켜져 있으면 잠시 후 다시 시도해 주세요.",
-                    "It is running now, so it couldn't be removed. If it orders, that is \
-                     shown in the order history. If it stays on, try again in a moment."
+                            계속 켜져 있으면 잠시 후 다시 시도해 주세요."
                 );
                 self.problem(undone, &format!("{name}: {text}"));
             }
             Left::Unclear => {
                 let text = tr!(
                     "등록을 해제했습니다. 직전에 주문했는지 확인하고 있습니다. 확인되면 알려 \
-                            드립니다.",
-                    "It was removed. Checking whether it ordered just before. You will \
-                     be told once that is known."
+                            드립니다."
                 );
-                self.inform(
-                    tr!("규칙 확인 중", "Checking the rule"),
-                    &format!("{name}: {text}"),
-                );
+                self.inform(tr!("규칙 확인 중"), &format!("{name}: {text}"));
             }
             Left::Gone | Left::Ended | Left::Fresh => {}
         }
@@ -666,22 +635,13 @@ impl Core {
                     let why = trf!(
                         "{DELETED} 비슷한 때에 같은 내용의 주문이 {}건 있었습니다. 이 규칙이 낸 \
                          주문인지 토스증권 앱에서 확인해 주세요.",
-                        "{DELETED} Around that time there were orders with the same content ({}). Check in the \
-                         Toss Securities app whether this rule made them.",
                         found.len()
                     );
                     self.end_rule(id, RuleState::Paused, &why);
-                    self.problem(tr!("규칙이 멈춤", "Rule paused"), &format!("{name}: {why}"));
+                    self.problem(tr!("규칙이 멈춤"), &format!("{name}: {why}"));
                 }
                 [order, ..] if found.len() == 1 || is_shared => {
-                    self.end_rule(
-                        id,
-                        RuleState::Done,
-                        tr!(
-                            "조건을 충족해 주문을 보냈습니다.",
-                            "The condition was met, and the order was sent."
-                        ),
-                    );
+                    self.end_rule(id, RuleState::Done, tr!("조건을 충족해 주문을 보냈습니다."));
                     self.adopt_orders(&kept, order.price, std::slice::from_ref(&order.id));
                     self.tell_ordered(&kept, 1);
                 }
@@ -697,15 +657,10 @@ impl Core {
                 [] if trace.is_sure => {
                     let why = tr!(
                         "조건을 충족했지만 주문을 찾지 못했습니다. 토스증권 앱에서 확인해 \
-                               주세요.",
-                        "The condition was met, but the order wasn't found. Check the \
-                         Toss Securities app."
+                               주세요."
                     );
                     self.end_rule(id, RuleState::Failed, why);
-                    self.problem(
-                        tr!("규칙 실행 실패", "Rule failed"),
-                        &format!("{name}: {why}"),
-                    );
+                    self.problem(tr!("규칙 실행 실패"), &format!("{name}: {why}"));
                 }
                 [] => {
                     self.end_trace(&kept);
@@ -715,16 +670,10 @@ impl Core {
                     let why = trf!(
                         "직전에 낸 것으로 보이는 주문이 {}건이라 어느 것이 이 규칙의 주문인지 알 \
                          수 없습니다. 토스증권 앱에서 확인해 주세요.",
-                        "{} orders look like the one made just before, so it is \
-                             unknown which one this rule made. Check the Toss Securities \
-                             app.",
                         found.len()
                     );
                     self.end_rule(id, RuleState::Failed, &why);
-                    self.problem(
-                        tr!("규칙 확인", "Check the rule"),
-                        &format!("{name}: {why}"),
-                    );
+                    self.problem(tr!("규칙 확인"), &format!("{name}: {why}"));
                 }
             }
             if let Some(then) = self.parted.remove(id) {
@@ -763,30 +712,18 @@ impl Core {
                 continue;
             }
             self.adopt_orders(&kept, order.price, std::slice::from_ref(&order.id));
-            let why = tr!(
-                "해제하기 직전에 낸 주문을 뒤늦게 확인했습니다.",
-                "An order made just before the rule was removed was found late."
-            );
+            let why = tr!("해제하기 직전에 낸 주문을 뒤늦게 확인했습니다.");
             match now.map(|k| k.rule.state) {
                 // It was started again and would order twice.
                 Some(RuleState::Watching) => {
-                    self.give_up(
-                        id,
-                        trf!(
-                            "{why} 두 번 주문하지 않도록 해제했습니다.",
-                            "{why} The rule was removed so that it doesn't order twice."
-                        ),
-                    );
+                    self.give_up(id, trf!("{why} 두 번 주문하지 않도록 해제했습니다."));
                 }
                 Some(RuleState::Paused) => self.end_rule(id, RuleState::Done, why),
                 _ => {}
             }
             let name = self.name_of(&kept);
-            let text = trf!(
-                "{name}: {why} 주문 내역을 확인해 주세요.",
-                "{name}: {why} Check the order history."
-            );
-            self.problem(tr!("규칙 실행", "Rule ordered"), &text);
+            let text = trf!("{name}: {why} 주문 내역을 확인해 주세요.");
+            self.problem(tr!("규칙 실행"), &text);
         }
     }
 
@@ -800,7 +737,7 @@ impl Core {
             return;
         };
         let name = self.name_of(kept);
-        let text = trf!("규칙 {name}", "Rule {name}");
+        let text = trf!("규칙 {name}");
         self.try_again_later(id);
         let tally = tally.cloned();
         if let Some(tally) = &tally {
@@ -823,16 +760,14 @@ impl Core {
                         tally.fresh += 1;
                     }
                     Left::Ended => tally.notes.push(trf!(
-                        "{text}은(는) 이미 끝났습니다. 낸 주문이 열려 있으면 취소합니다.", "{text} is already over. If its order is open, it is canceled."
+                        "{text}은(는) 이미 끝났습니다. 낸 주문이 열려 있으면 취소합니다."
                     )),
                     Left::Ordering => tally.notes.push(trf!(
-                        "{text}은(는) 지금 실행 중입니다. 끝나면 바로 해제하고, 주문했다면 취소합니다.", "{text} is running now. It is removed right after, and if it \
-                             ordered, that is canceled."
+                        "{text}은(는) 지금 실행 중입니다. 끝나면 바로 해제하고, 주문했다면 취소합니다."
                     )),
                     Left::Unclear => tally.notes.push(trf!(
                         "{text}은(는) 해제했고, 직전에 주문했는지 확인하고 있습니다. 주문했다면 \
-                         취소합니다.", "{text} was removed. Checking whether it ordered just \
-                             before. If it did, that is canceled."
+                         취소합니다."
                     )),
                     Left::Failed(failure) => {
                         tally.failed.push(format!("{text} ({})", failure.text()));
@@ -841,15 +776,13 @@ impl Core {
             }
             match &left {
                 Left::Gone | Left::Fresh => {
-                    let text = trf!("{name}: 전체 중지 때 해제하지 못한 규칙을 해제했습니다.", "{name}: this rule couldn't be removed when everything was \
-                         stopped, and now it is removed.");
-                    core.inform(tr!("규칙 해제", "Rule removed"), &text);
+                    let text = trf!("{name}: 전체 중지 때 해제하지 못한 규칙을 해제했습니다.");
+                    core.inform(tr!("규칙 해제"), &text);
                 }
                 Left::Failed(failure) if !was_told => {
                     let why = trf!(
                         "{name}: {} 해제될 때까지 계속 시도합니다. 급하면 토스증권 앱에서 직접 \
-                         취소해 주세요.", "{name}: {} The app keeps trying until it is removed. If it \
-                             is urgent, cancel it yourself in the Toss Securities app.",
+                         취소해 주세요.",
                         failure.text()
                     );
                     core.problem(&NOT_DELETED, &why);
@@ -870,12 +803,9 @@ impl Core {
         let now = self.now();
         // First of all, so that it goes on if the app ends before the broker has answered.
         if !self.journal.stop(now) {
-            let why = tr!(
-                "전체 중지를 기록하지 못했습니다. 끝나기 전에 앱을 닫으면 이어지지 않습니다.",
-                "Couldn't record the stop. If the app is closed before it is done, it \
-                 doesn't go on."
-            );
-            self.problem(tr!("저장하지 못함", "Couldn't save"), why);
+            let why =
+                tr!("전체 중지를 기록하지 못했습니다. 끝나기 전에 앱을 닫으면 이어지지 않습니다.");
+            self.problem(tr!("저장하지 못함"), why);
         }
         for kept in self.kept.iter_mut().filter(|k| k.is_open()) {
             kept.is_unwanted = true;
@@ -885,14 +815,7 @@ impl Core {
         }
         self.keep_rules();
         for ledger in [&mut self.samples, &mut self.paper] {
-            pause_all(
-                ledger,
-                now,
-                tr!(
-                    "전체 중지로 멈췄습니다.",
-                    "Paused because everything was stopped."
-                ),
-            );
+            pause_all(ledger, now, tr!("전체 중지로 멈췄습니다."));
         }
         self.save(super::SAMPLES, &self.samples);
         self.save(super::PAPER, &self.paper);
@@ -903,13 +826,9 @@ impl Core {
             ..Tally::default()
         };
         if self.elsewhere().iter().any(|e| e.account.is_some()) {
-            tally.notes.push(
-                tr!(
-                    "화면에 없는 계좌도 함께 중지합니다.",
-                    "Accounts that aren't on screen are stopped as well."
-                )
-                .into(),
-            );
+            tally
+                .notes
+                .push(tr!("화면에 없는 계좌도 함께 중지합니다.").into());
         }
         let tally: Shared = Arc::new(Mutex::new(tally));
         self.stop_orders(&tally, now);
@@ -944,17 +863,14 @@ impl Core {
         if sending > 0 {
             let said = counted(sending, "order");
             tally.notes.push(trf!(
-                "보내는 중이던 주문 {sending}건은 접수되면 바로 취소합니다.",
-                "{said} on the way to the broker: canceled as soon as accepted."
+                "보내는 중이던 주문 {sending}건은 접수되면 바로 취소합니다."
             ));
         }
         if lost > 0 {
             let said = counted(lost, "order");
             tally.notes.push(trf!(
                 "접수되었는지 확인하지 못한 주문 {lost}건은 접수된 것으로 확인되면 바로 \
-                 취소합니다. 토스증권 앱에서도 확인해 주세요.",
-                "{said} without an answer: canceled as soon as confirmed as accepted. Check the \
-                 Toss Securities app as well."
+                 취소합니다. 토스증권 앱에서도 확인해 주세요."
             ));
         }
         let mine = |o: &&Placed| self.journal.of(&o.id).is_some();
@@ -963,8 +879,7 @@ impl Core {
         if others > 0 {
             let said = counted(others, "open order");
             tally.notes.push(trf!(
-                "이 앱에서 내지 않은 미체결 주문 {others}건은 그대로 두었습니다.",
-                "{said} from outside this app: left alone."
+                "이 앱에서 내지 않은 미체결 주문 {others}건은 그대로 두었습니다."
             ));
         }
         self.stale.orders = true;
@@ -975,27 +890,20 @@ impl Core {
         let is_connected = self.connected_client().is_some();
         let open = self.kept.iter().filter(|k| k.is_open());
         for kept in open.cloned().collect::<Vec<Kept>>() {
-            let text = trf!("규칙 {}", "Rule {}", self.name_of(&kept));
+            let text = trf!("규칙 {}", self.name_of(&kept));
             let note = match &kept.remote {
                 None => trf!(
                     "{text}은(는) 등록된 것으로 확인되면 바로 해제합니다. 토스증권 앱에서도 \
-                     확인해 주세요.",
-                    "{text} is removed once it is confirmed as registered. Check the \
-                         Toss Securities app as well."
+                     확인해 주세요."
                 ),
                 Some(_) if is_connected && !self.is_reached(kept.account) => {
                     whole(tally).unreached.push(text);
                     continue;
                 }
-                Some(_) if kept.trace.is_some() => trf!(
-                    "{text}은(는) 직전에 주문했는지 확인하고 있습니다. 주문했다면 취소합니다.",
-                    "{text}: checking whether it ordered just before. If it did, \
-                         that is canceled."
-                ),
-                Some(_) if kept.is_leaving => trf!(
-                    "{text}은(는) 해제하는 중입니다.",
-                    "{text} is being removed."
-                ),
+                Some(_) if kept.trace.is_some() => {
+                    trf!("{text}은(는) 직전에 주문했는지 확인하고 있습니다. 주문했다면 취소합니다.")
+                }
+                Some(_) if kept.is_leaving => trf!("{text}은(는) 해제하는 중입니다."),
                 Some(_) if !is_connected => {
                     whole(tally).failed.push(format!("{text} ({OFFLINE})"));
                     continue;
@@ -1014,8 +922,7 @@ impl Core {
                 _ => format!("{others} conditional orders and strategies"),
             };
             whole(tally).notes.push(trf!(
-                "이 앱에서 만들지 않은 조건주문과 전략 {others}개는 그대로 두었습니다.",
-                "{said} from outside this app: left alone."
+                "이 앱에서 만들지 않은 조건주문과 전략 {others}개는 그대로 두었습니다."
             ));
         }
     }
@@ -1028,32 +935,19 @@ impl Core {
         if tally.left > 0 {
             return;
         }
-        let mut text = String::from(tr!(
-            "모의투자로 전환하고 모의 규칙을 멈췄습니다.",
-            "Switched to paper trading and paused the paper rules."
-        ));
+        let mut text = String::from(tr!("모의투자로 전환하고 모의 규칙을 멈췄습니다."));
         if tally.orders > 0 {
             let count = tally.orders;
             let said = counted(count, "live order");
-            text += &trf!(
-                " 실거래 주문 {count}건의 취소를 요청했습니다.",
-                " Requested the cancellation of {said}."
-            );
+            text += &trf!(" 실거래 주문 {count}건의 취소를 요청했습니다.");
         }
         if tally.rules > 0 {
             let count = tally.rules;
             let said = counted(count, "rule");
-            text += &trf!(
-                " 토스증권에 등록한 규칙 {count}개를 해제했습니다.",
-                " Removed {said} from Toss Securities."
-            );
+            text += &trf!(" 토스증권에 등록한 규칙 {count}개를 해제했습니다.");
         }
         if tally.fresh > 0 {
-            text += tr!(
-                " 해제하기 직전에 주문했는지 몇 초 동안 확인하고, 주문했다면 취소합니다.",
-                " The app checks for a few seconds whether they ordered just before, and \
-                 cancels what they did."
-            );
+            text += tr!(" 해제하기 직전에 주문했는지 몇 초 동안 확인하고, 주문했다면 취소합니다.");
         }
         for note in &tally.notes {
             text += &format!(" {note}");
@@ -1062,25 +956,18 @@ impl Core {
             text += &trf!(
                 " 다음은 아직 중지하지 못해 계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 \
                  주세요: {}",
-                " These couldn't be stopped yet, and the app keeps trying. If it is \
-                     urgent, cancel them yourself in the Toss Securities app: {}",
                 tally.failed.join(" / ")
             );
         }
         if !tally.unreached.is_empty() {
             text += &trf!(
                 " 다음은 지금 키로 중지할 수 없으니 토스증권 앱에서 직접 취소해 주세요: {}",
-                " These can't be stopped with this key, so cancel them yourself in \
-                     the Toss Securities app: {}",
                 tally.unreached.join(" / ")
             );
         }
         match tally.failed.is_empty() && tally.unreached.is_empty() {
-            true => self.done(tr!("전체 중지", "Everything stopped"), &text),
-            false => self.problem(
-                tr!("일부를 중지하지 못함", "Couldn't stop everything"),
-                &text,
-            ),
+            true => self.done(tr!("전체 중지"), &text),
+            false => self.problem(tr!("일부를 중지하지 못함"), &text),
         }
     }
 
@@ -1134,21 +1021,15 @@ impl Core {
         let (said, kept) = (counted(orders, "order"), counted(rules, "rule"));
         let left = match (orders, rules) {
             (0, 0) => return,
-            (orders, 0) => trf!("주문 {orders}건이", "{said}"),
-            (0, rules) => trf!("규칙 {rules}개가", "{kept}"),
-            (orders, rules) => trf!("주문 {orders}건과 규칙 {rules}개가", "{said} and {kept}"),
+            (orders, 0) => trf!("주문 {orders}건이"),
+            (0, rules) => trf!("규칙 {rules}개가"),
+            (orders, rules) => trf!("주문 {orders}건과 규칙 {rules}개가"),
         };
         let text = trf!(
             "지난번 전체 중지 때 취소가 확인되지 않은 {left} 있습니다. 연결되면 취소될 때까지 \
-             계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 주세요.",
-            "Not confirmed as canceled since everything was stopped last time: {left}. The app keeps \
-             trying once it is connected, until they are gone. If it is urgent, cancel them yourself \
-             in the Toss Securities app."
+             계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 주세요."
         );
-        self.problem(
-            tr!("전체 중지를 이어서 진행함", "Going on with the stop"),
-            &text,
-        );
+        self.problem(tr!("전체 중지를 이어서 진행함"), &text);
         self.knows_stop = true;
     }
 }

@@ -35,10 +35,10 @@ const LABOR: &str = "미국 노동통계국";
 /// What an office is called on screen. Its name is what the values are found by.
 fn shown(office: &str) -> &str {
     match office {
-        DAILY_CURRENCIES => tr!("유럽중앙은행", "ECB"),
-        TREASURY => tr!("미국 재무부", "US Treasury"),
-        NEW_YORK_FED => tr!("뉴욕 연방준비은행", "New York Fed"),
-        LABOR => tr!("미국 노동통계국", "BLS"),
+        DAILY_CURRENCIES => tr!("유럽중앙은행"),
+        TREASURY => tr!("미국 재무부"),
+        NEW_YORK_FED => tr!("뉴욕 연방준비은행"),
+        LABOR => tr!("미국 노동통계국"),
         name => name,
     }
 }

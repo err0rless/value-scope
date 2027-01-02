@@ -33,17 +33,17 @@ struct Kind {
 /// shouldn't need another line because of it.
 const KINDS: [Kind; 3] = [
     Kind {
-        digits: phrase("38,524,096", "38,524,096"),
+        digits: phrase!("38,524,096"),
         length: 5.5,
         blur: 0.2,
     },
     Kind {
-        digits: phrase("385만원", "$38.5K"),
+        digits: phrase!("385만원"),
         length: 3.4,
         blur: 0.26,
     },
     Kind {
-        digits: phrase("385", "385"),
+        digits: phrase!("385"),
         length: 1.5,
         blur: 0.26,
     },

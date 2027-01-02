@@ -91,8 +91,8 @@ impl Step {
 
 pub(super) fn country_name(country: Country) -> &'static str {
     match country {
-        Country::Us => tr!("미국", "US"),
-        Country::Kr => tr!("국내", "Korea"),
+        Country::Us => tr!("미국"),
+        Country::Kr => tr!("국내"),
     }
 }
 
@@ -574,7 +574,7 @@ impl<'a> Scene<'a> {
             );
             let response = ui.interact(area, self.id.with(&part), Sense::click_and_drag());
             response.widget_info(|| {
-                let text = trf!("{} 순서 바꾸기", "Reorder {}", country_name(country));
+                let text = trf!("{} 순서 바꾸기", country_name(country));
                 WidgetInfo::labeled(WidgetType::Button, true, text)
             });
             response
@@ -679,13 +679,7 @@ impl<'a> Scene<'a> {
                 });
             }
             if piece.symbol.is_none() && explains {
-                menus::hint(
-                    response,
-                    tr!(
-                        "끌어서 순서 바꾸기 · Alt+↑, Alt+↓",
-                        "Drag to reorder · Alt+↑, Alt+↓"
-                    ),
-                );
+                menus::hint(response, tr!("끌어서 순서 바꾸기 · Alt+↑, Alt+↓"));
             }
         }
         taken

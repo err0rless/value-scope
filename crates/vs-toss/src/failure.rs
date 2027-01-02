@@ -82,37 +82,24 @@ impl Failure {
     /// What is wrong and what the user can do about it.
     pub fn text(&self) -> String {
         match self {
-            Self::Stopped => {
-                tr!("중지되어 보내지 않았습니다.", "Stopped before it was sent.").into()
-            }
+            Self::Stopped => tr!("중지되어 보내지 않았습니다.").into(),
             Self::Late => tr!(
                 "보내기까지 너무 오래 걸려 보내지 않았습니다. 가격을 확인하고 다시 시도해 \
-                           주세요.",
-                "Not sent, because it took too long to leave. Check the price and \
-                     try again."
+                           주세요."
             )
             .into(),
-            Self::Offline => tr!(
-                "토스증권에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.",
-                "Can't connect to Toss Securities. Check your internet connection."
-            )
-            .into(),
-            Self::Lost => tr!(
-                "토스증권에서 응답이 오지 않습니다. 잠시 후 다시 시도해 주세요.",
-                "Toss Securities isn't answering. Try again in a moment."
-            )
-            .into(),
+            Self::Offline => {
+                tr!("토스증권에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.").into()
+            }
+            Self::Lost => {
+                tr!("토스증권에서 응답이 오지 않습니다. 잠시 후 다시 시도해 주세요.").into()
+            }
             Self::Strange(status) => trf!(
-                "토스증권에서 알 수 없는 응답이 왔습니다 (HTTP {status}). 잠시 후 다시 시도해 주세요.",
-                "Toss Securities sent an unknown answer (HTTP {status}). Try again \
-                     in a moment."
+                "토스증권에서 알 수 없는 응답이 왔습니다 (HTTP {status}). 잠시 후 다시 시도해 주세요."
             ),
             Self::Contested => tr!(
                 "다른 프로그램이 같은 키로 접속해 연결이 계속 끊깁니다. 그 프로그램을 \
-                 종료하거나 이 앱 전용 키를 발급한 뒤 다시 연결해 주세요.",
-                "Another program uses the same key, so the connection keeps \
-                     dropping. Close that program or issue a key only for this app, then \
-                     connect again."
+                 종료하거나 이 앱 전용 키를 발급한 뒤 다시 연결해 주세요."
             )
             .into(),
             Self::Refused(refusal) => refusal.text(),
@@ -126,245 +113,132 @@ impl Refusal {
             "invalid_client" => {
                 tr!(
                     "키가 올바르지 않습니다. 토스증권 웹 > 설정 > Open API의 복사 버튼으로 \
-                 client_id와 client_secret을 다시 붙여 넣어 주세요.",
-                    "The key is wrong. Paste client_id and client_secret again with the \
-                     copy buttons at Toss Securities web > Settings > Open API."
+                 client_id와 client_secret을 다시 붙여 넣어 주세요."
                 )
             }
             "invalid_request" | "unsupported_grant_type" => {
                 tr!(
-                    "키 형식이 올바르지 않습니다. client_id와 client_secret을 빠짐없이 입력해 주세요.",
-                    "The key has the wrong format. Enter client_id and client_secret in \
-                     full."
+                    "키 형식이 올바르지 않습니다. client_id와 client_secret을 빠짐없이 입력해 주세요."
                 )
             }
             "edge-blocked" if self.status == 403 => {
                 tr!(
                     "토스증권이 요청을 차단했습니다. 키 입력란에 다른 문자열이 들어가지 않았는지 \
-                 확인해 주세요.",
-                    "Toss Securities blocked the request. Check that no other text is in \
-                     the key fields."
+                 확인해 주세요."
                 )
             }
             "access_denied" | "ip-not-allowed" => {
                 tr!(
                     "허용되지 않은 IP 주소입니다. 토스증권 웹 > 설정 > Open API > 허용 IP 관리에 이 \
-                 컴퓨터의 현재 공인 IP를 추가한 뒤 다시 연결해 주세요.",
-                    "This IP address isn't allowed. Add the current public IP of this \
-                     computer at Toss Securities web > Settings > Open API > Allowed \
-                     IPs, then connect again."
+                 컴퓨터의 현재 공인 IP를 추가한 뒤 다시 연결해 주세요."
                 )
             }
             "order-blocked" => {
                 tr!(
                     "Open API 주문이 일시 정지되어 있습니다. 토스증권 앱 또는 웹의 Open API \
-                 설정에서 해제한 뒤 다시 주문해 주세요.",
-                    "Open API orders are suspended. Lift that in the Open API settings \
-                     of the Toss Securities app or website, then order again."
+                 설정에서 해제한 뒤 다시 주문해 주세요."
                 )
             }
             "maintenance" => {
                 return match self.data.number("retryAfterSeconds") {
                     Some(seconds) => trf!(
                         "토스증권 시스템 점검 중입니다. 약 {}분 뒤에 다시 시도해 주세요.",
-                        "Toss Securities is down for maintenance. Try again in about \
-                             {} min.",
                         (seconds / rust_decimal::dec!(60)).ceil()
                     ),
-                    None => tr!(
-                        "토스증권 시스템 점검 중입니다. 잠시 후 다시 시도해 주세요.",
-                        "Toss Securities is down for maintenance. Try again in a moment."
-                    )
-                    .into(),
+                    None => {
+                        tr!("토스증권 시스템 점검 중입니다. 잠시 후 다시 시도해 주세요.").into()
+                    }
                 };
             }
             "internal-error" => {
-                tr!(
-                    "토스증권 서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요.",
-                    "Toss Securities has a temporary server problem. Try again in a \
-                     moment."
-                )
+                tr!("토스증권 서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요.")
             }
             "rate-limit-exceeded" | "edge-rate-limit-exceeded" => {
-                tr!(
-                    "요청이 몰려 잠시 제한되었습니다. 잠시 후 다시 시도해 주세요.",
-                    "Too many requests, so they are limited for now. Try again in a \
-                     moment."
-                )
+                tr!("요청이 몰려 잠시 제한되었습니다. 잠시 후 다시 시도해 주세요.")
             }
             "invalid-token" | "expired-token" | "token-revoked" => {
-                tr!(
-                    "인증이 만료되었습니다. 다시 시도해 주세요.",
-                    "The sign-in has expired. Try again."
-                )
+                tr!("인증이 만료되었습니다. 다시 시도해 주세요.")
             }
             "login-user-not-found" => {
                 tr!(
-                    "키에 연결된 사용자를 찾을 수 없습니다. 토스증권 웹에서 키를 새로 발급해 주세요.",
-                    "The user of this key can't be found. Issue a new key on the Toss \
-                     Securities website."
+                    "키에 연결된 사용자를 찾을 수 없습니다. 토스증권 웹에서 키를 새로 발급해 주세요."
                 )
             }
             "forbidden" => {
-                tr!(
-                    "이 키에 필요한 권한이 없습니다. 토스증권 웹의 Open API 설정을 확인해 주세요.",
-                    "This key lacks a permission it needs. Check the Open API settings \
-                     on the Toss Securities website."
-                )
+                tr!("이 키에 필요한 권한이 없습니다. 토스증권 웹의 Open API 설정을 확인해 주세요.")
             }
-            "account-not-found" => tr!(
-                "계좌를 찾을 수 없습니다. 다시 연결해 주세요.",
-                "The account can't be found. Connect again."
-            ),
-            "unsupported-account-type" => tr!(
-                "종합매매 계좌만 사용할 수 있습니다.",
-                "Only brokerage accounts can be used."
-            ),
-            "stock-not-found" => tr!(
-                "토스증권에 없는 종목입니다.",
-                "Toss Securities doesn't have this stock."
-            ),
+            "account-not-found" => tr!("계좌를 찾을 수 없습니다. 다시 연결해 주세요."),
+            "unsupported-account-type" => tr!("종합매매 계좌만 사용할 수 있습니다."),
+            "stock-not-found" => tr!("토스증권에 없는 종목입니다."),
             "insufficient-buying-power" => {
                 tr!(
                     "주문 가능 금액이 부족합니다. 미국 주식은 달러가 필요하며 자동으로 환전되지 \
-                 않습니다.",
-                    "Not enough buying power. US stocks need dollars, and won aren't \
-                     exchanged automatically."
+                 않습니다."
                 )
             }
-            "insufficient-sellable-quantity" => tr!(
-                "팔 수 있는 수량이 부족합니다.",
-                "Not enough shares to sell."
-            ),
+            "insufficient-sellable-quantity" => tr!("팔 수 있는 수량이 부족합니다."),
             "order-hours-closed" => {
                 return match self.data.time("retryAfterAt") {
                     Some(at) => trf!(
                         "지금은 주문할 수 없는 시간입니다. {} 이후에 주문할 수 있습니다.",
-                        "Orders can't be placed at this time. They can be placed \
-                             from {}.",
                         clock(at)
                     ),
-                    None => tr!(
-                        "지금은 주문할 수 없는 시간입니다.",
-                        "Orders can't be placed at this time."
-                    )
-                    .into(),
+                    None => tr!("지금은 주문할 수 없는 시간입니다.").into(),
                 };
             }
             "amount-order-outside-regular-hours" => {
-                tr!(
-                    "금액 주문은 미국 정규장 시작부터 종료 1시간 전까지만 할 수 있습니다.",
-                    "Orders for an amount can only be placed from the start of the US \
-                     regular session until 1 hour before its end."
-                )
+                tr!("금액 주문은 미국 정규장 시작부터 종료 1시간 전까지만 할 수 있습니다.")
             }
             "fractional-quantity-outside-regular-hours" => {
-                tr!(
-                    "소수점 수량은 미국 정규장 시작부터 종료 1시간 전까지만 주문할 수 있습니다.",
-                    "Orders for part of a share can only be placed from the start of the \
-                     US regular session until 1 hour before its end."
-                )
+                tr!("소수점 수량은 미국 정규장 시작부터 종료 1시간 전까지만 주문할 수 있습니다.")
             }
-            "stock-restricted" => tr!(
-                "지금 거래가 제한된 종목입니다.",
-                "Trading in this stock is restricted now."
-            ),
-            "price-out-of-range" => tr!(
-                "가격이 상한가와 하한가 사이를 벗어났습니다.",
-                "The price is outside today's upper and lower limits."
-            ),
-            "order-type-not-allowed" => tr!(
-                "지금은 이 주문 유형을 쓸 수 없습니다.",
-                "This order type can't be used now."
-            ),
+            "stock-restricted" => tr!("지금 거래가 제한된 종목입니다."),
+            "price-out-of-range" => tr!("가격이 상한가와 하한가 사이를 벗어났습니다."),
+            "order-type-not-allowed" => tr!("지금은 이 주문 유형을 쓸 수 없습니다."),
             "prerequisite-required" => {
                 tr!(
                     "이 종목에 필요한 약관 동의나 교육이 끝나지 않았습니다. 토스증권 앱에서 이 \
-                 종목의 구매 화면을 열어 등록을 마쳐 주세요.",
-                    "Terms or training required for this stock aren't completed. Open \
-                     the buy screen of this stock in the Toss Securities app and finish \
-                     the registration."
+                 종목의 구매 화면을 열어 등록을 마쳐 주세요."
                 )
             }
-            "market-not-supported-for-stock" => tr!(
-                "이 시장에서 거래할 수 없는 종목입니다.",
-                "This stock can't be traded on this market."
-            ),
+            "market-not-supported-for-stock" => tr!("이 시장에서 거래할 수 없는 종목입니다."),
             "investor-exchange-not-integrated" => {
                 tr!(
                     "토스증권 앱의 거래소 설정이 통합(SOR)이어야 주문할 수 있습니다. 설정을 바꾼 \
-                 뒤 다시 주문해 주세요.",
-                    "The exchange setting in the Toss Securities app must be integrated \
-                     (SOR) to order. Change it, then order again."
+                 뒤 다시 주문해 주세요."
                 )
             }
-            "account-restricted" => tr!(
-                "계좌가 거래 제한 상태입니다. 토스증권에 문의해 주세요.",
-                "The account is restricted from trading. Contact Toss Securities."
-            ),
-            "order-limit-exceeded" => tr!(
-                "토스증권에 설정된 주문 한도를 넘었습니다.",
-                "The order is over the limit set at Toss Securities."
-            ),
-            "max-order-amount-exceeded" => tr!(
-                "한 번에 30억 원까지만 주문할 수 있습니다.",
-                "One order can be for ₩3 billion at most."
-            ),
+            "account-restricted" => tr!("계좌가 거래 제한 상태입니다. 토스증권에 문의해 주세요."),
+            "order-limit-exceeded" => tr!("토스증권에 설정된 주문 한도를 넘었습니다."),
+            "max-order-amount-exceeded" => tr!("한 번에 30억 원까지만 주문할 수 있습니다."),
             "confirm-high-value-required" => {
-                tr!(
-                    "1억 원 이상 주문입니다. 금액을 다시 확인하고 주문해 주세요.",
-                    "This order is for ₩100 million or more. Check the amount again and \
-                     order."
-                )
+                tr!("1억 원 이상 주문입니다. 금액을 다시 확인하고 주문해 주세요.")
             }
             "opposite-pending-order-exists" => {
                 tr!(
                     "같은 종목에 반대 방향의 미체결 주문이 있습니다. 취소되거나 체결된 뒤 다시 \
-                 주문해 주세요.",
-                    "There is an open order on the opposite side for this stock. Order \
-                     again once it is canceled or filled."
+                 주문해 주세요."
                 )
             }
-            "already-filled" => tr!("이미 체결된 주문입니다.", "This order is already filled."),
-            "already-canceled" => tr!("이미 취소된 주문입니다.", "This order is already canceled."),
-            "already-modified" => tr!("이미 정정된 주문입니다.", "This order is already changed."),
-            "already-rejected" => tr!("이미 거부된 주문입니다.", "This order is already rejected."),
-            "already-processing" => tr!(
-                "이미 처리 중입니다. 잠시 후 다시 확인해 주세요.",
-                "This is already being processed. Check again in a moment."
-            ),
-            "cancel-restricted" => tr!(
-                "취소할 수 없는 주문입니다.",
-                "This order can't be canceled."
-            ),
-            "order-not-found" => tr!(
-                "토스증권에 없는 주문입니다.",
-                "Toss Securities doesn't have this order."
-            ),
-            "conditional-order-not-found" => tr!(
-                "토스증권에 없는 조건주문입니다.",
-                "Toss Securities doesn't have this conditional order."
-            ),
-            "strategy-not-found" => tr!(
-                "토스증권에 없는 전략입니다.",
-                "Toss Securities doesn't have this strategy."
-            ),
+            "already-filled" => tr!("이미 체결된 주문입니다."),
+            "already-canceled" => tr!("이미 취소된 주문입니다."),
+            "already-modified" => tr!("이미 정정된 주문입니다."),
+            "already-rejected" => tr!("이미 거부된 주문입니다."),
+            "already-processing" => tr!("이미 처리 중입니다. 잠시 후 다시 확인해 주세요."),
+            "cancel-restricted" => tr!("취소할 수 없는 주문입니다."),
+            "order-not-found" => tr!("토스증권에 없는 주문입니다."),
+            "conditional-order-not-found" => tr!("토스증권에 없는 조건주문입니다."),
+            "strategy-not-found" => tr!("토스증권에 없는 전략입니다."),
             "duplicate-conditional-order" => {
                 tr!(
                     "이 종목에는 이미 손절·익절 조건주문이 있습니다. 종목마다 하나만 등록할 수 \
-                 있습니다.",
-                    "This stock already has a stop-loss and take-profit order. Only one \
-                     can be registered per stock."
+                 있습니다."
                 )
             }
-            "condition-already-met" => tr!(
-                "현재가가 이미 조건을 충족합니다. 가격을 다시 정해 주세요.",
-                "The current price already meets the condition. Set another price."
-            ),
-            "strategy-limit-exceeded" => tr!(
-                "전략은 계좌마다 100개까지만 등록할 수 있습니다.",
-                "Each account can have 100 strategies at most."
-            ),
+            "condition-already-met" => {
+                tr!("현재가가 이미 조건을 충족합니다. 가격을 다시 정해 주세요.")
+            }
+            "strategy-limit-exceeded" => tr!("전략은 계좌마다 100개까지만 등록할 수 있습니다."),
             _ => return self.unusual(),
         };
         text.into()
@@ -383,7 +257,6 @@ impl Refusal {
             let near = near.join(", ");
             return trf!(
                 "호가 단위({})에 맞지 않는 가격입니다. 가까운 가격: {near}",
-                "The price doesn't fit the tick size ({}). Nearest prices: {near}",
                 grouped(tick)
             );
         }
@@ -395,10 +268,7 @@ impl Refusal {
             .collect();
         let code: String = self.code.chars().take(60).collect();
         match message.trim() {
-            "" => trf!(
-                "토스증권이 요청을 거절했습니다 ({code}).",
-                "Toss Securities refused the request ({code})."
-            ),
+            "" => trf!("토스증권이 요청을 거절했습니다 ({code})."),
             message => message.into(),
         }
     }

@@ -36,7 +36,7 @@ impl About {
     pub fn name<'a>(&'a self, store: &'a Store) -> &'a str {
         match self {
             Self::Theme(Some(theme)) => theme.name(),
-            Self::Theme(None) => tr!("그 밖", "Other"),
+            Self::Theme(None) => tr!("그 밖"),
             Self::Field(sector) => sector.name(),
             Self::Stock(symbol) => store.name(symbol),
         }
@@ -66,18 +66,18 @@ pub enum Tie {
 impl Tie {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Held => tr!("보유", "Held"),
-            Self::Watched => tr!("관심", "Watched"),
-            Self::Other => tr!("그 밖", "Other"),
+            Self::Held => tr!("보유" as group),
+            Self::Watched => tr!("관심" as group),
+            Self::Other => tr!("그 밖"),
         }
     }
 
     /// What several of them are called.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Held => tr!("보유 종목", "Holdings"),
-            Self::Watched => tr!("관심 종목", "Watchlist"),
-            Self::Other => tr!("그 밖의 종목", "Other stocks"),
+            Self::Held => tr!("보유 종목"),
+            Self::Watched => tr!("관심 종목"),
+            Self::Other => tr!("그 밖의 종목"),
         }
     }
 }

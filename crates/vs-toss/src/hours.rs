@@ -45,11 +45,11 @@ pub fn limit_day(at: Time) -> NaiveDate {
 
 pub fn name(session: Session) -> &'static str {
     match session {
-        Session::Day => tr!("데이마켓", "Day market"),
-        Session::Pre => tr!("프리마켓", "Pre-market"),
-        Session::Regular => tr!("정규장", "Regular session"),
-        Session::After => tr!("애프터마켓", "After-hours"),
-        Session::Closed => tr!("휴장", "Closed"),
+        Session::Day => tr!("데이마켓"),
+        Session::Pre => tr!("프리마켓"),
+        Session::Regular => tr!("정규장"),
+        Session::After => tr!("애프터마켓"),
+        Session::Closed => tr!("휴장"),
     }
 }
 
@@ -183,18 +183,15 @@ impl Calendar {
             return None;
         }
         let market = match country {
-            Country::Us => tr!("미국", "US"),
-            Country::Kr => tr!("한국", "Korean"),
+            Country::Us => tr!("미국"),
+            Country::Kr => tr!("한국"),
         };
         let next = self.next(at).map(|p| {
             let (name, start) = (name(p.session), clock(p.start));
-            trf!(" {start}에 {name}이 열립니다.", " Next: {name}, {start}.")
+            trf!(" {start}에 {name}이 열립니다.")
         });
         let next = next.unwrap_or_default();
-        Some(trf!(
-            "지금은 {market} 시장이 열려 있지 않습니다.{next}",
-            "The {market} market isn't open now.{next}"
-        ))
+        Some(trf!("지금은 {market} 시장이 열려 있지 않습니다.{next}"))
     }
 }
 

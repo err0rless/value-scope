@@ -21,10 +21,7 @@ const TRADES: bool = false;
 
 fn main() -> ExitCode {
     let Some(dir) = folder() else {
-        return fail(tr!(
-            "사용자 폴더를 찾지 못했습니다.",
-            "Your user folder could not be found."
-        ));
+        return fail(tr!("사용자 폴더를 찾지 못했습니다."));
     };
     vs_gui::speak(&dir);
     let lock = match lock(&dir) {
@@ -63,10 +60,7 @@ fn main() -> ExitCode {
         // The lock is free, and everything else ends with this process.
         Ok(true) => match std::env::current_exe().and_then(|exe| Command::new(exe).spawn()) {
             Ok(_) => ExitCode::SUCCESS,
-            Err(e) => fail(&trf!(
-                "다시 시작하지 못했습니다. 직접 실행해 주세요.\n{e}",
-                "The app could not restart. Please open it yourself.\n{e}"
-            )),
+            Err(e) => fail(&trf!("다시 시작하지 못했습니다. 직접 실행해 주세요.\n{e}")),
         },
         Err(_) => ExitCode::FAILURE,
     }
@@ -98,20 +92,13 @@ fn folder() -> Option<PathBuf> {
 fn lock(dir: &std::path::Path) -> Result<File, String> {
     let trouble = |e| {
         let dir = dir.display();
-        trf!(
-            "{dir}에 저장할 수 없습니다.\n{e}",
-            "Nothing can be saved in {dir}.\n{e}"
-        )
+        trf!("{dir}에 저장할 수 없습니다.\n{e}")
     };
     std::fs::create_dir_all(dir).map_err(trouble)?;
     let file = File::create(dir.join("running")).map_err(trouble)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(tr!(
-            "ValueScope가 이미 실행 중입니다.",
-            "ValueScope is already running."
-        )
-        .into()),
+        Err(TryLockError::WouldBlock) => Err(tr!("ValueScope가 이미 실행 중입니다.").into()),
         Err(TryLockError::Error(e)) => Err(trouble(e)),
     }
 }

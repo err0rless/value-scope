@@ -312,16 +312,9 @@ impl Ledger {
             (Side::Sell, OrderSize::Amount(_)) => shares <= self.sellable(&order.symbol),
         };
         let why = if !is_enough {
-            Some(tr!(
-                "가격이 움직여 가진 돈이나 수량을 넘었습니다.",
-                "The price has moved, and the order is now for more than the cash or \
-                 shares available."
-            ))
+            Some(tr!("가격이 움직여 가진 돈이나 수량을 넘었습니다."))
         } else if shares.is_zero() && draft.price == OrderPrice::Market {
-            Some(tr!(
-                "금액이 너무 작아 살 수 있는 수량이 없습니다.",
-                "The amount is too small to buy any shares."
-            ))
+            Some(tr!("금액이 너무 작아 살 수 있는 수량이 없습니다."))
         } else {
             None
         };
@@ -435,15 +428,9 @@ impl Ledger {
 
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
         let order = self.orders.iter_mut().find(|o| o.id == id);
-        let order = order.ok_or(tr!(
-            "없는 모의 주문입니다.",
-            "There is no such paper order."
-        ))?;
+        let order = order.ok_or(tr!("없는 모의 주문입니다."))?;
         if !order.state.is_open() {
-            return Err(tr!(
-                "이미 끝난 모의 주문입니다.",
-                "This paper order is already over."
-            ));
+            return Err(tr!("이미 끝난 모의 주문입니다."));
         }
         order.state = OrderState::Canceled;
         Ok(())
@@ -456,13 +443,7 @@ impl Ledger {
             let country = order.symbol.country();
             if trading_date(country, order.at) < trading_date(country, now) {
                 order.state = OrderState::Canceled;
-                order.note = Some(
-                    tr!(
-                        "당일 주문이어서 장이 끝나며 취소되었습니다.",
-                        "Canceled at the end of the session, as orders are for one day."
-                    )
-                    .into(),
-                );
+                order.note = Some(tr!("당일 주문이어서 장이 끝나며 취소되었습니다.").into());
                 is_changed = true;
             }
         }

@@ -126,13 +126,7 @@ impl Engine {
             amount,
             fee: Some((amount * dec!(0.001)).round_dp(2)),
             available: Some(dec!(1_840.55)),
-            warnings: vec![
-                tr!(
-                    "지금은 프리마켓이라 체결 가격이 크게 움직일 수 있습니다.",
-                    "The pre-market is open, so prices may move a lot."
-                )
-                .into(),
-            ],
+            warnings: vec![tr!("지금은 프리마켓이라 체결 가격이 크게 움직일 수 있습니다.").into()],
             blocks: Vec::new(),
             expires: sample::now() + Duration::seconds(30),
         }
@@ -151,13 +145,7 @@ impl Engine {
             currency: draft.symbol.country().currency(),
             amount,
             profit_amount,
-            warnings: vec![
-                tr!(
-                    "투자 유의 사항: 단기과열 종목 지정",
-                    "Investment warning: short-term overheating"
-                )
-                .into(),
-            ],
+            warnings: vec![tr!("투자 유의 사항: 단기과열 종목 지정").into()],
             blocks: Vec::new(),
         }
     }
@@ -367,14 +355,14 @@ pub fn screening(which: &str) -> Screening {
         "stale" => of(ScreenState::Failed(OFFLINE.into()), rows()),
         "without Korea" => Screening {
             notes: vec![
-                tr!("국내 기업의 재무 정보는 OpenDART 키를 등록하면 볼 수 있습니다. 설정에서 등록해 주세요.", "Financials of Korean companies need an OpenDART key. Enter it in settings.")
+                tr!("국내 기업의 재무 정보는 OpenDART 키를 등록하면 볼 수 있습니다. 설정에서 등록해 주세요.")
                     .into(),
             ],
             ..of(ScreenState::Ready, american().collect())
         },
         "none" => of(ScreenState::Ready, Vec::new()),
         "strange" => Screening {
-            notes: vec![LONG.repeat(2), tr!("환율을 몰라 시가총액을 비워 두었습니다.", "Market caps are blank, as the exchange rate is unknown.").into()],
+            notes: vec![LONG.repeat(2), tr!("환율을 몰라 시가총액을 비워 두었습니다.").into()],
             ..of(ScreenState::Ready, strange(rows()))
         },
         // As many as there really are.
@@ -425,7 +413,7 @@ fn rules() -> Vec<Rule> {
         id: "l-r".into(),
         mode: TradeMode::Live,
         draft: RuleDraft {
-            name: tr!("애플 손절·익절", "Apple stop-loss and take-profit").into(),
+            name: tr!("애플 손절·익절").into(),
             symbol: Symbol::new("AAPL"),
             trigger: Trigger::Bracket {
                 stop_loss: dec!(210),
@@ -473,7 +461,7 @@ fn live() -> Vec<Event> {
             id: "l-1".into(),
             mode: TradeMode::Live,
             symbol: Symbol::new("NVDA"),
-            name: tr!("엔비디아", "NVIDIA").into(),
+            name: tr!("엔비디아").into(),
             side: Side::Buy,
             price: OrderPrice::Limit(dec!(165.50)),
             size: OrderSize::Shares(dec!(3)),
@@ -492,7 +480,7 @@ fn live() -> Vec<Event> {
             id: "l-2".into(),
             mode: TradeMode::Live,
             symbol: Symbol::new("TSLA"),
-            name: tr!("테슬라", "Tesla").into(),
+            name: tr!("테슬라").into(),
             side: Side::Sell,
             price: OrderPrice::Market,
             size: OrderSize::Shares(dec!(0.25)),
@@ -513,7 +501,7 @@ fn live() -> Vec<Event> {
             vec![Account {
                 id: 1,
                 label: "···· 0000".into(),
-                kind: tr!("종합매매", "Brokerage").into(),
+                kind: tr!("종합매매").into(),
             }],
             Some(1),
         ),
@@ -530,10 +518,7 @@ fn live() -> Vec<Event> {
 
 /// What the source says about a stock that isn't a company.
 pub fn fund(symbol: &Symbol) -> Event {
-    let why = tr!(
-        "ETF는 기업이 아니라서 재무제표가 없습니다.",
-        "An ETF is not a company and has no financial statements."
-    );
+    let why = tr!("ETF는 기업이 아니라서 재무제표가 없습니다.");
     Event::NoFundamentals(symbol.clone(), why.into())
 }
 
@@ -556,9 +541,8 @@ pub fn paying(symbol: &Symbol, years: i32, months: i32) -> Event {
 }
 
 /// Why nobody knows what American stocks pay without a key of Tiingo.
-pub const KEYLESS: Phrase = phrase(
+pub const KEYLESS: Phrase = phrase!(
     "배당락일과 지난 배당금을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.",
-    "For ex-dates and past dividends, enter a Tiingo token in settings. It is free at tiingo.com.",
 );
 
 /// What a stock has paid that isn't like the samples.
@@ -646,10 +630,7 @@ pub fn income(which: &str) -> Vec<Event> {
             each("AAPL", dec!(0));
             yearly.insert(Symbol::new("MSFT"), Err(KEYLESS.into()));
             yearly.insert(Symbol::new("KO"), Err(KEYLESS.into()));
-            let why = tr!(
-                "공시에서 배당을 찾지 못했습니다.",
-                "No dividend was found in the filings."
-            );
+            let why = tr!("공시에서 배당을 찾지 못했습니다.");
             yearly.insert(Symbol::new("000660"), Err(why.into()));
         }
         // The answers for two stocks are still on their way.
@@ -774,11 +755,7 @@ pub fn companies(which: &str, symbol: &Symbol) -> Vec<Event> {
     let with = |state, count: usize| {
         let rows: Vec<screen::Row> = all.rows.iter().take(count).cloned().collect();
         let notes = vec![
-            tr!(
-                "국내 종목의 재무 지표를 보려면 설정에서 OpenDART 인증키를 입력해 주세요.",
-                "For figures of Korean stocks, enter an OpenDART key in settings."
-            )
-            .into(),
+            tr!("국내 종목의 재무 지표를 보려면 설정에서 OpenDART 인증키를 입력해 주세요.").into(),
         ];
         vec![Event::Screening(Screening {
             state,
@@ -832,10 +809,8 @@ pub fn elsewhere() -> Event {
     Event::Elsewhere(all.into())
 }
 
-pub const OFFLINE: Phrase = phrase(
-    "인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.",
-    "No internet connection. Check it and try again.",
-);
+pub const OFFLINE: Phrase =
+    phrase!("인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.",);
 
 fn broken() -> Vec<Event> {
     let mut events: Vec<Event> = [Source::Dart, Source::Sec, Source::News]
@@ -844,38 +819,27 @@ fn broken() -> Vec<Event> {
     events.push(Event::Link(
         Source::Toss,
         Link::Failed(
-            tr!("허용되지 않은 IP입니다. 토스증권 PC의 설정 › Open API에서 이 컴퓨터의 공인 IP를 등록해 주세요.", "This IP is not allowed. Add the public IP of this computer under Settings › Open API in Toss Securities for PC.")
+            tr!("허용되지 않은 IP입니다. 토스증권 PC의 설정 › Open API에서 이 컴퓨터의 공인 IP를 등록해 주세요.")
                 .into(),
         ),
     ));
     events.push(Event::AiLink(AiTool::Claude, Link::Missing));
     events.push(Event::AiLink(
         AiTool::Codex,
-        Link::Failed(
-            tr!(
-                "로그인이 필요합니다. 터미널에서 codex login을 실행해 주세요.",
-                "Sign-in needed. Run codex login in a terminal."
-            )
-            .into(),
-        ),
+        Link::Failed(tr!("로그인이 필요합니다. 터미널에서 codex login을 실행해 주세요.").into()),
     ));
     events
 }
 
-pub const REFUSED: Phrase = phrase(
+pub const REFUSED: Phrase = phrase!(
     "Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요.",
-    "Claude Code is not signed in. Run claude auth login in a terminal and check again.",
 );
 
 /// Limits and money that don't suffice.
 pub fn block(ticket: &mut Ticket) {
     ticket.blocks = vec![
-        tr!(
-            "주문 한 건의 한도 100,000원을 넘습니다. 한도는 설정에서 바꿀 수 있습니다.",
-            "Above your limit of ₩100,000 per order. You can change it in settings."
-        )
-        .into(),
-        tr!("주문 가능 금액이 부족합니다.", "Not enough buying power.").into(),
+        tr!("주문 한 건의 한도 100,000원을 넘습니다. 한도는 설정에서 바꿀 수 있습니다.").into(),
+        tr!("주문 가능 금액이 부족합니다.").into(),
     ];
 }
 

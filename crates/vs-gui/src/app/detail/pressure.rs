@@ -17,11 +17,8 @@ use crate::ui::spot::{self, With};
 use crate::ui::text;
 use crate::ui::widgets::{Trend, skeleton};
 
-const TITLE: Phrase = phrase("빌린 주식과 빌린 돈", "Borrowed shares and money");
-const CUT_OFF: Phrase = phrase(
-    "토스증권에 연결하지 못해 공매도와 신용 잔고를 알 수 없습니다.",
-    "Not connected to Toss Securities, so short selling and margin balances are unknown.",
-);
+const TITLE: Phrase = phrase!("빌린 주식과 빌린 돈");
+const CUT_OFF: Phrase = phrase!("토스증권에 연결하지 못해 공매도와 신용 잔고를 알 수 없습니다.",);
 
 /// One of the things that are borrowed.
 struct Loan {
@@ -39,39 +36,33 @@ struct Loan {
 
 const LOANS: [Loan; 3] = [
     Loan {
-        name: phrase("공매도", "Short selling"),
-        term: phrase("공매도 비중", "Short selling"),
-        of: phrase("하루 거래대금", "daily turnover"),
-        about: phrase(
+        name: phrase!("공매도"),
+        term: phrase!("공매도 비중"),
+        of: phrase!("하루 거래대금"),
+        about: phrase!(
             "주가가 내릴 것으로 보고, 빌린 주식을 먼저 판 뒤 나중에 사서 갚는 거래입니다.",
-            "A bet on a falling price: borrowed shares are sold first, then bought later and returned.",
         ),
-        none: phrase("공매도가 없었습니다.", "No short selling"),
+        none: phrase!("공매도가 없었습니다."),
         days: |p| &p.sold_short,
     },
     Loan {
-        name: phrase("빚내서 산 주식", "Bought on margin"),
-        term: phrase("신용 잔고율", "Margin balance"),
-        of: phrase("전체 주식", "all shares"),
-        about: phrase(
+        name: phrase!("빚내서 산 주식"),
+        term: phrase!("신용 잔고율"),
+        of: phrase!("전체 주식"),
+        about: phrase!(
             "개인이 증권사에서 돈을 빌려 산 주식입니다. 주가가 크게 내리면 강제로 팔릴 수 있습니다.",
-            "Shares that retail investors bought with money from their broker. They can be sold by force if the price falls far.",
         ),
-        none: phrase(
-            "빚내서 산 주식이 없었습니다.",
-            "No shares were bought on margin",
-        ),
+        none: phrase!("빚내서 산 주식이 없었습니다.",),
         days: |p| &p.on_credit,
     },
     Loan {
-        name: phrase("빌려 간 주식", "Shares on loan"),
-        term: phrase("대차 잔고율", "Lending balance"),
-        of: phrase("전체 주식", "all shares"),
-        about: phrase(
+        name: phrase!("빌려 간 주식"),
+        term: phrase!("대차 잔고율"),
+        of: phrase!("전체 주식"),
+        about: phrase!(
             "기관과 외국인이 빌려서 아직 갚지 않은 주식입니다. 공매도에 쓰이지만 모두 판 것은 아닙니다.",
-            "Shares that institutions and foreign investors borrowed and haven't returned. They are used for short selling, but not all were sold.",
         ),
-        none: phrase("빌려 간 주식이 없었습니다.", "No shares were on loan"),
+        none: phrase!("빌려 간 주식이 없었습니다."),
         days: |p| &p.lent,
     },
 ];
@@ -91,10 +82,7 @@ pub fn show(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
         } else if known.is_some() {
             page::empty(
                 ui,
-                tr!(
-                    "이 종목의 공매도와 신용 잔고 자료가 없습니다.",
-                    "There is no data on short selling and margin balances for this stock."
-                ),
+                tr!("이 종목의 공매도와 신용 잔고 자료가 없습니다."),
                 None,
             );
         } else {
@@ -118,7 +106,7 @@ pub fn entries(store: &Store, symbol: &Symbol) -> Vec<Entry> {
             .collect()
     };
     if symbol.country() != Country::Kr {
-        return without(tr!("국내 종목만", "Korean stocks only"));
+        return without(tr!("국내 종목만"));
     }
     let lines = match store.pressure.get(symbol) {
         Some(known) if !known.is_empty() => {
@@ -129,8 +117,8 @@ pub fn entries(store: &Store, symbol: &Symbol) -> Vec<Entry> {
             });
             all.collect()
         }
-        None if !is_cut_off(store) => without(tr!("불러오는 중", "Loading")),
-        _ => without(tr!("알 수 없음", "Unknown")),
+        None if !is_cut_off(store) => without(tr!("불러오는 중")),
+        _ => without(tr!("알 수 없음")),
     };
     let start = Entry::start(TITLE.get(), spot::name(("label", TITLE.get())));
     [start].into_iter().chain(lines).collect()
@@ -143,7 +131,7 @@ fn one(ui: &mut Ui, loan: &Loan, days: &[DayPart], symbol: &Symbol) {
     let spoken = format!(
         "{}, {}",
         loan.name,
-        finding.answer.unwrap_or(tr!("알 수 없음", "unknown"))
+        finding.answer.unwrap_or(tr!("알 수 없음" as inline))
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &spoken));
     // The sentence begins close below.
@@ -198,23 +186,18 @@ impl Finding {
         let (Some((first, _)), Some((day, last))) = (days.first(), days.last()) else {
             return Self {
                 answer: None,
-                words: tr!(
-                    "이 종목의 자료가 없습니다.",
-                    "There is no data for this stock."
-                )
-                .into(),
+                words: tr!("이 종목의 자료가 없습니다.").into(),
             };
         };
         let time = span(*first, *day);
         if days.len() >= FEWEST && days.iter().all(|(_, part)| *part == 0.0) {
             return Self {
-                answer: Some(tr!("없음", "None")),
-                words: trf!("최근 {time} 동안 {}", "{} over the last {time}.", loan.none),
+                answer: Some(tr!("없음")),
+                words: trf!("최근 {time} 동안 {}", loan.none),
             };
         }
         let now = trf!(
             "{day} 기준으로 {of}의 {part}",
-            "{part} of {of} as of {day}",
             day = format::month_day(*day),
             of = loan.of,
             part = percent(*last)
@@ -222,10 +205,7 @@ impl Finding {
         if days.len() < FEWEST {
             return Self {
                 answer: None,
-                words: trf!(
-                    "{now}입니다. 기록이 짧아 평소와는 견줄 수 없습니다.",
-                    "{now}. The history is too short to compare this with what is usual."
-                ),
+                words: trf!("{now}입니다. 기록이 짧아 평소와는 견줄 수 없습니다."),
             };
         }
         // Many days may be the same.
@@ -234,25 +214,13 @@ impl Finding {
         let rank = Decimal::from(2 * below + same - 1) / Decimal::from(2 * days.len());
         let level = level(rank);
         let (answer, than) = match level {
-            Trend::Up => (
-                tr!("평소보다 많음", "More than usual"),
-                tr!("많은 편입니다.", "on the high side"),
-            ),
-            Trend::Down => (
-                tr!("평소보다 적음", "Less than usual"),
-                tr!("적은 편입니다.", "on the low side"),
-            ),
-            Trend::Flat => (
-                tr!("평소 수준", "Usual level"),
-                tr!("중간쯤입니다.", "around the middle"),
-            ),
+            Trend::Up => (tr!("평소보다 많음"), tr!("많은 편입니다.")),
+            Trend::Down => (tr!("평소보다 적음"), tr!("적은 편입니다.")),
+            Trend::Flat => (tr!("평소 수준"), tr!("중간쯤입니다.")),
         };
         Self {
             answer: Some(answer),
-            words: trf!(
-                "{now}로, 최근 {time} 가운데 {than}",
-                "{now}, {than} for the last {time}."
-            ),
+            words: trf!("{now}로, 최근 {time} 가운데 {than}"),
         }
     }
 }
@@ -284,7 +252,7 @@ fn chart(ui: &mut Ui, rect: Rect, loan: &Loan, days: &[DayPart], symbol: &Symbol
         ends: past::ends(&values),
         middle: sorted[sorted.len() / 2],
         note: &note,
-        gap: &|_| tr!("자료 없음", "No data"),
+        gap: &|_| tr!("자료 없음"),
         write: &|value| percent(value / 100.0),
     };
     past::past(

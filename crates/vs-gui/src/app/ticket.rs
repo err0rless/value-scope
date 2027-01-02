@@ -65,11 +65,7 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, left: f32) -> bool {
     let is_live = ticket.mode == TradeMode::Live;
     ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
     // The title and the button name the kind of money, and real money has a slider.
-    let title = trf!(
-        "{} 주문",
-        "{} order",
-        order_name(ticket.mode, ticket.draft.side)
-    );
+    let title = trf!("{} 주문", order_name(ticket.mode, ticket.draft.side));
     let mut stays = !sheet::head(ui, &title);
     chrome::order_line(ui, is_live);
     what(ui, ticket);
@@ -82,7 +78,7 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, left: f32) -> bool {
     }
     let is_over = left <= 0.0;
     if !ticket.blocks.is_empty() {
-        let button = Button::new(tr!("돌아가기", "Back"))
+        let button = Button::new(tr!("돌아가기"))
             .large()
             .width(ui.available_width());
         return stays && !button.show(ui).clicked();
@@ -90,9 +86,9 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, left: f32) -> bool {
     countdown(ui, left);
     if is_over {
         let text = if state.is_asking {
-            tr!("확인하는 중", "Checking")
+            tr!("확인하는 중")
         } else {
-            tr!("다시 확인하기", "Check again")
+            tr!("다시 확인하기")
         };
         let button = Button::new(text)
             .icon(Icon::Refresh)
@@ -110,7 +106,6 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, left: f32) -> bool {
         // Real money only moves when somebody pulls.
         let text = trf!(
             "밀어서 {}",
-            "Slide to place {}",
             order_name(ticket.mode, ticket.draft.side).to_lowercase()
         );
         ui.push_id(id, |ui| {
@@ -130,7 +125,6 @@ fn contents(ui: &mut Ui, cx: &mut Cx, state: &mut State, left: f32) -> bool {
 fn paper_buttons(ui: &mut Ui, ticket: &Ticket, stays: &mut bool) -> bool {
     let text = trf!(
         "{} 주문 넣기",
-        "Place {} order",
         order_name(ticket.mode, ticket.draft.side).to_lowercase()
     );
     let emphasis = match ticket.draft.side {
@@ -140,7 +134,7 @@ fn paper_buttons(ui: &mut Ui, ticket: &Ticket, stays: &mut bool) -> bool {
     let width = ui.available_width();
     ui.horizontal(|ui| {
         const CANCEL: f32 = 104.0;
-        let cancel = Button::new(tr!("취소", "Cancel")).large().width(CANCEL);
+        let cancel = Button::new(tr!("취소")).large().width(CANCEL);
         *stays &= !cancel.show(ui).clicked();
         let button = Button::new(&text)
             .emphasis(emphasis)
@@ -161,7 +155,7 @@ fn what(ui: &mut Ui, ticket: &Ticket) {
     let (side, size) = (format::side(draft.side), own::order_size(draft.size));
     let price = format::order_price(ticket.currency, draft.price);
     let price = match draft.price {
-        OrderPrice::Limit(_) => trf!("지정가 {price}", "Limit {price}"),
+        OrderPrice::Limit(_) => trf!("지정가 {price}"),
         OrderPrice::Market => price,
     };
     response.widget_info(|| {
@@ -191,39 +185,24 @@ fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
     let money = |value: Decimal| own::sum(currency, value);
     let is_market = matches!(ticket.draft.price, OrderPrice::Market);
     let about = if is_market {
-        tr!("예상 금액", "Estimated amount")
+        tr!("예상 금액")
     } else {
-        tr!("주문 금액", "Order amount")
+        tr!("주문 금액")
     };
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         page::fact(ui, about, &money(ticket.amount), theme::text());
         if let OrderSize::Amount(_) = ticket.draft.size {
-            page::fact(
-                ui,
-                tr!("방식", "Type"),
-                tr!("금액만큼 시장가로", "For an amount, at market"),
-                theme::text(),
-            );
+            page::fact(ui, tr!("방식"), tr!("금액만큼 시장가로"), theme::text());
         }
         match ticket.fee {
-            Some(fee) => page::fact(
-                ui,
-                tr!("예상 수수료", "Estimated fee"),
-                &money(fee),
-                theme::text(),
-            ),
-            None => page::fact(
-                ui,
-                tr!("예상 수수료", "Estimated fee"),
-                tr!("알 수 없음", "Unknown"),
-                theme::muted(),
-            ),
+            Some(fee) => page::fact(ui, tr!("예상 수수료"), &money(fee), theme::text()),
+            None => page::fact(ui, tr!("예상 수수료"), tr!("알 수 없음"), theme::muted()),
         };
         if let Some(fee) = ticket.fee {
             let (label, sum) = match ticket.draft.side {
-                Side::Buy => (tr!("모두 합해", "Total"), ticket.amount + fee),
-                Side::Sell => (tr!("받는 금액", "You receive"), ticket.amount - fee),
+                Side::Buy => (tr!("모두 합해"), ticket.amount + fee),
+                Side::Sell => (tr!("받는 금액"), ticket.amount - fee),
             };
             page::fact(ui, label, &money(sum), theme::text());
             let rate = cx.store.portfolio_of(ticket.mode).and_then(|p| p.usd_krw);
@@ -232,20 +211,14 @@ fn facts(ui: &mut Ui, cx: &Cx, ticket: &Ticket) {
             {
                 let text = trf!(
                     "{} (1달러 {}원)",
-                    "{} ($1 = ₩{})",
                     own::sum(Currency::Krw, won.round()),
                     format::index(rate)
                 );
-                page::fact(ui, tr!("원화로", "In won"), &text, theme::muted());
+                page::fact(ui, tr!("원화로"), &text, theme::muted());
             }
         }
         if let Some(available) = ticket.available {
-            page::fact(
-                ui,
-                tr!("주문 가능", "Buying power"),
-                &money(available),
-                theme::muted(),
-            );
+            page::fact(ui, tr!("주문 가능"), &money(available), theme::muted());
         }
     });
 }
@@ -257,15 +230,10 @@ fn countdown(ui: &mut Ui, left: f32) {
     let is_over = left <= 0.0;
     ring(ui, center, 7.0, left.ceil() / SECONDS, theme::muted());
     let text = if is_over {
-        tr!(
-            "시간이 지나 무효가 됐습니다. 가격을 다시 확인해 주세요.",
-            "The time is up, so this is void. Check the price again."
-        )
-        .into()
+        tr!("시간이 지나 무효가 됐습니다. 가격을 다시 확인해 주세요.").into()
     } else {
         trf!(
             "{}초 안에 확인해야 이 내용대로 주문합니다.",
-            "Confirm within {} s to order exactly this.",
             left.ceil() as i64
         )
     };

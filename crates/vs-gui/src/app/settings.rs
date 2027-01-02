@@ -109,11 +109,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
                 left_over(third, cx);
             }
         });
-        let button = more(
-            ui,
-            tr!("저장과 전송 안내", "Storage and privacy"),
-            tr!("저장과 전송 안내", "Storage and privacy"),
-        );
+        let button = more(ui, tr!("저장과 전송 안내"), tr!("저장과 전송 안내"));
         if button.clicked() {
             cx.act(Act::Ask(Dialog::Storage));
         }
@@ -140,10 +136,10 @@ fn section(ui: &mut Ui, [title, about]: [&str; 2], link: Option<&Link>, add: imp
 fn link_state(ui: &mut Ui, link: &Link) {
     const SIGN: f32 = 15.0;
     let (word, color) = match link {
-        Link::Missing => (tr!("연결 전", "Not connected"), theme::muted()),
-        Link::Connecting => (tr!("연결하는 중", "Connecting"), theme::muted()),
-        Link::Connected => (tr!("연결됨", "Connected"), theme::text()),
-        Link::Failed(_) => (tr!("연결 안 됨", "Failed"), theme::text()),
+        Link::Missing => (tr!("연결 전"), theme::muted()),
+        Link::Connecting => (tr!("연결하는 중"), theme::muted()),
+        Link::Connected => (tr!("연결됨"), theme::text()),
+        Link::Failed(_) => (tr!("연결 안 됨"), theme::text()),
     };
     let galley = text::line(ui, word, theme::regular(14.0));
     let size = vec2(galley.size().x + SIGN, 24.0);
@@ -167,55 +163,36 @@ fn labeled(ui: &mut Ui, id: Id, label: &str, field: Field, text: &mut String) ->
     response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
-const HOW_TO_GET_KEYS: Phrase = phrase(
+const HOW_TO_GET_KEYS: Phrase = phrase!(
     "토스증권 PC(WTS)의 설정 › Open API에서 키를 발급받아 넣으면 내 계좌와 실시간 시세가 보입니다. 같은 화면의 '허용 IP'에 이 컴퓨터의 공인 IP도 등록해야 합니다.",
-    "In Toss Securities for PC (WTS), create keys under Settings › Open API and enter them here to see your account and live quotes. Add the public IP of this computer to the allowed IPs ('허용 IP') on the same page.",
 );
 
 /// How the connection to the broker is, and what can be done about it.
 fn broker(ui: &mut Ui, grid: &Grid, cx: &mut Cx) {
     let link = cx.store.link(Source::Toss);
     let line = page::first_line(ui, grid);
-    page::label(ui, line, tr!("토스증권", "Toss Securities"), "", false);
+    page::label(ui, line, tr!("토스증권"), "", false);
     let [title, words] = match link {
-        Link::Missing => [
-            tr!("지금은 예시 화면입니다", "These are samples"),
-            HOW_TO_GET_KEYS.get(),
-        ],
+        Link::Missing => [tr!("지금은 예시 화면입니다"), HOW_TO_GET_KEYS.get()],
         Link::Connecting => [
-            tr!(
-                "토스증권에 연결하고 있습니다",
-                "Connecting to Toss Securities"
-            ),
-            tr!(
-                "계좌와 시세를 불러오고 있습니다.",
-                "Loading your account and quotes."
-            ),
+            tr!("토스증권에 연결하고 있습니다"),
+            tr!("계좌와 시세를 불러오고 있습니다."),
         ],
         Link::Connected => [
-            tr!("토스증권에 연결돼 있습니다", "Connected to Toss Securities"),
-            tr!(
-                "내 계좌와 실시간 시세를 받고 있습니다.",
-                "Receiving your account and live quotes."
-            ),
+            tr!("토스증권에 연결돼 있습니다"),
+            tr!("내 계좌와 실시간 시세를 받고 있습니다."),
         ],
-        Link::Failed(why) => [
-            tr!(
-                "토스증권에 연결하지 못했습니다",
-                "Could not connect to Toss Securities"
-            ),
-            why,
-        ],
+        Link::Failed(why) => [tr!("토스증권에 연결하지 못했습니다"), why],
     };
     page::statement(ui, grid, title, words);
     if matches!(link, Link::Connected | Link::Failed(_)) {
         ui.add_space(18.0);
         ui.horizontal(|ui| {
-            let again = Button::new(tr!("다시 연결", "Reconnect")).icon(Icon::Refresh);
+            let again = Button::new(tr!("다시 연결")).icon(Icon::Refresh);
             if again.show(ui).clicked() {
                 cx.send(Command::Reconnect);
             }
-            if forget_button(ui, tr!("토스증권 키 삭제", "Delete Toss Securities keys")) {
+            if forget_button(ui, tr!("토스증권 키 삭제")) {
                 cx.act(Act::Ask(Dialog::ForgetToss));
             }
         });
@@ -228,21 +205,18 @@ fn broker(ui: &mut Ui, grid: &Grid, cx: &mut Cx) {
 }
 
 fn broker_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    page::section(ui, tr!("Open API 키", "Open API keys"), |_| {});
+    page::section(ui, tr!("Open API 키"), |_| {});
     ui.spacing_mut().item_spacing = SPACING;
     let (id_field, secret_field) = (Id::new("toss id"), Id::new("toss secret"));
     let width = ui.available_width();
     let secret = |name| Field {
         is_secret: true,
-        hint: tr!("붙여 넣기", "Paste here"),
+        hint: tr!("붙여 넣기"),
         ..Field::new(name, width)
     };
-    let id = secret(tr!("토스증권 client_id", "Toss Securities client_id"));
+    let id = secret(tr!("토스증권 client_id"));
     let mut is_entered = labeled(ui, id_field, "client_id", id, &mut state.toss_id);
-    let key = secret(tr!(
-        "토스증권 client_secret",
-        "Toss Securities client_secret"
-    ));
+    let key = secret(tr!("토스증권 client_secret"));
     is_entered |= labeled(
         ui,
         secret_field,
@@ -253,8 +227,8 @@ fn broker_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let is_ready = !state.toss_id.trim().is_empty() && !state.toss_secret.trim().is_empty();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let connect = Button::new(tr!("연결", "Connect"))
-            .named(tr!("토스증권 연결", "Connect Toss Securities"))
+        let connect = Button::new(tr!("연결"))
+            .named(tr!("토스증권 연결"))
             .emphasis(Emphasis::Primary)
             .enabled(is_ready)
             .width(110.0);
@@ -265,15 +239,13 @@ fn broker_keys(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let secret = take_secret(&ctx, secret_field, &mut state.toss_secret);
             cx.send(Command::SaveTossKeys { id, secret });
         }
-        web_button(ui, cx, tr!("Open API 안내", "Open API guide"), TOSS_GUIDE);
+        web_button(ui, cx, tr!("Open API 안내"), TOSS_GUIDE);
     });
 }
 
 /// Leads to the question whether a key shall be deleted.
 fn forget_button(ui: &mut Ui, name: &str) -> bool {
-    let button = Button::new(tr!("키 삭제", "Delete key"))
-        .named(name)
-        .icon(Icon::Trash);
+    let button = Button::new(tr!("키 삭제")).named(name).icon(Icon::Trash);
     button.show(ui).clicked()
 }
 
@@ -290,14 +262,9 @@ const ROW: f32 = 40.0;
 /// Which account is used, as there may be several.
 fn accounts(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
-    page::section(ui, tr!("계좌", "Account"), |_| {});
+    page::section(ui, tr!("계좌"), |_| {});
     if store.accounts.is_empty() {
-        text::paragraph(
-            ui,
-            tr!("계좌를 불러오고 있습니다.", "Loading accounts."),
-            14.0,
-            theme::muted(),
-        );
+        text::paragraph(ui, tr!("계좌를 불러오고 있습니다."), 14.0, theme::muted());
         return;
     }
     for account in &store.accounts {
@@ -314,87 +281,71 @@ fn accounts(ui: &mut Ui, cx: &mut Cx) {
 
 fn dart(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Dart);
-    let title = ["OpenDART", tr!("국내 공시와 재무제표", "Korean companies")];
+    let title = ["OpenDART", tr!("국내 공시와 재무제표")];
     section(ui, title, Some(link), |ui| {
         if let Link::Failed(why) = link {
             note(ui, why, Note::Problem);
         }
         if matches!(link, Link::Connected | Link::Connecting) {
-            let text = tr!(
-                "국내 기업의 공시와 재무제표를 받고 있습니다.",
-                "Receiving filings and financials of Korean companies."
-            );
+            let text = tr!("국내 기업의 공시와 재무제표를 받고 있습니다.");
             text::paragraph(ui, text, 14.0, theme::muted());
-            if forget_button(ui, tr!("OpenDART 키 삭제", "Delete OpenDART key")) {
+            if forget_button(ui, tr!("OpenDART 키 삭제")) {
                 cx.act(Act::Ask(Dialog::ForgetDart));
             }
             return;
         }
-        let text = tr!(
-            "금융감독원이 무료로 주는 인증키를 넣으면 국내 종목의 공시와 지표가 보입니다.",
-            "With a free key from the Korean financial regulator (FSS), Korean stocks show filings and figures."
-        );
+        let text =
+            tr!("금융감독원이 무료로 주는 인증키를 넣으면 국내 종목의 공시와 지표가 보입니다.");
         text::paragraph(ui, text, 14.0, theme::muted());
         let id = Id::new("dart key");
         let field = Field {
             is_secret: true,
-            hint: tr!("40자리 인증키 붙여 넣기", "Paste the 40-character key"),
-            ..Field::new(tr!("OpenDART 인증키", "OpenDART key"), ui.available_width())
+            hint: tr!("40자리 인증키 붙여 넣기"),
+            ..Field::new(tr!("OpenDART 인증키"), ui.available_width())
         };
-        let is_entered = labeled(ui, id, tr!("인증키", "Key"), field, &mut state.dart);
+        let is_entered = labeled(ui, id, tr!("인증키"), field, &mut state.dart);
         let is_ready = !state.dart.trim().is_empty();
         ui.horizontal(|ui| {
-            let save = Button::new(tr!("저장", "Save"))
-                .named(tr!("OpenDART 키 저장", "Save OpenDART key"));
+            let save = Button::new(tr!("저장")).named(tr!("OpenDART 키 저장"));
             let is_clicked = save.enabled(is_ready).width(110.0).show(ui).clicked();
             if is_ready && (is_clicked || is_entered) {
                 let key = take_secret(ui.ctx(), id, &mut state.dart);
                 cx.send(Command::SaveDartKey(key));
             }
-            web_button(ui, cx, tr!("인증키 신청", "Get a key"), DART_GUIDE);
+            web_button(ui, cx, tr!("인증키 신청"), DART_GUIDE);
         });
     });
 }
 
 fn sec(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Sec);
-    let title = ["SEC EDGAR", tr!("미국 공시와 재무제표", "US companies")];
+    let title = ["SEC EDGAR", tr!("미국 공시와 재무제표")];
     section(ui, title, Some(link), |ui| {
         if let Link::Failed(why) = link {
             note(ui, why, Note::Problem);
         }
         let text = tr!(
-            "키 없이 쓸 수 있습니다. 다만 SEC는 요청에 연락처를 적어 달라고 하며, 없으면 일부 요청을 거절합니다. 적은 이메일은 SEC에만 보냅니다.",
-            "Works without a key. The SEC asks for a contact with each request, though, and rejects some without one. Your email is only sent to the SEC."
+            "키 없이 쓸 수 있습니다. 다만 SEC는 요청에 연락처를 적어 달라고 하며, 없으면 일부 요청을 거절합니다. 적은 이메일은 SEC에만 보냅니다."
         );
         text::paragraph(ui, text, 14.0, theme::muted());
         let id = Id::new("sec contact");
         let field = Field {
-            hint: tr!("선택 사항", "Optional"),
-            ..Field::new(
-                tr!("SEC에 보낼 이메일", "Email for the SEC"),
-                ui.available_width(),
-            )
+            hint: tr!("선택 사항"),
+            ..Field::new(tr!("SEC에 보낼 이메일"), ui.available_width())
         };
-        let is_entered = labeled(
-            ui,
-            id,
-            tr!("연락처 이메일", "Contact email"),
-            field,
-            &mut state.contact,
-        );
+        let is_entered = labeled(ui, id, tr!("연락처 이메일"), field, &mut state.contact);
         let contact = state.contact.trim();
         let is_ready = contact.is_empty() || contact.contains('@');
-        let save = Button::new(tr!("저장", "Save"))
-            .named(tr!("SEC 연락처 저장", "Save SEC contact"))
+        let save = Button::new(tr!("저장"))
+            .named(tr!("SEC 연락처 저장"))
             .width(110.0);
         let is_clicked = save.enabled(is_ready).show(ui).clicked();
         if is_ready && (is_clicked || is_entered) {
             cx.send(Command::SetSecContact(contact.to_owned()));
             let title = if contact.is_empty() {
-                tr!("SEC 연락처를 지웠습니다", "SEC contact removed")
+                tr!("SEC 연락처를 지웠습니다")
             } else {
-                tr!("SEC 연락처를 저장했습니다", "SEC contact saved")
+                tr!("SEC 연락처를 저장했습니다")
             };
             cx.act(Act::Tell(Tone::Done, title.into(), String::new()));
         }
@@ -405,45 +356,39 @@ fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Tiingo);
     section(
         ui,
-        ["Tiingo", tr!("미국 배당 기록", "US dividend history")],
+        ["Tiingo", tr!("미국 배당 기록")],
         Some(link),
         |ui| {
             if let Link::Failed(why) = link {
                 note(ui, why, Note::Problem);
             }
             if matches!(link, Link::Connected | Link::Connecting) {
-                let text = tr!(
-                    "미국 주식의 배당과 ETF의 분배금을 받고 있습니다.",
-                    "Receiving dividends of US stocks and distributions of ETFs."
-                );
+                let text = tr!("미국 주식의 배당과 ETF의 분배금을 받고 있습니다.");
                 text::paragraph(ui, text, 14.0, theme::muted());
-                if forget_button(ui, tr!("Tiingo 토큰 삭제", "Delete Tiingo token")) {
+                if forget_button(ui, tr!("Tiingo 토큰 삭제")) {
                     cx.act(Act::Ask(Dialog::ForgetTiingo));
                 }
                 return;
             }
-            let text = tr!(
-                "무료로 가입해 받은 토큰을 넣으면 미국 주식의 배당과 ETF의 분배금이 보입니다.",
-                "With the token of a free account, US stocks show dividends and ETFs their distributions."
-            );
+            let text =
+                tr!("무료로 가입해 받은 토큰을 넣으면 미국 주식의 배당과 ETF의 분배금이 보입니다.");
             text::paragraph(ui, text, 14.0, theme::muted());
             let id = Id::new("tiingo token");
             let field = Field {
                 is_secret: true,
-                hint: tr!("토큰 붙여 넣기", "Paste the token"),
-                ..Field::new(tr!("Tiingo 토큰", "Tiingo token"), ui.available_width())
+                hint: tr!("토큰 붙여 넣기"),
+                ..Field::new(tr!("Tiingo 토큰"), ui.available_width())
             };
-            let is_entered = labeled(ui, id, tr!("토큰", "Token"), field, &mut state.tiingo);
+            let is_entered = labeled(ui, id, tr!("토큰"), field, &mut state.tiingo);
             let is_ready = !state.tiingo.trim().is_empty();
             ui.horizontal(|ui| {
-                let save = Button::new(tr!("저장", "Save"))
-                    .named(tr!("Tiingo 토큰 저장", "Save Tiingo token"));
+                let save = Button::new(tr!("저장")).named(tr!("Tiingo 토큰 저장"));
                 let is_clicked = save.enabled(is_ready).width(110.0).show(ui).clicked();
                 if is_ready && (is_clicked || is_entered) {
                     let key = take_secret(ui.ctx(), id, &mut state.tiingo);
                     cx.send(Command::SaveFundKey(key));
                 }
-                web_button(ui, cx, tr!("토큰 발급", "Get a token"), TIINGO_GUIDE);
+                web_button(ui, cx, tr!("토큰 발급"), TIINGO_GUIDE);
             });
         },
     );
@@ -451,20 +396,17 @@ fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
 /// Whether everything is light or dark.
 fn screen(ui: &mut Ui, cx: &mut Cx) {
-    section(ui, [tr!("화면", "Display"), ""], None, |ui| {
+    section(ui, [tr!("화면"), ""], None, |ui| {
         let mut choices = cx.choices.clone();
         let ways = [
-            Choice::new(Appearance::Light, tr!("라이트", "Light")),
-            Choice::new(Appearance::Dark, tr!("다크", "Dark")),
-            Choice::new(Appearance::System, tr!("시스템 설정", "System")),
+            Choice::new(Appearance::Light, tr!("라이트")),
+            Choice::new(Appearance::Dark, tr!("다크")),
+            Choice::new(Appearance::System, tr!("시스템 설정")),
         ];
         if segmented(ui, &mut choices.appearance, &ways, 40.0).changed() {
             cx.act(Act::Arrange(choices));
         }
-        let text = tr!(
-            "시스템 설정은 Windows에서 고른 모드를 따라 바뀝니다.",
-            "System follows the mode chosen in Windows."
-        );
+        let text = tr!("시스템 설정은 Windows에서 고른 모드를 따라 바뀝니다.");
         text::paragraph(ui, text, 14.0, theme::muted());
     });
 }
@@ -472,7 +414,7 @@ fn screen(ui: &mut Ui, cx: &mut Cx) {
 /// The language comes with the next start, as the engine has already said much in this one. So
 /// that is said in the language that was chosen.
 fn language(ui: &mut Ui, cx: &mut Cx) {
-    section(ui, [tr!("언어", "Language"), ""], None, |ui| {
+    section(ui, [tr!("언어"), ""], None, |ui| {
         let mut choices = cx.choices.clone();
         let ways = [
             Choice::new(Language::Korean, "한국어"),
@@ -498,10 +440,9 @@ fn language(ui: &mut Ui, cx: &mut Cx) {
 /// Which tool answers questions, if any. The user signs in there and never here.
 fn assistant(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
-    section(ui, [tr!("AI 도우미", "AI assistant"), ""], None, |ui| {
+    section(ui, [tr!("AI 도우미"), ""], None, |ui| {
         let text = tr!(
-            "회사를 정리하고, 공시를 한국어로 요약하고, 내 종목의 뉴스를 브리핑하고, 질문에 답합니다. 글만 쓰며 주문하거나 규칙을 만들지 못합니다.",
-            "Describes companies, sums up filings, briefs you on the news of your stocks and answers questions. It only writes, and can neither order nor make rules."
+            "회사를 정리하고, 공시를 한국어로 요약하고, 내 종목의 뉴스를 브리핑하고, 질문에 답합니다. 글만 쓰며 주문하거나 규칙을 만들지 못합니다."
         );
         text::paragraph(ui, text, 14.0, theme::muted());
         ui.scope(|ui| {
@@ -518,8 +459,7 @@ fn assistant(ui: &mut Ui, cx: &mut Cx) {
             payouts(ui, cx, tool);
         }
         let text = tr!(
-            "API 키 없이, 이 컴퓨터에 설치된 Claude Code나 Codex에 로그인해 둔 구독을 씁니다. 앱은 그 로그인 정보를 읽거나 저장하지 않습니다.",
-            "Uses the subscription you are signed in with in Claude Code or Codex on this computer, without an API key. The app never reads or stores those sign-ins."
+            "API 키 없이, 이 컴퓨터에 설치된 Claude Code나 Codex에 로그인해 둔 구독을 씁니다. 앱은 그 로그인 정보를 읽거나 저장하지 않습니다."
         );
         text::paragraph(ui, text, 14.0, theme::muted());
     });
@@ -529,16 +469,16 @@ fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
     let store = cx.store;
     let is_chosen = store.ai.tool == tool;
     let (name, about) = match tool {
-        None => (tr!("사용 안 함", "Off"), ""),
-        Some(AiTool::Claude) => ("Claude", tr!("Claude 구독으로", "with a Claude plan")),
-        Some(AiTool::Codex) => ("Codex", tr!("ChatGPT 구독으로", "with a ChatGPT plan")),
+        None => (tr!("사용 안 함"), ""),
+        Some(AiTool::Claude) => ("Claude", tr!("Claude 구독으로")),
+        Some(AiTool::Codex) => ("Codex", tr!("ChatGPT 구독으로")),
     };
     let link = tool.and_then(|tool| store.ai_links.get(&tool));
     let state = link.map(|link| match link {
-        Link::Missing => (tr!("설치되지 않음", "Not installed"), theme::muted(), link),
-        Link::Connecting => (tr!("확인하는 중", "Checking"), theme::muted(), link),
-        Link::Connected => (tr!("사용 가능", "Ready"), theme::text(), link),
-        Link::Failed(_) => (tr!("확인 필요", "Needs attention"), theme::text(), link),
+        Link::Missing => (tr!("설치되지 않음"), theme::muted(), link),
+        Link::Connecting => (tr!("확인하는 중"), theme::muted(), link),
+        Link::Connected => (tr!("사용 가능"), theme::text(), link),
+        Link::Failed(_) => (tr!("확인 필요"), theme::text(), link),
     });
     let row = page::choice_row(ui, ("tool", tool), ROW, name, is_chosen, |ui, rect, on| {
         let (left, width) = (rect.left_center(), rect.width());
@@ -566,44 +506,19 @@ fn model(ui: &mut Ui, cx: &mut Cx) {
         return;
     };
     let name = models.current().map_or("", |model| &model.name);
-    let row = setting(ui, tr!("모델", "Model"), name, &ai::models_label(models));
-    menus::menu(
-        &row,
-        tr!("AI 모델", "AI model"),
-        RectAlign::BOTTOM_END,
-        |ui| {
-            ai::model_choices(ui, cx, tool, models);
-        },
-    );
+    let row = setting(ui, tr!("모델"), name, &ai::models_label(models));
+    menus::menu(&row, tr!("AI 모델"), RectAlign::BOTTOM_END, |ui| {
+        ai::model_choices(ui, cx, tool, models);
+    });
     let Some(effort) = models.effort() else {
         return;
     };
-    let label = trf!(
-        "추론 강도 고르기, 지금 {}",
-        "Choose reasoning effort, now {}",
-        effort.name()
-    );
-    let row = setting(
-        ui,
-        tr!("추론 강도", "Reasoning effort"),
-        effort.name(),
-        &label,
-    );
-    menus::menu(
-        &row,
-        tr!("추론 강도", "Reasoning effort"),
-        RectAlign::BOTTOM_END,
-        |ui| {
-            menus::heading(
-                ui,
-                tr!(
-                    "높을수록 오래 생각하고 한도를 더 씁니다",
-                    "Higher thinks longer and uses more of your limit"
-                ),
-            );
-            ai::effort_choices(ui, cx, tool, models);
-        },
-    );
+    let label = trf!("추론 강도 고르기, 지금 {}", effort.name());
+    let row = setting(ui, tr!("추론 강도"), effort.name(), &label);
+    menus::menu(&row, tr!("추론 강도"), RectAlign::BOTTOM_END, |ui| {
+        menus::heading(ui, tr!("높을수록 오래 생각하고 한도를 더 씁니다"));
+        ai::effort_choices(ui, cx, tool, models);
+    });
 }
 
 /// A line with what is chosen. It opens the others.
@@ -631,8 +546,7 @@ fn tool_problem(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
                 AiTool::Codex => ("Codex CLI", "codex login"),
             };
             let text = trf!(
-                "{program}가 설치되어 있지 않습니다. 설치한 뒤 터미널에서 {command}으로 로그인하고 다시 확인해 주세요.",
-                "{program} is not installed. Install it, sign in with {command} in a terminal, and check again."
+                "{program}가 설치되어 있지 않습니다. 설치한 뒤 터미널에서 {command}으로 로그인하고 다시 확인해 주세요."
             );
             (text, true)
         }
@@ -642,8 +556,7 @@ fn tool_problem(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
     note(ui, &why, Note::Problem);
     ui.horizontal(|ui| {
         // The engine looks at both tools again whenever the settings arrive.
-        let again = Button::new(tr!("다시 확인", "Check again"))
-            .named(tr!("AI 도구 다시 확인", "Check AI tools again"));
+        let again = Button::new(tr!("다시 확인")).named(tr!("AI 도구 다시 확인"));
         if again.icon(Icon::Refresh).show(ui).clicked() {
             cx.send(Command::SetAi(cx.store.ai));
         }
@@ -652,7 +565,7 @@ fn tool_problem(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
                 AiTool::Claude => CLAUDE_GUIDE,
                 AiTool::Codex => CODEX_GUIDE,
             };
-            web_button(ui, cx, tr!("설치 안내", "How to install"), guide);
+            web_button(ui, cx, tr!("설치 안내"), guide);
         }
     });
 }
@@ -660,10 +573,9 @@ fn tool_problem(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
 fn private_amounts(ui: &mut Ui, cx: &mut Cx) {
     let mut settings = cx.store.ai;
     let about = tr!(
-        "질문과 브리핑에 내 보유 수량, 평가금액, 손익을 함께 보냅니다. 끄면 종목 이름만 보냅니다.",
-        "Sends your share counts, values and P/L with questions and briefings. When off, only the names of your stocks are sent."
+        "질문과 브리핑에 내 보유 수량, 평가금액, 손익을 함께 보냅니다. 끄면 종목 이름만 보냅니다."
     );
-    let label = tr!("보유 수량·금액도 보내기", "Send holdings and amounts");
+    let label = tr!("보유 수량·금액도 보내기");
     if permission(ui, label, about, &mut settings.shares_amounts) {
         cx.send(Command::SetAi(settings));
     }
@@ -682,24 +594,13 @@ fn payouts(ui: &mut Ui, cx: &mut Cx, tool: AiTool) {
         AiTool::Codex => ("ChatGPT", CHATGPT_PRIVACY),
     };
     let about = trf!(
-        "Tiingo 약관은 AI가 학습에 쓰지 않을 때만 허용합니다. {name}에서 내 대화를 학습에 쓰는 설정이 꺼져 있는지 확인한 뒤 켜 주세요.",
-        "Tiingo's terms only allow this if the AI does not learn from it. Make sure that training on your chats is off in {name} before you turn this on."
+        "Tiingo 약관은 AI가 학습에 쓰지 않을 때만 허용합니다. {name}에서 내 대화를 학습에 쓰는 설정이 꺼져 있는지 확인한 뒤 켜 주세요."
     );
-    if permission(
-        ui,
-        tr!("ETF 분배금도 보내기", "Send ETF distributions"),
-        &about,
-        &mut is_on,
-    ) {
+    if permission(ui, tr!("ETF 분배금도 보내기"), &about, &mut is_on) {
         settings.untrained = is_on.then_some(tool);
         cx.send(Command::SetAi(settings));
     }
-    web_button(
-        ui,
-        cx,
-        &trf!("{name} 학습 설정", "{name} training settings"),
-        place,
-    );
+    web_button(ui, cx, &trf!("{name} 학습 설정"), place);
 }
 
 /// What is only sent if the user wants that. Returns whether that has changed.
@@ -727,60 +628,49 @@ fn limits(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let Some(fields) = &mut state.limits else {
         return;
     };
-    section(
-        ui,
-        [tr!("실거래 한도", "Live limits"), ""],
-        None,
-        |ui| {
-            let text = tr!(
-                "실제 돈으로 나가는 모든 주문에 적용됩니다. 자동매매 규칙이 내는 주문도 같습니다. 달러 주문은 환율로 바꿔 계산합니다.",
-                "Apply to every order with real money, also to those of automatic rules. Orders in USD are converted at the exchange rate."
-            );
-            text::paragraph(ui, text, 14.0, theme::muted());
-            let width = ui.available_width();
-            let number = |name, unit| Field {
-                is_number: true,
-                unit,
-                ..Field::new(name, width)
-            };
-            let id = Id::new("limits");
-            let field = number(
-                tr!("주문 한 건의 한도", "Limit per order"),
-                tr!("원", "KRW"),
-            );
-            labeled(
-                ui,
-                id.with(0),
-                tr!("주문 한 건", "Per order"),
-                field,
-                &mut fields.per_order,
-            );
-            let field = number(tr!("하루 매수 한도", "Daily buy limit"), tr!("원", "KRW"));
-            labeled(
-                ui,
-                id.with(1),
-                tr!("하루 매수 합계", "Buys per day"),
-                field,
-                &mut fields.per_day,
-            );
-            let field = number(tr!("하루 주문 횟수", "Orders per day"), tr!("회", ""));
-            labeled(
-                ui,
-                id.with(2),
-                tr!("하루 주문 횟수", "Orders per day"),
-                field,
-                &mut fields.orders,
-            );
-            let typed = fields.limits();
-            let is_new = typed.as_ref().is_some_and(|typed| *typed != fields.from);
-            let save = Button::new(tr!("한도 저장", "Save limits"))
-                .enabled(is_new)
-                .width(110.0);
-            if let (true, Some(typed)) = (save.show(ui).clicked(), typed) {
-                cx.send(Command::SetLimits(typed));
-            }
-        },
-    );
+    section(ui, [tr!("실거래 한도"), ""], None, |ui| {
+        let text = tr!(
+            "실제 돈으로 나가는 모든 주문에 적용됩니다. 자동매매 규칙이 내는 주문도 같습니다. 달러 주문은 환율로 바꿔 계산합니다."
+        );
+        text::paragraph(ui, text, 14.0, theme::muted());
+        let width = ui.available_width();
+        let number = |name, unit| Field {
+            is_number: true,
+            unit,
+            ..Field::new(name, width)
+        };
+        let id = Id::new("limits");
+        let field = number(tr!("주문 한 건의 한도"), tr!("원"));
+        labeled(
+            ui,
+            id.with(0),
+            tr!("주문 한 건"),
+            field,
+            &mut fields.per_order,
+        );
+        let field = number(tr!("하루 매수 한도"), tr!("원"));
+        labeled(
+            ui,
+            id.with(1),
+            tr!("하루 매수 합계"),
+            field,
+            &mut fields.per_day,
+        );
+        let field = number(tr!("하루 주문 횟수"), tr!("회" as count));
+        labeled(
+            ui,
+            id.with(2),
+            tr!("하루 주문 횟수"),
+            field,
+            &mut fields.orders,
+        );
+        let typed = fields.limits();
+        let is_new = typed.as_ref().is_some_and(|typed| *typed != fields.from);
+        let save = Button::new(tr!("한도 저장")).enabled(is_new).width(110.0);
+        if let (true, Some(typed)) = (save.show(ui).clicked(), typed) {
+            cx.send(Command::SetLimits(typed));
+        }
+    });
 }
 
 /// What still trades at the broker although nothing can be ordered here any more.
@@ -788,30 +678,23 @@ fn left_over(ui: &mut Ui, cx: &mut Cx) {
     if !cx.store.has_live() {
         return;
     }
-    section(
-        ui,
-        [tr!("남은 주문과 규칙", "Remaining orders and rules"), ""],
-        None,
-        |ui| {
-            let text = tr!(
-                "토스증권에 남은 미체결 주문과 자동매매 규칙은 매매를 꺼 둔 동안에도 계속됩니다. '모두 중지'는 이 앱에서 낸 것만 취소합니다.",
-                "Open orders and automatic rules left at Toss Securities go on while trading is off. 'Stop all' only cancels those made in this app."
-            );
-            text::paragraph(ui, text, 14.0, theme::muted());
-            let stop = Button::new(tr!("모두 중지", "Stop all")).icon(Icon::Stop);
-            if stop.show(ui).clicked() {
-                cx.send(Command::StopAll);
-            }
-        },
-    );
+    section(ui, [tr!("남은 주문과 규칙"), ""], None, |ui| {
+        let text = tr!(
+            "토스증권에 남은 미체결 주문과 자동매매 규칙은 매매를 꺼 둔 동안에도 계속됩니다. '모두 중지'는 이 앱에서 낸 것만 취소합니다."
+        );
+        text::paragraph(ui, text, 14.0, theme::muted());
+        let stop = Button::new(tr!("모두 중지")).icon(Icon::Stop);
+        if stop.show(ui).clicked() {
+            cx.send(Command::StopAll);
+        }
+    });
 }
 
 fn paper(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
-    section(ui, [tr!("모의투자", "Paper trading"), ""], None, |ui| {
+    section(ui, [tr!("모의투자"), ""], None, |ui| {
         let text = tr!(
-            "가상의 돈으로 주문과 규칙을 연습합니다. 어떤 주문도 이 컴퓨터를 떠나지 않습니다. 앱은 언제나 모의투자로 시작합니다.",
-            "Practice orders and rules with virtual money. No order leaves this computer. The app always starts in paper trading."
+            "가상의 돈으로 주문과 규칙을 연습합니다. 어떤 주문도 이 컴퓨터를 떠나지 않습니다. 앱은 언제나 모의투자로 시작합니다."
         );
         text::paragraph(ui, text, 14.0, theme::muted());
         if let Some(p) = &store.paper_portfolio {
@@ -821,13 +704,12 @@ fn paper(ui: &mut Ui, cx: &mut Cx) {
                 own::sum(Currency::Krw, won.round())
             });
             let name = match p.origin {
-                Origin::Sample => tr!("가상 자산 (예시)", "Virtual assets (sample)"),
-                Origin::Live => tr!("가상 자산", "Virtual assets"),
+                Origin::Sample => tr!("가상 자산 (예시)"),
+                Origin::Live => tr!("가상 자산"),
             };
             page::fact(ui, name, &value, theme::text());
         }
-        let reset =
-            Button::new(tr!("모의투자 처음부터", "Reset paper trading")).icon(Icon::Refresh);
+        let reset = Button::new(tr!("모의투자 처음부터")).icon(Icon::Refresh);
         if reset.show(ui).clicked() {
             cx.act(Act::Ask(Dialog::ResetPaper));
         }
@@ -862,32 +744,22 @@ pub(super) fn ask(
             Dialog::Mode => mode(ui, cx),
             Dialog::Storage => storage(ui, cx),
             Dialog::DeleteRule { id, name } => {
-                let text = trf!(
-                    "'{name}' 규칙과 그 기록을 삭제합니다. 이미 낸 주문은 그대로입니다.",
-                    "Deletes the rule '{name}' and its history. Orders already made stay."
-                );
+                let text =
+                    trf!("'{name}' 규칙과 그 기록을 삭제합니다. 이미 낸 주문은 그대로입니다.");
                 let command = Command::DeleteRule(id.clone());
-                let action = (Icon::Trash, tr!("삭제", "Delete"));
-                question(
-                    ui,
-                    cx,
-                    tr!("규칙을 삭제할까요?", "Delete this rule?"),
-                    &text,
-                    action,
-                    command,
-                )
+                let action = (Icon::Trash, tr!("삭제"));
+                question(ui, cx, tr!("규칙을 삭제할까요?"), &text, action, command)
             }
             Dialog::ResetPaper => {
                 let text = tr!(
-                    "모의투자의 보유 종목과 주문을 지우고 처음 금액으로 되돌립니다. 모의 규칙은 지우지 않고 모두 멈춥니다. 실제 계좌는 바뀌지 않습니다.",
-                    "Clears the holdings and orders of paper trading and returns to the initial cash. Paper rules are kept but all stopped. Your real account does not change."
+                    "모의투자의 보유 종목과 주문을 지우고 처음 금액으로 되돌립니다. 모의 규칙은 지우지 않고 모두 멈춥니다. 실제 계좌는 바뀌지 않습니다."
                 );
                 let command = Command::ResetPaper;
-                let action = (Icon::Refresh, tr!("처음부터", "Reset"));
+                let action = (Icon::Refresh, tr!("처음부터"));
                 question(
                     ui,
                     cx,
-                    tr!("모의투자를 처음부터 할까요?", "Reset paper trading?"),
+                    tr!("모의투자를 처음부터 할까요?"),
                     text,
                     action,
                     command,
@@ -897,39 +769,35 @@ pub(super) fn ask(
                 let text = match cx.trades || cx.store.has_live() {
                     true => {
                         tr!(
-                            "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권에 등록된 실거래 규칙과 주문은 계속되니, 필요하면 먼저 '모두 중지'를 누르세요.",
-                            "Deletes the keys from this computer and returns to the samples. Live rules and orders at Toss Securities go on, so press 'Stop all' first if needed."
+                            "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권에 등록된 실거래 규칙과 주문은 계속되니, 필요하면 먼저 '모두 중지'를 누르세요."
                         )
                     }
                     false => {
                         tr!(
-                            "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권 계좌는 그대로입니다.",
-                            "Deletes the keys from this computer and returns to the samples. Your account at Toss Securities does not change."
+                            "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권 계좌는 그대로입니다."
                         )
                     }
                 };
                 let command = Command::DeleteTossKeys;
-                let action = (Icon::Trash, tr!("키 삭제", "Delete key"));
+                let action = (Icon::Trash, tr!("키 삭제"));
                 question(
                     ui,
                     cx,
-                    tr!("토스증권 키를 삭제할까요?", "Delete Toss Securities keys?"),
+                    tr!("토스증권 키를 삭제할까요?"),
                     text,
                     action,
                     command,
                 )
             }
             Dialog::ForgetDart => {
-                let text = tr!(
-                    "이 컴퓨터에서 키를 지웁니다. 국내 공시와 재무제표를 더는 받지 않습니다.",
-                    "Deletes the key from this computer. Korean filings and financials will no longer be loaded."
-                );
+                let text =
+                    tr!("이 컴퓨터에서 키를 지웁니다. 국내 공시와 재무제표를 더는 받지 않습니다.");
                 let command = Command::DeleteDartKey;
-                let action = (Icon::Trash, tr!("키 삭제", "Delete key"));
+                let action = (Icon::Trash, tr!("키 삭제"));
                 question(
                     ui,
                     cx,
-                    tr!("OpenDART 키를 삭제할까요?", "Delete OpenDART key?"),
+                    tr!("OpenDART 키를 삭제할까요?"),
                     text,
                     action,
                     command,
@@ -937,15 +805,14 @@ pub(super) fn ask(
             }
             Dialog::ForgetTiingo => {
                 let text = tr!(
-                    "이 컴퓨터에서 토큰을 지웁니다. 미국 주식과 ETF의 배당을 더는 받지 않습니다.",
-                    "Deletes the token from this computer. Dividends of US stocks and ETFs will no longer be loaded."
+                    "이 컴퓨터에서 토큰을 지웁니다. 미국 주식과 ETF의 배당을 더는 받지 않습니다."
                 );
                 let command = Command::DeleteFundKey;
-                let action = (Icon::Trash, tr!("토큰 삭제", "Delete token"));
+                let action = (Icon::Trash, tr!("토큰 삭제"));
                 question(
                     ui,
                     cx,
-                    tr!("Tiingo 토큰을 삭제할까요?", "Delete Tiingo token?"),
+                    tr!("Tiingo 토큰을 삭제할까요?"),
                     text,
                     action,
                     command,
@@ -960,14 +827,14 @@ pub(super) fn ask(
 /// What is kept where, and who gets to know what.
 fn storage(ui: &mut Ui, cx: &Cx) -> bool {
     let store = cx.store;
-    let stays = !sheet::head(ui, tr!("무엇을 어디에 저장하나", "What is stored where"));
+    let stays = !sheet::head(ui, tr!("무엇을 어디에 저장하나"));
     let assistant = store.ai.tool.map(|tool| {
         let amounts = match store.ai.shares_amounts {
-            true => tr!(", 내 보유 수량과 금액", ", your share counts and amounts"),
+            true => tr!(", 내 보유 수량과 금액"),
             false => "",
         };
         let payouts = match store.ai.shares_payouts() {
-            true => tr!(", ETF 분배금", ", ETF distributions"),
+            true => tr!(", ETF 분배금"),
             false => "",
         };
         let company = match tool {
@@ -975,51 +842,35 @@ fn storage(ui: &mut Ui, cx: &Cx) -> bool {
             AiTool::Codex => "OpenAI",
         };
         trf!(
-            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{payouts}{amounts}. 계좌번호와 주문은 보내지 않습니다.", "With each request, {company} only gets what it needs: names and quotes of stocks, figures, filings, news, your question{payouts}{amounts}. Account numbers and orders are never sent."
+            "요청할 때마다 필요한 것만 {company}에 보냅니다: 종목 이름과 시세, 지표, 공시, 뉴스, 내 질문{payouts}{amounts}. 계좌번호와 주문은 보내지 않습니다."
         )
     });
     let facts = [
         [
-            tr!("키", "Keys"),
-            tr!(
-                "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
-                "Only in the Windows Credential Manager. Never in files or logs."
-            ),
+            tr!("키"),
+            tr!("Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다."),
         ],
         [
             match cx.trades {
-                true => tr!(
-                    "관심 종목, 내 종목 순서, 한도, 모의투자, 화면 설정",
-                    "Watchlist, order of holdings, limits, paper trading, display settings"
-                ),
-                false => tr!(
-                    "관심 종목, 내 종목 순서, 화면 설정",
-                    "Watchlist, order of holdings, display settings"
-                ),
+                true => tr!("관심 종목, 내 종목 순서, 한도, 모의투자, 화면 설정"),
+                false => tr!("관심 종목, 내 종목 순서, 화면 설정"),
             },
+            tr!("이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다."),
+        ],
+        [
+            tr!("공시와 재무제표"),
             tr!(
-                "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
-                "In the folder %LOCALAPPDATA%\\value-scope on this computer."
+                "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다. 미국 주식과 ETF의 배당은 약관에 따라 저장하지 않고 볼 때마다 받습니다."
             ),
         ],
         [
-            tr!("공시와 재무제표", "Filings and financials"),
+            tr!("밖으로 나가는 것"),
             tr!(
-                "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다. 미국 주식과 ETF의 배당은 약관에 따라 저장하지 않고 볼 때마다 받습니다.",
-                "Kept in the same folder for 12 hours, so they are not loaded again. Under the terms of use, dividends of US stocks and ETFs are not stored but loaded each time."
-            ),
-        ],
-        [
-            tr!("밖으로 나가는 것", "What leaves this computer"),
-            tr!(
-                "시세와 계좌는 토스증권, 공시는 DART와 SEC, 미국 주식과 ETF의 배당은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
-                "Requests go to Toss Securities for quotes and your account, to DART and the SEC for filings, to Tiingo for dividends of US stocks and ETFs, to Google News for news on stocks, and to the publishers and Coinbase for market indicators. So Google can see which stock names you look up. Nothing is sent to the developer."
+                "시세와 계좌는 토스증권, 공시는 DART와 SEC, 미국 주식과 ETF의 배당은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다."
             ),
         ],
     ];
-    let assistant = assistant
-        .as_deref()
-        .map(|text| [tr!("AI가 읽는 것", "What the AI reads"), text]);
+    let assistant = assistant.as_deref().map(|text| [tr!("AI가 읽는 것"), text]);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         for [title, text] in facts.into_iter().chain(assistant) {
@@ -1044,7 +895,7 @@ fn question(
     text::paragraph(ui, text, 14.5, theme::muted());
     let half = (ui.available_width() - 8.0) / 2.0;
     ui.horizontal(|ui| {
-        stays &= !Button::new(tr!("취소", "Cancel"))
+        stays &= !Button::new(tr!("취소"))
             .large()
             .width(half)
             .show(ui)
@@ -1064,8 +915,8 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
     let store = cx.store;
     let is_live = store.mode == TradeMode::Live;
     let title = match is_live {
-        true => tr!("지금은 실거래입니다", "Live trading is on"),
-        false => tr!("지금은 모의투자입니다", "Paper trading is on"),
+        true => tr!("지금은 실거래입니다"),
+        false => tr!("지금은 모의투자입니다"),
     };
     let (sign, is_closed) = sheet::head_after(ui, title, SIGN);
     chrome::paint_sign(ui.painter(), sign.center(), SIGN, is_live);
@@ -1073,23 +924,22 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         if is_live {
-            point(ui, Icon::Warning, tr!("주문을 확인하면 토스증권 계좌의 실제 돈으로 거래합니다.", "Orders you confirm trade with the real money of your Toss Securities account."));
-            point(ui, Icon::Refresh, tr!("모의투자로 돌아가도 이미 낸 주문과 실거래 규칙은 남습니다.", "Orders already made and live rules stay when you return to paper trading."));
-            point(ui, Icon::Stop, tr!("'모두 중지'는 모든 계좌의 규칙을 멈추고 미체결 주문을 취소한 뒤 모의투자로 돌아갑니다.", "'Stop all' stops the rules of all accounts, cancels open orders and returns to paper trading."));
+            point(ui, Icon::Warning, tr!("주문을 확인하면 토스증권 계좌의 실제 돈으로 거래합니다."));
+            point(ui, Icon::Refresh, tr!("모의투자로 돌아가도 이미 낸 주문과 실거래 규칙은 남습니다."));
+            point(ui, Icon::Stop, tr!("'모두 중지'는 모든 계좌의 규칙을 멈추고 미체결 주문을 취소한 뒤 모의투자로 돌아갑니다."));
         } else {
-            point(ui, Icon::Check, tr!("가상의 돈으로 연습합니다. 어떤 주문도 토스증권에 가지 않습니다.", "Practice with virtual money. No order goes to Toss Securities."));
-            point(ui, Icon::Warning, tr!("실거래를 켜면 확인한 주문이 내 계좌의 실제 돈으로 나갑니다.", "In live trading, orders you confirm use the real money of your account."));
+            point(ui, Icon::Check, tr!("가상의 돈으로 연습합니다. 어떤 주문도 토스증권에 가지 않습니다."));
+            point(ui, Icon::Warning, tr!("실거래를 켜면 확인한 주문이 내 계좌의 실제 돈으로 나갑니다."));
             let text = trf!(
                 "주문 한 건은 {}, 하루 매수는 {}, 하루 {}회까지로 제한합니다. 설정에서 바꿀 수 있습니다.",
-                "Limited to {} per order, {} of buys per day and {} orders per day. You can change this in settings.",
                 own::sum(Currency::Krw, store.limits.per_order),
                 own::sum(Currency::Krw, store.limits.per_day),
                 store.limits.orders_per_day
             );
             point(ui, Icon::Info, &text);
-            point(ui, Icon::Refresh, tr!("앱을 다시 켜면 언제나 모의투자로 시작합니다.", "The app always starts in paper trading."));
+            point(ui, Icon::Refresh, tr!("앱을 다시 켜면 언제나 모의투자로 시작합니다."));
             if store.has_live() {
-                point(ui, Icon::Stop, tr!("남아 있는 실주문과 실거래 규칙은 지금도 계속됩니다. '모두 중지'로 멈출 수 있습니다.", "Remaining live orders and rules still go on. 'Stop all' ends them."));
+                point(ui, Icon::Stop, tr!("남아 있는 실주문과 실거래 규칙은 지금도 계속됩니다. '모두 중지'로 멈출 수 있습니다."));
             }
         }
         for left in &store.elsewhere {
@@ -1097,7 +947,7 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
         }
     });
     if is_live {
-        let button = Button::new(tr!("모의투자로 돌아가기", "Return to paper trading"))
+        let button = Button::new(tr!("모의투자로 돌아가기"))
             .emphasis(Emphasis::Primary)
             .large()
             .width(ui.available_width());
@@ -1109,7 +959,7 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
     }
     if let Some(why) = why_not_live(store) {
         note(ui, why, Note::Hint);
-        let button = Button::new(tr!("설정에서 연결하기", "Connect in settings"))
+        let button = Button::new(tr!("설정에서 연결하기"))
             .icon(Icon::Key)
             .large();
         if button.width(ui.available_width()).show(ui).clicked() {
@@ -1118,12 +968,7 @@ fn mode(ui: &mut Ui, cx: &mut Cx) -> bool {
         }
         return stays;
     }
-    if slide_to_confirm(
-        ui,
-        tr!("밀어서 실거래 켜기", "Slide to trade live"),
-        ui.available_width(),
-        true,
-    ) {
+    if slide_to_confirm(ui, tr!("밀어서 실거래 켜기"), ui.available_width(), true) {
         cx.send(Command::SetMode(TradeMode::Live));
         return false;
     }
@@ -1134,17 +979,10 @@ fn why_not_live(store: &Store) -> Option<&'static str> {
     match store.link(Source::Toss) {
         Link::Connected => None,
         Link::Connecting => Some(tr!(
-            "토스증권에 연결하고 있습니다. 연결되면 실거래를 켤 수 있습니다.",
-            "Connecting to Toss Securities. You can go live once it is connected."
+            "토스증권에 연결하고 있습니다. 연결되면 실거래를 켤 수 있습니다."
         )),
-        Link::Missing => Some(tr!(
-            "실거래를 켜려면 먼저 토스증권 키를 연결해야 합니다.",
-            "Connect your Toss Securities keys first to trade live."
-        )),
-        Link::Failed(_) => Some(tr!(
-            "토스증권에 연결되지 않아 실거래를 켤 수 없습니다.",
-            "You can't trade live while Toss Securities is not connected."
-        )),
+        Link::Missing => Some(tr!("실거래를 켜려면 먼저 토스증권 키를 연결해야 합니다.")),
+        Link::Failed(_) => Some(tr!("토스증권에 연결되지 않아 실거래를 켤 수 없습니다.")),
     }
 }
 

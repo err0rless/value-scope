@@ -60,11 +60,11 @@ impl MetricGroup {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Size => tr!("규모", "Size"),
-            Self::Price => tr!("가격", "Valuation"),
-            Self::Profit => tr!("수익성", "Profitability"),
-            Self::Growth => tr!("성장", "Growth"),
-            Self::Safety => tr!("재무 안전", "Financial health"),
+            Self::Size => tr!("규모"),
+            Self::Price => tr!("가격" as figures),
+            Self::Profit => tr!("수익성"),
+            Self::Growth => tr!("성장"),
+            Self::Safety => tr!("재무 안전"),
         }
     }
 }
@@ -90,83 +90,41 @@ impl Metric {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::MarketCap => tr!("시가총액", "Market cap"),
-            Self::Per => tr!("PER", "P/E"),
-            Self::Pbr => tr!("PBR", "P/B"),
-            Self::Psr => tr!("PSR", "P/S"),
+            Self::MarketCap => tr!("시가총액"),
+            Self::Per => tr!("PER"),
+            Self::Pbr => tr!("PBR"),
+            Self::Psr => tr!("PSR"),
             Self::EvEbitda => "EV/EBITDA",
-            Self::DividendYield => tr!("배당수익률", "Dividend yield"),
-            Self::CashYield => tr!("FCF 수익률", "FCF yield"),
+            Self::DividendYield => tr!("배당수익률"),
+            Self::CashYield => tr!("FCF 수익률"),
             Self::Roe => "ROE",
-            Self::OperatingMargin => tr!("영업이익률", "Operating margin"),
-            Self::RevenueGrowth => tr!("매출 성장률", "Revenue growth"),
-            Self::IncomeGrowth => tr!("순이익 성장률", "Net income growth"),
-            Self::LongGrowth => tr!("3년 매출 성장률", "3Y revenue growth"),
-            Self::DebtRatio => tr!("부채비율", "Liabilities/equity"),
-            Self::CurrentRatio => tr!("유동비율", "Current ratio"),
+            Self::OperatingMargin => tr!("영업이익률"),
+            Self::RevenueGrowth => tr!("매출 성장률"),
+            Self::IncomeGrowth => tr!("순이익 성장률"),
+            Self::LongGrowth => tr!("3년 매출 성장률"),
+            Self::DebtRatio => tr!("부채비율"),
+            Self::CurrentRatio => tr!("유동비율"),
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::MarketCap => tr!(
-                "회사 전체의 값. 미국 종목은 지금 환율로 바꿉니다.",
-                "What the whole company is worth. US stocks are converted at the current rate."
-            ),
-            Self::Per => tr!(
-                "시가총액이 1년 순이익의 몇 배인지. 적자면 비워 둡니다.",
-                "Market cap as a multiple of one year of net income. Blank after a loss."
-            ),
-            Self::Pbr => tr!(
-                "시가총액이 자본의 몇 배인지.",
-                "Market cap as a multiple of equity."
-            ),
-            Self::Psr => tr!(
-                "시가총액이 1년 매출의 몇 배인지.",
-                "Market cap as a multiple of one year of revenue."
-            ),
-            Self::EvEbitda => tr!(
-                "빚까지 더한 회사 값이 1년 현금 벌이의 몇 배인지.",
-                "Company value including debt as a multiple of one year of EBITDA."
-            ),
-            Self::DividendYield => tr!(
-                "1년 배당을 시가총액으로 나눈 값.",
-                "One year of dividends divided by market cap."
-            ),
-            Self::CashYield => tr!(
-                "1년 잉여현금흐름을 시가총액으로 나눈 값.",
-                "One year of free cash flow divided by market cap."
-            ),
-            Self::Roe => tr!(
-                "자본으로 1년에 얼마를 벌었는지.",
-                "What equity earned in one year."
-            ),
-            Self::OperatingMargin => tr!(
-                "매출에서 영업이익으로 남은 비율.",
-                "Share of revenue left as operating income."
-            ),
-            Self::RevenueGrowth => tr!(
-                "최근 1년 매출이 그 전 1년보다 얼마나 늘었는지.",
-                "Revenue of the last year against the year before."
-            ),
+            Self::MarketCap => tr!("회사 전체의 값. 미국 종목은 지금 환율로 바꿉니다."),
+            Self::Per => tr!("시가총액이 1년 순이익의 몇 배인지. 적자면 비워 둡니다."),
+            Self::Pbr => tr!("시가총액이 자본의 몇 배인지."),
+            Self::Psr => tr!("시가총액이 1년 매출의 몇 배인지."),
+            Self::EvEbitda => tr!("빚까지 더한 회사 값이 1년 현금 벌이의 몇 배인지."),
+            Self::DividendYield => tr!("1년 배당을 시가총액으로 나눈 값."),
+            Self::CashYield => tr!("1년 잉여현금흐름을 시가총액으로 나눈 값."),
+            Self::Roe => tr!("자본으로 1년에 얼마를 벌었는지."),
+            Self::OperatingMargin => tr!("매출에서 영업이익으로 남은 비율."),
+            Self::RevenueGrowth => tr!("최근 1년 매출이 그 전 1년보다 얼마나 늘었는지."),
             Self::IncomeGrowth => {
-                tr!(
-                    "최근 1년 순이익이 그 전 1년보다 얼마나 늘었는지. 전에 적자였으면 비워 둡니다.",
-                    "Net income of the last year against the year before. Blank if that was a loss."
-                )
+                tr!("최근 1년 순이익이 그 전 1년보다 얼마나 늘었는지. 전에 적자였으면 비워 둡니다.")
             }
-            Self::LongGrowth => tr!(
-                "지난 3년 동안 매출이 해마다 평균 얼마나 늘었는지.",
-                "Average yearly revenue growth over the last three years."
-            ),
-            Self::DebtRatio => tr!(
-                "부채가 자본의 몇 %인지.",
-                "Liabilities as a percentage of equity."
-            ),
-            Self::CurrentRatio => tr!(
-                "1년 안에 바꿀 수 있는 자산이 1년 안에 갚을 빚의 몇 %인지.",
-                "Current assets as a percentage of liabilities due within a year."
-            ),
+            Self::LongGrowth => tr!("지난 3년 동안 매출이 해마다 평균 얼마나 늘었는지."),
+            Self::DebtRatio => tr!("부채가 자본의 몇 %인지."),
+            Self::CurrentRatio => tr!("1년 안에 바꿀 수 있는 자산이 1년 안에 갚을 빚의 몇 %인지."),
         }
     }
 
@@ -408,41 +366,23 @@ impl Preset {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Cheap => tr!("싸고 잘 버는 회사", "Cheap and profitable"),
-            Self::Steady => tr!("꾸준히 크는 회사", "Steady growers"),
-            Self::Payer => tr!("빚 적은 배당주", "Low-debt dividend payers"),
-            Self::Turned => tr!("흑자로 돌아선 회사", "Back to profit"),
-            Self::Growing => tr!("빠르게 크는 회사", "Fast growers"),
-            Self::CashRich => tr!("현금을 잘 버는 회사", "Strong cash flow"),
+            Self::Cheap => tr!("싸고 잘 버는 회사"),
+            Self::Steady => tr!("꾸준히 크는 회사"),
+            Self::Payer => tr!("빚 적은 배당주"),
+            Self::Turned => tr!("흑자로 돌아선 회사"),
+            Self::Growing => tr!("빠르게 크는 회사"),
+            Self::CashRich => tr!("현금을 잘 버는 회사"),
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::Cheap => tr!(
-                "PER와 PBR이 낮으면서 ROE가 높습니다.",
-                "Low P/E and P/B with a high ROE."
-            ),
-            Self::Steady => tr!(
-                "매출이 3년 동안 늘었고 영업이익률도 좋습니다.",
-                "Revenue has grown for three years, with a good operating margin."
-            ),
-            Self::Payer => tr!(
-                "배당수익률이 3% 이상이고 부채비율이 낮습니다.",
-                "A dividend yield of 3% or more with low liabilities."
-            ),
-            Self::Turned => tr!(
-                "지난해 적자에서 올해 흑자가 됐습니다.",
-                "A loss last year, a profit this year."
-            ),
-            Self::Growing => tr!(
-                "1년 사이 매출과 순이익이 크게 늘었습니다.",
-                "Revenue and net income rose sharply in a year."
-            ),
-            Self::CashRich => tr!(
-                "시가총액에 비해 남는 현금이 많습니다.",
-                "Plenty of free cash flow for the market cap."
-            ),
+            Self::Cheap => tr!("PER와 PBR이 낮으면서 ROE가 높습니다."),
+            Self::Steady => tr!("매출이 3년 동안 늘었고 영업이익률도 좋습니다."),
+            Self::Payer => tr!("배당수익률이 3% 이상이고 부채비율이 낮습니다."),
+            Self::Turned => tr!("지난해 적자에서 올해 흑자가 됐습니다."),
+            Self::Growing => tr!("1년 사이 매출과 순이익이 크게 늘었습니다."),
+            Self::CashRich => tr!("시가총액에 비해 남는 현금이 많습니다."),
         }
     }
 

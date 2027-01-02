@@ -73,7 +73,7 @@ pub fn ends(values: &Values) -> [f64; 2] {
 pub fn past(ui: &mut Ui, id: Id, rect: Rect, past: &Past) -> Response {
     let response = ui.interact(rect, id, Sense::hover());
     response.widget_info(|| {
-        let text = trf!("{} 추이, {}", "{} over time, {}", past.name, past.note);
+        let text = trf!("{} 추이, {}", past.name, past.note);
         WidgetInfo::labeled(WidgetType::Other, true, text)
     });
     let Some(last) = past.values.len().checked_sub(1).filter(|last| *last > 0) else {
@@ -113,12 +113,7 @@ pub fn past(ui: &mut Ui, id: Id, rect: Rect, past: &Past) -> Response {
             clipped.add(Shape::line(part.to_vec(), line));
         }
     }
-    label(
-        ui,
-        plot,
-        middle,
-        &trf!("중간 {}", "Median {}", short(past.middle)),
-    );
+    label(ui, plot, middle, &trf!("중간 {}", short(past.middle)));
     if let Some(now) = now {
         painter.circle_filled(pos2(x(last), now), DOT, theme::text());
         let font = theme::semibold(SMALL + 0.5);

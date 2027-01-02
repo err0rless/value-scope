@@ -38,23 +38,11 @@ pub fn show(
 ) -> bool {
     use Cell::*;
     let mut is_enough = false;
-    let about = trf!("{}건", "{}", all.len());
-    page::section_about(
-        ui,
-        tr!("모든 내역", "All payments"),
-        &about,
-        false,
-        |ui| {
-            ui.add_space(-8.0);
-            is_enough = icon_button(
-                ui,
-                Icon::Close,
-                tr!("모든 내역 접기", "Close all payments"),
-                true,
-            )
-            .clicked();
-        },
-    );
+    let about = trf!("{}건", all.len());
+    page::section_about(ui, tr!("모든 내역"), &about, false, |ui| {
+        ui.add_space(-8.0);
+        is_enough = icon_button(ui, Icon::Close, tr!("모든 내역 접기"), true).clicked();
+    });
     // Without any taxes what was paid is what has come.
     let has_tax = all.iter().any(|r| r.tax > Decimal::ZERO);
     let has_rate = all.iter().any(|r| r.usd_krw.is_some());
@@ -74,30 +62,15 @@ pub fn show(
     for &(cell, right, _) in table.cells.iter().rev() {
         let (name, what) = match cell {
             Rate => (
-                tr!("환율", "FX rate"),
-                tr!(
-                    "달러로 받은 배당을 원화로 계산할 때 증권사가 쓴 그날의 환율입니다.",
-                    "The exchange rate of that day that your broker used to count a dividend in USD as KRW."
-                ),
+                tr!("환율" as column),
+                tr!("달러로 받은 배당을 원화로 계산할 때 증권사가 쓴 그날의 환율입니다."),
             ),
-            Before => (
-                tr!("세전", "Before tax"),
-                tr!("세금을 떼기 전의 배당입니다.", "The dividend before taxes."),
-            ),
+            Before => (tr!("세전"), tr!("세금을 떼기 전의 배당입니다.")),
             Tax => (
-                tr!("세금", "Tax"),
-                tr!(
-                    "증권사가 알려 준 세금입니다. 알려 주지 않은 배당은 –로 표시합니다.",
-                    "Taxes reported by your broker. – means that it has reported none."
-                ),
+                tr!("세금"),
+                tr!("증권사가 알려 준 세금입니다. 알려 주지 않은 배당은 –로 표시합니다."),
             ),
-            Net => (
-                tr!("받은 금액", "Received"),
-                tr!(
-                    "계좌에 실제로 들어온 금액입니다.",
-                    "What was actually paid into your account."
-                ),
-            ),
+            Net => (tr!("받은 금액"), tr!("계좌에 실제로 들어온 금액입니다.")),
         };
         head(ui, pos2(right, line.center().y), name, what);
     }
@@ -122,7 +95,7 @@ fn month(ui: &mut Ui, sums: &Sums, first: NaiveDate, sum: Both) {
     let name = format::year_month(first);
     let sum = sums.both(sum);
     response.widget_info(|| {
-        let words = trf!("{name} 합계 {}", "{name} total {}", sum.front());
+        let words = trf!("{name} 합계 {}", sum.front());
         WidgetInfo::labeled(WidgetType::Label, true, words)
     });
     let y = rect.bottom() - 13.0;
@@ -210,14 +183,14 @@ fn spoken<'a>(
     let mut words = format!("{} {name}", format::full_day(r.day));
     for (cell, text) in cells {
         let name = match cell {
-            Cell::Rate => tr!("환율", "FX rate"),
-            Cell::Before => tr!("세전", "Before tax"),
-            Cell::Tax => tr!("세금", "Tax"),
-            Cell::Net => tr!("받은 금액", "Received"),
+            Cell::Rate => tr!("환율" as column),
+            Cell::Before => tr!("세전"),
+            Cell::Tax => tr!("세금"),
+            Cell::Net => tr!("받은 금액"),
         };
         let Some(text) = text else { continue };
         match text.front().as_str() {
-            format::UNKNOWN => words += &trf!(", {name} 알 수 없음", ", {name} unknown"),
+            format::UNKNOWN => words += &trf!(", {name} 알 수 없음"),
             text => words += &format!(", {name} {text}"),
         }
     }

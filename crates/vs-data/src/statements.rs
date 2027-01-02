@@ -46,20 +46,20 @@ pub struct Statements {
 /// What companies outside America report in.
 fn currency_name(code: &str) -> &str {
     match code {
-        "EUR" => tr!("유로", "euros"),
-        "JPY" => tr!("엔", "yen"),
-        "CNY" => tr!("위안", "yuan"),
-        "GBP" => tr!("파운드", "pounds"),
-        "TWD" => tr!("대만 달러", "Taiwan dollars"),
-        "DKK" => tr!("덴마크 크로네", "Danish kroner"),
-        "SEK" => tr!("스웨덴 크로나", "Swedish kronor"),
-        "CHF" => tr!("스위스 프랑", "Swiss francs"),
-        "CAD" => tr!("캐나다 달러", "Canadian dollars"),
-        "BRL" => tr!("브라질 헤알", "Brazilian reals"),
-        "INR" => tr!("인도 루피", "Indian rupees"),
-        "HKD" => tr!("홍콩 달러", "Hong Kong dollars"),
-        "AUD" => tr!("호주 달러", "Australian dollars"),
-        "MXN" => tr!("멕시코 페소", "Mexican pesos"),
+        "EUR" => tr!("유로"),
+        "JPY" => tr!("엔"),
+        "CNY" => tr!("위안"),
+        "GBP" => tr!("파운드"),
+        "TWD" => tr!("대만 달러"),
+        "DKK" => tr!("덴마크 크로네"),
+        "SEK" => tr!("스웨덴 크로나"),
+        "CHF" => tr!("스위스 프랑"),
+        "CAD" => tr!("캐나다 달러"),
+        "BRL" => tr!("브라질 헤알"),
+        "INR" => tr!("인도 루피"),
+        "HKD" => tr!("홍콩 달러"),
+        "AUD" => tr!("호주 달러"),
+        "MXN" => tr!("멕시코 페소"),
         code => code,
     }
 }
@@ -220,13 +220,12 @@ impl Statements {
         match shares {
             Some(shares) => self.notes.push(trf!(
                 "ADR 1주는 본주 {}주에 해당해 주식 수를 ADR 기준으로 바꿨습니다.",
-                "Share counts are in ADRs, each of which stands for {} ordinary shares.",
                 shares.normalize()
             )),
             None => {
                 self.history.clear();
                 self.notes.push(
-                    tr!("ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다.", "Market cap, P/E and the like are not calculated, as it is unknown how many ordinary shares one ADR stands for.")
+                    tr!("ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다.")
                         .into(),
                 );
             }
@@ -235,10 +234,8 @@ impl Statements {
     }
 }
 
-pub const UNKNOWN_EBITDA: Phrase = phrase(
-    "감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.",
-    "EBITDA is not calculated, as no depreciation was found in the filings.",
-);
+pub const UNKNOWN_EBITDA: Phrase =
+    phrase!("감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.",);
 
 /// Fills in what follows from the other figures.
 pub fn derive(figures: &mut Figures) {

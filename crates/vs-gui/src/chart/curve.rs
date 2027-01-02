@@ -43,12 +43,12 @@ pub struct Curve<'a> {
 
 /// The spans that a curve can show, in months.
 const SPANS: [(u32, Phrase); 6] = [
-    (1, phrase("1개월", "1M")),
-    (3, phrase("3개월", "3M")),
-    (6, phrase("6개월", "6M")),
-    (12, phrase("1년", "1Y")),
-    (36, phrase("3년", "3Y")),
-    (60, phrase("5년", "5Y")),
+    (1, phrase!("1개월" as chip)),
+    (3, phrase!("3개월" as chip)),
+    (6, phrase!("6개월" as chip)),
+    (12, phrase!("1년" as chip)),
+    (36, phrase!("3년" as chip)),
+    (60, phrase!("5년" as chip)),
 ];
 
 /// Those of at least that many months that the values reach back for. The first one is there
@@ -270,7 +270,7 @@ pub(super) fn months(
         }
         // January says which year begins.
         let text = match date.month() {
-            1 => trf!("{}년", "{}", date.year()),
+            1 => trf!("{}년", date.year()),
             month => format::month(month),
         };
         let galley = text::line(ui, &text, theme::regular(SMALL));
@@ -392,11 +392,7 @@ pub fn yields(
             Some(value) => format!("{term} {value:.2}%"),
             None => format!("{term} {}", format::UNKNOWN),
         });
-        let text = trf!(
-            "금리 곡선 {}",
-            "Yield curve {}",
-            all.collect::<Vec<_>>().join(", ")
-        );
+        let text = trf!("금리 곡선 {}", all.collect::<Vec<_>>().join(", "));
         WidgetInfo::labeled(WidgetType::Other, true, text)
     });
     // The values stand above the line, and the first term has room beside it.

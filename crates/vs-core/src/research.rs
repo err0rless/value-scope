@@ -58,13 +58,13 @@ impl Theme {
 
     pub(crate) const fn names(self) -> Phrase {
         match self {
-            Self::America => phrase("미국 증시", "US stocks"),
-            Self::Korea => phrase("국내 증시", "Korean stocks"),
-            Self::Rates => phrase("금리", "Rates"),
-            Self::Growth => phrase("물가·경기", "Inflation & growth"),
-            Self::Currency => phrase("환율", "Currencies"),
-            Self::Trade => phrase("무역", "Global trade"),
-            Self::Materials => phrase("원자재", "Commodities"),
+            Self::America => phrase!("미국 증시" as theme),
+            Self::Korea => phrase!("국내 증시" as theme),
+            Self::Rates => phrase!("금리"),
+            Self::Growth => phrase!("물가·경기"),
+            Self::Currency => phrase!("환율" as theme),
+            Self::Trade => phrase!("무역" as theme),
+            Self::Materials => phrase!("원자재"),
         }
     }
 }
@@ -107,17 +107,17 @@ impl Sector {
 
     pub(crate) const fn names(self) -> Phrase {
         match self {
-            Self::Chips => phrase("반도체", "Chips"),
-            Self::Software => phrase("AI·소프트웨어", "AI & software"),
-            Self::Cars => phrase("자동차", "Autos"),
-            Self::Batteries => phrase("2차전지", "Batteries"),
-            Self::Energy => phrase("에너지", "Energy"),
-            Self::Health => phrase("제약·바이오", "Pharma & biotech"),
-            Self::Finance => phrase("금융", "Finance"),
-            Self::Defense => phrase("방산·조선", "Defense & ships"),
-            Self::Crypto => phrase("가상자산", "Crypto"),
-            Self::Consumer => phrase("소비·유통", "Consumer"),
-            Self::Property => phrase("건설·부동산", "Real estate"),
+            Self::Chips => phrase!("반도체"),
+            Self::Software => phrase!("AI·소프트웨어"),
+            Self::Cars => phrase!("자동차"),
+            Self::Batteries => phrase!("2차전지"),
+            Self::Energy => phrase!("에너지"),
+            Self::Health => phrase!("제약·바이오"),
+            Self::Finance => phrase!("금융"),
+            Self::Defense => phrase!("방산·조선"),
+            Self::Crypto => phrase!("가상자산"),
+            Self::Consumer => phrase!("소비·유통"),
+            Self::Property => phrase!("건설·부동산"),
         }
     }
 }

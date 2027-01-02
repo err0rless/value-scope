@@ -63,8 +63,8 @@ impl End {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Least => tr!("최소", "minimum"),
-            Self::Most => tr!("최대", "maximum"),
+            Self::Least => tr!("최소" as inline),
+            Self::Most => tr!("최대" as inline),
         }
     }
 
@@ -179,7 +179,7 @@ impl Slider<'_> {
             }
             knob.widget_info(|| {
                 let value = end.of(&range);
-                let text = value.map_or(tr!("제한 없음", "no limit").into(), |value| {
+                let text = value.map_or(tr!("제한 없음" as inline).into(), |value| {
                     (self.write)(value)
                 });
                 let name = format!("{} {} {text}", self.name, end.name());

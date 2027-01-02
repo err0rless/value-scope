@@ -37,75 +37,75 @@ struct Group {
 const GROUPS: [[Group; 2]; 3] = [
     [
         Group {
-            title: phrase("증시", "Stocks"),
+            title: phrase!("증시"),
             rows: &[
-                ("SPY", phrase("S&P 500", "S&P 500")),
-                ("QQQ", phrase("나스닥 100", "Nasdaq 100")),
-                ("DIA", phrase("다우", "Dow Jones")),
-                ("IWM", phrase("러셀 2000", "Russell 2000")),
-                ("SOXX", phrase("반도체", "Chipmakers")),
-                ("VIX", phrase("변동성 지수", "Volatility index")),
-                ("KOSPI", phrase("코스피", "KOSPI")),
-                ("KOSDAQ", phrase("코스닥", "KOSDAQ")),
+                ("SPY", phrase!("S&P 500")),
+                ("QQQ", phrase!("나스닥 100")),
+                ("DIA", phrase!("다우")),
+                ("IWM", phrase!("러셀 2000")),
+                ("SOXX", phrase!("반도체" as index)),
+                ("VIX", phrase!("변동성 지수")),
+                ("KOSPI", phrase!("코스피")),
+                ("KOSDAQ", phrase!("코스닥")),
             ],
         },
         Group {
-            title: phrase("원자재 · 비트코인", "Commodities · Bitcoin"),
+            title: phrase!("원자재 · 비트코인"),
             rows: &[
-                ("GLD", phrase("금", "Gold")),
-                ("SLV", phrase("은", "Silver")),
-                ("USO", phrase("원유", "Crude oil")),
-                ("UNG", phrase("천연가스", "Natural gas")),
-                ("CPER", phrase("구리", "Copper")),
-                ("IBIT", phrase("비트코인", "Bitcoin")),
-            ],
-        },
-    ],
-    [
-        Group {
-            title: phrase("환율", "Exchange rates"),
-            rows: &[
-                ("USDKRW", phrase("달러/원", "USD/KRW")),
-                ("JPYKRW", phrase("100엔/원", "100 JPY/KRW")),
-                ("EURKRW", phrase("유로/원", "EUR/KRW")),
-                ("CNYKRW", phrase("위안/원", "CNY/KRW")),
-                ("GBPKRW", phrase("파운드/원", "GBP/KRW")),
-                ("USDJPY", phrase("달러/엔", "USD/JPY")),
-                ("EURUSD", phrase("유로/달러", "EUR/USD")),
-            ],
-        },
-        Group {
-            title: phrase("미국 경제", "US economy"),
-            rows: &[
-                ("US_CPI", phrase("소비자물가", "CPI")),
-                ("US_CORE_CPI", phrase("근원 물가", "Core CPI")),
-                ("US_JOBLESS", phrase("실업률", "Unemployment")),
+                ("GLD", phrase!("금")),
+                ("SLV", phrase!("은")),
+                ("USO", phrase!("원유")),
+                ("UNG", phrase!("천연가스")),
+                ("CPER", phrase!("구리")),
+                ("IBIT", phrase!("비트코인")),
             ],
         },
     ],
     [
         Group {
-            title: phrase("미국 금리", "US rates"),
+            title: phrase!("환율"),
             rows: &[
-                ("US_RATE", phrase("기준금리", "Fed funds rate")),
-                ("US_3M", phrase("3개월", "3M")),
-                ("US_2Y", phrase("2년", "2Y")),
-                ("US_5Y", phrase("5년", "5Y")),
-                ("US_10Y", phrase("10년", "10Y")),
-                ("US_30Y", phrase("30년", "30Y")),
-                ("US_10Y_2Y", phrase("10년 − 2년", "10Y − 2Y")),
-                ("TLT", phrase("장기국채", "Long Treasuries")),
+                ("USDKRW", phrase!("달러/원")),
+                ("JPYKRW", phrase!("100엔/원")),
+                ("EURKRW", phrase!("유로/원")),
+                ("CNYKRW", phrase!("위안/원")),
+                ("GBPKRW", phrase!("파운드/원")),
+                ("USDJPY", phrase!("달러/엔")),
+                ("EURUSD", phrase!("유로/달러")),
             ],
         },
         Group {
-            title: phrase("한국 금리", "Korean rates"),
+            title: phrase!("미국 경제"),
             rows: &[
-                ("KR_BOND_2Y", phrase("2년", "2Y")),
-                ("KR_BOND_3Y", phrase("3년", "3Y")),
-                ("KR_BOND_5Y", phrase("5년", "5Y")),
-                ("KR_BOND_10Y", phrase("10년", "10Y")),
-                ("KR_BOND_20Y", phrase("20년", "20Y")),
-                ("KR_BOND_30Y", phrase("30년", "30Y")),
+                ("US_CPI", phrase!("소비자물가")),
+                ("US_CORE_CPI", phrase!("근원 물가")),
+                ("US_JOBLESS", phrase!("실업률")),
+            ],
+        },
+    ],
+    [
+        Group {
+            title: phrase!("미국 금리"),
+            rows: &[
+                ("US_RATE", phrase!("기준금리")),
+                ("US_3M", phrase!("3개월" as chip)),
+                ("US_2Y", phrase!("2년")),
+                ("US_5Y", phrase!("5년" as chip)),
+                ("US_10Y", phrase!("10년")),
+                ("US_30Y", phrase!("30년")),
+                ("US_10Y_2Y", phrase!("10년 − 2년")),
+                ("TLT", phrase!("장기국채")),
+            ],
+        },
+        Group {
+            title: phrase!("한국 금리"),
+            rows: &[
+                ("KR_BOND_2Y", phrase!("2년")),
+                ("KR_BOND_3Y", phrase!("3년" as chip)),
+                ("KR_BOND_5Y", phrase!("5년" as chip)),
+                ("KR_BOND_10Y", phrase!("10년")),
+                ("KR_BOND_20Y", phrase!("20년")),
+                ("KR_BOND_30Y", phrase!("30년")),
             ],
         },
     ],
@@ -114,19 +114,19 @@ const GROUPS: [[Group; 2]; 3] = [
 /// The bonds of a country by how long they run.
 const TERMS: [&[(&str, Phrase)]; 2] = [
     &[
-        ("US_3M", phrase("3개월", "3M")),
-        ("US_2Y", phrase("2년", "2Y")),
-        ("US_5Y", phrase("5년", "5Y")),
-        ("US_10Y", phrase("10년", "10Y")),
-        ("US_30Y", phrase("30년", "30Y")),
+        ("US_3M", phrase!("3개월" as chip)),
+        ("US_2Y", phrase!("2년")),
+        ("US_5Y", phrase!("5년" as chip)),
+        ("US_10Y", phrase!("10년")),
+        ("US_30Y", phrase!("30년")),
     ],
     &[
-        ("KR_BOND_2Y", phrase("2년", "2Y")),
-        ("KR_BOND_3Y", phrase("3년", "3Y")),
-        ("KR_BOND_5Y", phrase("5년", "5Y")),
-        ("KR_BOND_10Y", phrase("10년", "10Y")),
-        ("KR_BOND_20Y", phrase("20년", "20Y")),
-        ("KR_BOND_30Y", phrase("30년", "30Y")),
+        ("KR_BOND_2Y", phrase!("2년")),
+        ("KR_BOND_3Y", phrase!("3년" as chip)),
+        ("KR_BOND_5Y", phrase!("5년" as chip)),
+        ("KR_BOND_10Y", phrase!("10년")),
+        ("KR_BOND_20Y", phrase!("20년")),
+        ("KR_BOND_30Y", phrase!("30년")),
     ],
 ];
 
@@ -226,8 +226,8 @@ fn choose_part(ui: &mut Ui, grid: &Grid, part: &mut Part) {
     let line = page::first_line(ui, grid);
     ui.add_space(BELOW_PARTS);
     let choices = [
-        Choice::new(Part::Indicators, tr!("지표", "Indicators")),
-        Choice::new(Part::Find, tr!("종목 찾기", "Screener")),
+        Choice::new(Part::Indicators, tr!("지표")),
+        Choice::new(Part::Find, tr!("종목 찾기" as page)),
     ];
     let builder = UiBuilder::new().id(Id::new("parts of the market"));
     let mut ui = ui.new_child(builder.max_rect(line));
@@ -294,21 +294,21 @@ pub(super) fn full_name(id: &str) -> String {
     let short = rows.clone().find(|(other, _)| *other == id);
     let short = short.map_or(id, |(_, name)| name);
     match kind(id) {
-        _ if id.starts_with("KR_") => trf!("한국 국채 {short}", "Korea {short} bond"),
+        _ if id.starts_with("KR_") => trf!("한국 국채 {short}"),
         _ if matches!(
             id,
             "US_RATE" | "US_CPI" | "US_CORE_CPI" | "US_JOBLESS" | "TLT"
         ) =>
         {
             match id {
-                "US_RATE" => trf!("미국 {short}", "Fed funds rate"),
-                "US_JOBLESS" => trf!("미국 {short}", "US unemployment rate"),
-                "TLT" => trf!("미국 {short}", "Long US Treasuries"),
-                _ => trf!("미국 {short}", "US {short}"),
+                "US_RATE" => trf!("미국 {short}" as fed),
+                "US_JOBLESS" => trf!("미국 {short}" as jobless),
+                "TLT" => trf!("미국 {short}" as treasuries),
+                _ => trf!("미국 {short}"),
             }
         }
         kind if kind.group == IndicatorGroup::Interest => {
-            trf!("미국 국채 {short}", "US {short} Treasury")
+            trf!("미국 국채 {short}")
         }
         _ => short.into(),
     }
@@ -337,7 +337,7 @@ pub(super) fn change(indicator: &Indicator) -> (String, Trend) {
     let places = places(indicator);
     match (indicator.unit, indicator.change, indicator.change_rate) {
         (IndicatorUnit::Percent, Some(change), _) => {
-            let text = format::number(change.abs(), places) + tr!("%p", "pp");
+            let text = format::number(change.abs(), places) + tr!("%p");
             (text, Trend::of(change.round_dp(places)))
         }
         (_, _, Some(rate)) => {
@@ -388,12 +388,12 @@ fn when(cx: &Cx, indicator: &Indicator) -> String {
     let is_sample = indicator.origin == Origin::Sample;
     let date = old_date(indicator, cx.now);
     match date.as_deref().map(text::within) {
-        Some(date) if is_sample => trf!("{date} 기준", "As of {date}"),
-        Some(date) => trf!("{date} 기준 · {}", "As of {date} · {}", indicator.source),
+        Some(date) if is_sample => trf!("{date} 기준"),
+        Some(date) => trf!("{date} 기준 · {}", indicator.source),
         None => {
             let hours = cx.store.hours.iter().find(|h| Some(h.country) == country);
             let session = hours.map(|hours| stock::session_text(hours, cx.now));
-            session.unwrap_or_else(|| tr!("오늘", "Today").into())
+            session.unwrap_or_else(|| tr!("오늘").into())
         }
     }
 }
@@ -409,37 +409,26 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
         if is_fund && is_cut_off(store) {
             let hero = Hero {
                 label: &name,
-                about: tr!(
-                    "토스증권에 연결하지 못했습니다.",
-                    "Could not connect to Toss Securities."
-                ),
+                about: tr!("토스증권에 연결하지 못했습니다."),
                 is_sample: false,
                 number: format::UNKNOWN.to_owned().into(),
                 taken: 0.0,
             };
             page::hero(ui, grid, &hero);
         } else {
-            page::waiting(
-                ui,
-                grid,
-                &name,
-                tr!("아직 값을 받지 못했습니다.", "No value yet."),
-                0.0,
-            );
+            page::waiting(ui, grid, &name, tr!("아직 값을 받지 못했습니다."), 0.0);
         }
         ui.add_space(BELOW_HERO + height);
         return;
     };
     let about = match is_fund {
-        true => trf!("{} · 미국 ETF", "{} · US ETF", indicator.id),
-        false if is_monthly(indicator) && indicator.id != "US_JOBLESS" => {
-            tr!("1년 전 대비", "Year over year").into()
-        }
+        true => trf!("{} · 미국 ETF", indicator.id),
+        false if is_monthly(indicator) && indicator.id != "US_JOBLESS" => tr!("1년 전 대비").into(),
         false => String::new(),
     };
     let mut number = write(indicator, indicator.value);
     if indicator.unit == IndicatorUnit::Won {
-        number = trf!("{number}원", "₩{number}");
+        number = trf!("{number}원");
     }
     let around = page::hero(
         ui,
@@ -455,8 +444,8 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
     if is_fund {
         let layout = Layout::right_to_left(Align::Center);
         inside(ui, "as a stock", around.above, layout, |ui| {
-            let name = trf!("{} 종목 화면으로", "{}, open stock page", indicator.id);
-            if more(ui, tr!("종목으로 보기", "View as stock"), &name).clicked() {
+            let name = trf!("{} 종목 화면으로", indicator.id);
+            if more(ui, tr!("종목으로 보기"), &name).clicked() {
                 cx.act(Act::Open(Symbol::new(&indicator.id)));
             }
         });
@@ -518,7 +507,7 @@ fn chosen(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, height: f32)
 fn views(indicator: &Indicator, has_terms: bool) -> Vec<(View, &'static str)> {
     let mut views = Vec::new();
     if has_terms {
-        views.push((View::Terms, tr!("금리 곡선", "Yield curve")));
+        views.push((View::Terms, tr!("금리 곡선")));
     }
     let least = if is_monthly(indicator) { 12 } else { 1 };
     let spans = curve::spans(&indicator.history, least);
@@ -558,11 +547,11 @@ fn way(
     let whole = |value: f64| Decimal::from_f64_retain(value).unwrap_or_default();
     let note = match indicator.group {
         _ if !is_fund => "",
-        IndicatorGroup::America => tr!("지수가 아니라 ETF 가격", "ETF price, not the index"),
-        IndicatorGroup::Interest => tr!("금리가 아니라 ETF 가격", "ETF price, not the yield"),
-        _ => tr!("현물이 아니라 ETF 가격", "ETF price, not spot"),
+        IndicatorGroup::America => tr!("지수가 아니라 ETF 가격"),
+        IndicatorGroup::Interest => tr!("금리가 아니라 ETF 가격"),
+        _ => tr!("현물이 아니라 ETF 가격"),
     };
-    let name = trf!("{} 그래프", "{} chart", indicator.name);
+    let name = trf!("{} 그래프", indicator.name);
     let value = Curve {
         name: &name,
         values: values.as_slice().into(),
@@ -602,9 +591,9 @@ fn lines(store: &Store, terms: &[(&str, Phrase)]) -> Vec<Yields> {
         })
     };
     let all = [
-        ago(tr!("지금", "Now"), 0),
-        ago(tr!("1개월 전", "1 mo ago"), 1),
-        ago(tr!("1년 전", "1 yr ago"), 12),
+        ago(tr!("지금"), 0),
+        ago(tr!("1개월 전"), 1),
+        ago(tr!("1년 전"), 12),
     ];
     all.into_iter().flatten().collect()
 }
@@ -618,14 +607,14 @@ fn notable(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     const ROW: f32 = 52.0;
     let mut list: Vec<&Notable> = cx.store.notable.iter().collect();
     list.sort_by_key(|n| n.symbol.country() == Country::Kr);
-    page::section(ui, tr!("눈여겨볼 종목", "Notable stocks"), |ui| {
+    page::section(ui, tr!("눈여겨볼 종목"), |ui| {
         if list.len() > FEW {
             let text = if state.has_all {
-                tr!("접기", "Show less")
+                tr!("접기")
             } else {
-                tr!("모두 보기", "See all")
+                tr!("모두 보기")
             };
-            let name = trf!("눈여겨볼 종목 {text}", "Notable stocks, {text}");
+            let name = trf!("눈여겨볼 종목 {text}");
             if more(ui, text, &name).clicked() {
                 state.has_all = !state.has_all;
             }
@@ -634,14 +623,8 @@ fn notable(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if list.is_empty() {
         // It can't be told whether there are none or they haven't been looked for.
         let text = match is_cut_off(cx.store) {
-            true => tr!(
-                "토스증권에 연결하지 못해 찾지 못했습니다.",
-                "Could not look for them without Toss Securities."
-            ),
-            false => tr!(
-                "아직 눈에 띄게 움직이는 종목이 없습니다.",
-                "No stock stands out yet."
-            ),
+            true => tr!("토스증권에 연결하지 못해 찾지 못했습니다."),
+            false => tr!("아직 눈에 띄게 움직이는 종목이 없습니다."),
         };
         page::empty(ui, text, None);
         return;
@@ -651,7 +634,7 @@ fn notable(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     ui.add_space(-2.0);
     for notable in list {
-        let name = trf!("{} 살펴보기", "View {}", notable.name);
+        let name = trf!("{} 살펴보기", notable.name);
         let reasons: Vec<&str> = notable.reasons.iter().map(|r| r.text.as_str()).collect();
         let reasons = reasons.join(" · ");
         let mut is_cut = false;
@@ -705,7 +688,7 @@ fn group(ui: &mut Ui, cx: &mut Cx, state: &mut State, group: &Group, height: f32
             dates.len() > 1 && dates.iter().all(|date| date.as_ref() == Some(first))
         });
     let about = match shared.as_deref().map(text::within) {
-        Some(date) => trf!("{date} 기준", "As of {date}"),
+        Some(date) => trf!("{date} 기준"),
         None if group.title == GROUPS[0][0].title => sessions(store),
         None => String::new(),
     };
@@ -744,8 +727,8 @@ fn sessions(store: &Store) -> String {
         let hours = store.hours.iter().find(|h| h.country == country)?;
         Some(session_name(hours.session))
     };
-    let america = of(Country::Us).map(|name| trf!("미국 {name}", "US {name}"));
-    let korea = of(Country::Kr).map(|name| trf!("국내 {name}", "Korea {name}"));
+    let america = of(Country::Us).map(|name| trf!("미국 {name}"));
+    let korea = of(Country::Kr).map(|name| trf!("국내 {name}"));
     let parts: Vec<String> = [america, korea].into_iter().flatten().collect();
     parts.join(" · ")
 }

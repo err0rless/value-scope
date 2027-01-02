@@ -91,7 +91,7 @@ fn is_negative(v: Option<Decimal>) -> bool {
 /// part of a sentence: `last 4 quarters`, `FY2025`.
 fn time(period: &str) -> String {
     match period.split_once('.') {
-        Some((year, _)) => trf!("{year}년", "FY{year}"),
+        Some((year, _)) => trf!("{year}년" as fiscal),
         None if is_english() => with_first(period, char::to_ascii_lowercase),
         None => period.into(),
     }
@@ -125,32 +125,32 @@ pub fn period_name(period: &str) -> String {
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
-            Per => tr!("PER", "P/E"),
-            Pbr => tr!("PBR", "P/B"),
-            Psr => tr!("PSR", "P/S"),
+            Per => tr!("PER"),
+            Pbr => tr!("PBR"),
+            Psr => tr!("PSR"),
             EvEbitda => "EV/EBITDA",
             Peg => "PEG",
-            CashYield => tr!("FCF 수익률", "FCF yield"),
-            GrossMargin => tr!("매출총이익률", "Gross margin"),
-            OperatingMargin => tr!("영업이익률", "Operating margin"),
-            NetMargin => tr!("순이익률", "Net margin"),
-            CashMargin => tr!("FCF 마진", "FCF margin"),
+            CashYield => tr!("FCF 수익률"),
+            GrossMargin => tr!("매출총이익률"),
+            OperatingMargin => tr!("영업이익률"),
+            NetMargin => tr!("순이익률"),
+            CashMargin => tr!("FCF 마진"),
             Roe => "ROE",
             Roa => "ROA",
             Roic => "ROIC",
-            DebtRatio => tr!("부채비율", "Liabilities/equity"),
-            CurrentRatio => tr!("유동비율", "Current ratio"),
-            NetDebt => tr!("순차입금/EBITDA", "Net debt/EBITDA"),
-            InterestCover => tr!("이자보상배율", "Interest coverage"),
-            Dividend => tr!("배당수익률", "Dividend yield"),
-            Payout => tr!("배당성향", "Payout ratio"),
-            Buyback => tr!("자사주 매입 수익률", "Buyback yield"),
-            ShareholderYield => tr!("주주환원 수익률", "Shareholder yield"),
-            ShareChange => tr!("주식 수 변화", "Share count change"),
-            MarketCap => tr!("시가총액", "Market cap"),
-            EnterpriseValue => tr!("기업가치(EV)", "Enterprise value (EV)"),
+            DebtRatio => tr!("부채비율"),
+            CurrentRatio => tr!("유동비율"),
+            NetDebt => tr!("순차입금/EBITDA"),
+            InterestCover => tr!("이자보상배율"),
+            Dividend => tr!("배당수익률"),
+            Payout => tr!("배당성향"),
+            Buyback => tr!("자사주 매입 수익률"),
+            ShareholderYield => tr!("주주환원 수익률"),
+            ShareChange => tr!("주식 수 변화"),
+            MarketCap => tr!("시가총액"),
+            EnterpriseValue => tr!("기업가치(EV)"),
             Ebitda => "EBITDA",
-            CashFlow => tr!("잉여현금흐름(FCF)", "Free cash flow (FCF)"),
+            CashFlow => tr!("잉여현금흐름(FCF)"),
             Eps => "EPS",
             Bps => "BPS",
         }
@@ -170,17 +170,14 @@ impl Kind {
                     format!("{time} {what}{subject} 0보다 작아서 계산하지 않습니다.")
                 }
             };
-            is_loss.then_some(Value::Word(tr!("적자", "Loss"), why))
+            is_loss.then_some(Value::Word(tr!("적자"), why))
         };
-        let net_loss = || loss(f.is_loss(), phrase("순이익", "net income"));
-        let no_ebitda = || loss(is_negative(latest.ebitda), phrase("EBITDA", "EBITDA"));
+        let net_loss = || loss(f.is_loss(), phrase!("순이익" as inline));
+        let no_ebitda = || loss(is_negative(latest.ebitda), phrase!("EBITDA"));
         let no_equity = || {
-            let why = tr!(
-                "부채가 자산보다 많아 자본이 0보다 작습니다. 그래서 계산하지 않습니다.",
-                "Not calculated, because liabilities exceed assets and equity is below zero."
-            );
+            let why = tr!("부채가 자산보다 많아 자본이 0보다 작습니다. 그래서 계산하지 않습니다.");
             let is_gone = f.equity.is_some_and(|v| v <= Decimal::ZERO);
-            is_gone.then(|| Value::Word(tr!("자본잠식", "Negative equity"), why.into()))
+            is_gone.then(|| Value::Word(tr!("자본잠식"), why.into()))
         };
         let (value, word) = match self {
             Per => (f.per, net_loss()),
@@ -203,7 +200,7 @@ impl Kind {
             NetDebt => (f.net_debt_to_ebitda(), no_ebitda()),
             InterestCover => match loss(
                 is_negative(latest.operating_income),
-                phrase("영업이익", "operating income"),
+                phrase!("영업이익" as inline),
             ) {
                 Some(word) => (None, Some(word)),
                 None => (f.interest_cover(), no_interest(f)),
@@ -304,14 +301,14 @@ impl Kind {
                 Value::Known(now) => Some(now),
                 Value::Word(..) | Value::Unknown => None,
             };
-            all.push((tr!("최근", "TTM").into(), now));
+            all.push((tr!("최근").into(), now));
         }
         all
     }
 
     pub fn about(self, f: &Fundamentals) -> About {
         let sum = |value: Option<Decimal>| {
-            value.map_or(tr!("알 수 없음", "unknown").into(), |v| {
+            value.map_or(tr!("알 수 없음" as inline).into(), |v| {
                 format::amount(f.currency, v)
             })
         };
@@ -321,267 +318,149 @@ impl Kind {
         let time = time(&latest.period);
 
         let cap: Source = (cap_name(), f.market_cap);
-        let revenue: Source = (tr!("매출", "revenue"), latest.revenue);
-        let gross: Source = (tr!("매출총이익", "gross profit"), latest.gross_profit);
-        let operating: Source = (tr!("영업이익", "operating income"), latest.operating_income);
-        let income: Source = (tr!("순이익", "net income"), latest.net_income);
-        let depreciation: Source = (tr!("감가상각비", "depreciation"), latest.depreciation);
+        let revenue: Source = (tr!("매출" as inline), latest.revenue);
+        let gross: Source = (tr!("매출총이익" as inline), latest.gross_profit);
+        let operating: Source = (tr!("영업이익" as inline), latest.operating_income);
+        let income: Source = (tr!("순이익" as inline), latest.net_income);
+        let depreciation: Source = (tr!("감가상각비" as inline), latest.depreciation);
         let ebitda: Source = ("EBITDA", latest.ebitda);
-        let cash_flow: Source = (tr!("잉여현금흐름", "free cash flow"), latest.free_cash_flow);
-        let equity: Source = (tr!("자본", "equity"), f.equity);
-        let debt: Source = (tr!("차입금", "debt"), f.debt);
-        let cash: Source = (tr!("현금", "cash"), f.cash);
+        let cash_flow: Source = (tr!("잉여현금흐름" as inline), latest.free_cash_flow);
+        let equity: Source = (tr!("자본" as inline), f.equity);
+        let debt: Source = (tr!("차입금" as inline), f.debt);
+        let cash: Source = (tr!("현금" as inline), f.cash);
 
         /// A word about a number of shares.
-        const SHARES: Phrase = phrase("주식 수", "share count");
+        const SHARES: Phrase = phrase!("주식 수" as inline);
         type Words = Vec<&'static str>;
         let (what, from, how, sources, words): (_, _, _, Vec<Source>, Words) = match self {
             Per => (
+                tr!("주가가 한 해 순이익의 몇 배인지 나타냅니다."),
+                trf!("{} ÷ {time} {}", say(cap), say(income)),
                 tr!(
-                    "주가가 한 해 순이익의 몇 배인지 나타냅니다.",
-                    "How many times a year of net income the market pays for the company."
-                ),
-                trf!("{} ÷ {time} {}", "{} ÷ {} ({time})", say(cap), say(income)),
-                tr!(
-                    "이익이 지금 그대로라면 그만큼의 햇수를 벌어야 시가총액과 같아집니다. 업종마다 보통 수준이 다릅니다.",
-                    "If profit stayed as it is now, it would take that many years to earn the market cap. What is normal differs by industry."
+                    "이익이 지금 그대로라면 그만큼의 햇수를 벌어야 시가총액과 같아집니다. 업종마다 보통 수준이 다릅니다."
                 ),
                 vec![cap, income],
                 vec![
-                    tr!("순이익", "net income"),
-                    tr!("PER", "P/E"),
-                    tr!("주당", "per share"),
-                    tr!("시가총액", "market cap"),
+                    tr!("순이익" as inline),
+                    tr!("PER"),
+                    tr!("주당"),
+                    tr!("시가총액" as inline),
                     SHARES.get(),
                 ],
             ),
             Pbr => (
-                tr!(
-                    "주가가 회사 순자산의 몇 배인지 나타냅니다.",
-                    "How many times its book value the market pays for the company."
-                ),
+                tr!("주가가 회사 순자산의 몇 배인지 나타냅니다."),
                 format!("{} ÷ {}", say(cap), say(equity)),
-                tr!(
-                    "1배면 시가총액과 장부에 적힌 순자산이 같습니다.",
-                    "At 1x, the market cap equals the equity in the books."
-                ),
+                tr!("1배면 시가총액과 장부에 적힌 순자산이 같습니다."),
                 vec![cap, equity],
                 vec![
-                    tr!("자본", "equity"),
-                    tr!("PBR", "P/B"),
-                    tr!("시가총액", "market cap"),
+                    tr!("자본" as inline),
+                    tr!("PBR"),
+                    tr!("시가총액" as inline),
                     SHARES.get(),
                 ],
             ),
             Psr => (
-                tr!(
-                    "주가가 한 해 매출의 몇 배인지 나타냅니다.",
-                    "How many times a year of revenue the market pays for the company."
-                ),
-                trf!("{} ÷ {time} {}", "{} ÷ {} ({time})", say(cap), say(revenue)),
-                tr!(
-                    "이익이 아직 적거나 없는 회사를 견줄 때 씁니다.",
-                    "Used to compare companies with little or no profit yet."
-                ),
+                tr!("주가가 한 해 매출의 몇 배인지 나타냅니다."),
+                trf!("{} ÷ {time} {}", say(cap), say(revenue)),
+                tr!("이익이 아직 적거나 없는 회사를 견줄 때 씁니다."),
                 vec![cap, revenue],
                 vec![
-                    tr!("매출", "revenue"),
-                    tr!("PSR", "P/S"),
-                    tr!("시가총액", "market cap"),
+                    tr!("매출" as inline),
+                    tr!("PSR"),
+                    tr!("시가총액" as inline),
                     SHARES.get(),
                 ],
             ),
             EvEbitda => (
-                tr!(
-                    "빚까지 더한 회사 값이 EBITDA의 몇 배인지 나타냅니다.",
-                    "The value of the company including its debt, as a multiple of EBITDA."
-                ),
+                tr!("빚까지 더한 회사 값이 EBITDA의 몇 배인지 나타냅니다."),
                 trf!(
                     "기업가치 {} ÷ {time} {}",
-                    "enterprise value {} ÷ {} ({time})",
                     sum(f.enterprise_value),
                     say(ebitda)
                 ),
-                tr!(
-                    "빚이나 감가상각 방식이 다른 회사끼리 견주기 좋습니다.",
-                    "Good for comparing companies that differ in debt or in how they depreciate assets."
-                ),
+                tr!("빚이나 감가상각 방식이 다른 회사끼리 견주기 좋습니다."),
                 vec![cap, debt, cash, ebitda],
-                vec![
-                    "EBITDA",
-                    tr!("감가상각", "depreciation"),
-                    tr!("차입금", "debt"),
-                    "EV",
-                ],
+                vec!["EBITDA", tr!("감가상각"), tr!("차입금" as inline), "EV"],
             ),
             Peg => (
-                tr!(
-                    "PER를 순이익이 늘어난 속도와 견준 값입니다.",
-                    "P/E measured against how fast net income has grown."
-                ),
-                tr!(
-                    "PER ÷ 지난 사업연도 순이익 증가율(%)",
-                    "P/E ÷ net income growth of the last fiscal year (%)"
-                )
-                .into(),
-                tr!(
-                    "순이익이 줄었거나 직전 해가 적자이면 계산하지 않습니다.",
-                    "Not calculated if net income fell or the year before was a loss."
-                ),
+                tr!("PER를 순이익이 늘어난 속도와 견준 값입니다."),
+                tr!("PER ÷ 지난 사업연도 순이익 증가율(%)").into(),
+                tr!("순이익이 줄었거나 직전 해가 적자이면 계산하지 않습니다."),
                 vec![cap, income],
                 vec!["PEG"],
             ),
             CashYield => (
+                tr!("지금 시가총액에 견준 한 해 잉여현금흐름(FCF)의 비율입니다."),
+                trf!("{time} {} ÷ {}", say(cash_flow), say(cap)),
                 tr!(
-                    "지금 시가총액에 견준 한 해 잉여현금흐름(FCF)의 비율입니다.",
-                    "A year of free cash flow (FCF) as a share of the current market cap."
-                ),
-                trf!(
-                    "{time} {} ÷ {}",
-                    "{} ÷ {} ({time})",
-                    say(cash_flow),
-                    say(cap)
-                ),
-                tr!(
-                    "영업으로 번 현금에서 설비투자를 뺀 돈으로 계산합니다. 투자가 몰린 해에는 낮거나 0보다 작습니다.",
-                    "FCF is operating cash flow minus capex. In years of heavy investment it is low or below zero."
+                    "영업으로 번 현금에서 설비투자를 뺀 돈으로 계산합니다. 투자가 몰린 해에는 낮거나 0보다 작습니다."
                 ),
                 vec![cash_flow, cap],
                 vec![
-                    tr!("현금흐름", "cash flow"),
-                    tr!("설비", "capex"),
-                    tr!("시가총액", "market cap"),
+                    tr!("현금흐름" as inline),
+                    tr!("설비"),
+                    tr!("시가총액" as inline),
                     SHARES.get(),
                 ],
             ),
             GrossMargin => (
+                tr!("매출에서 제품을 만들거나 사 온 비용만 뺀 이익의 비율입니다."),
+                trf!("{time} {} ÷ {}", say(gross), say(revenue)),
                 tr!(
-                    "매출에서 제품을 만들거나 사 온 비용만 뺀 이익의 비율입니다.",
-                    "The share of revenue left after only the cost of making or buying the products."
-                ),
-                trf!(
-                    "{time} {} ÷ {}",
-                    "{} ÷ {} ({time})",
-                    say(gross),
-                    say(revenue)
-                ),
-                tr!(
-                    "연구개발비와 판매비, 관리비는 아직 빼지 않았습니다. 이 이익을 따로 공시하지 않는 회사도 있습니다.",
-                    "R&D, selling and administrative costs aren't deducted yet. Some companies don't report this profit."
+                    "연구개발비와 판매비, 관리비는 아직 빼지 않았습니다. 이 이익을 따로 공시하지 않는 회사도 있습니다."
                 ),
                 vec![gross, revenue],
-                vec![tr!("매출총이익", "gross profit"), tr!("매출액", "revenue")],
+                vec![tr!("매출총이익" as inline), tr!("매출액")],
             ),
             OperatingMargin => (
-                tr!(
-                    "매출에서 본업으로 남긴 이익의 비율입니다.",
-                    "The share of revenue left as profit from the core business."
-                ),
-                trf!(
-                    "{time} {} ÷ {}",
-                    "{} ÷ {} ({time})",
-                    say(operating),
-                    say(revenue)
-                ),
-                tr!(
-                    "100원어치를 팔아 몇 원을 남겼는지와 같습니다.",
-                    "The same as how many cents were kept of each dollar of sales."
-                ),
+                tr!("매출에서 본업으로 남긴 이익의 비율입니다."),
+                trf!("{time} {} ÷ {}", say(operating), say(revenue)),
+                tr!("100원어치를 팔아 몇 원을 남겼는지와 같습니다."),
                 vec![operating, revenue],
-                vec![
-                    tr!("영업이익", "operating income"),
-                    tr!("매출액", "revenue"),
-                ],
+                vec![tr!("영업이익" as inline), tr!("매출액")],
             ),
             NetMargin => (
-                tr!(
-                    "모든 비용과 세금을 뺀 뒤 매출에서 남은 비율입니다.",
-                    "The share of revenue left after all costs and taxes."
-                ),
-                trf!(
-                    "{time} {} ÷ {}",
-                    "{} ÷ {} ({time})",
-                    say(income),
-                    say(revenue)
-                ),
-                tr!(
-                    "자산을 판 돈처럼 한 번뿐인 이익도 들어갑니다.",
-                    "One-off gains, such as from selling assets, are included."
-                ),
+                tr!("모든 비용과 세금을 뺀 뒤 매출에서 남은 비율입니다."),
+                trf!("{time} {} ÷ {}", say(income), say(revenue)),
+                tr!("자산을 판 돈처럼 한 번뿐인 이익도 들어갑니다."),
                 vec![income, revenue],
-                vec![tr!("순이익", "net income"), tr!("매출액", "revenue")],
+                vec![tr!("순이익" as inline), tr!("매출액")],
             ),
             CashMargin => (
+                tr!("매출에서 잉여현금흐름(FCF)으로 남은 비율입니다."),
+                trf!("{time} {} ÷ {}", say(cash_flow), say(revenue)),
                 tr!(
-                    "매출에서 잉여현금흐름(FCF)으로 남은 비율입니다.",
-                    "The share of revenue left as free cash flow (FCF)."
-                ),
-                trf!(
-                    "{time} {} ÷ {}",
-                    "{} ÷ {} ({time})",
-                    say(cash_flow),
-                    say(revenue)
-                ),
-                tr!(
-                    "장부의 이익이 아니라 실제로 남은 현금을 봅니다. 설비투자가 몰린 해에는 낮아집니다.",
-                    "It looks at cash that was really left, not at profit in the books. Heavy capex lowers it."
+                    "장부의 이익이 아니라 실제로 남은 현금을 봅니다. 설비투자가 몰린 해에는 낮아집니다."
                 ),
                 vec![cash_flow, revenue],
-                vec![
-                    tr!("현금흐름", "cash flow"),
-                    tr!("설비", "capex"),
-                    tr!("매출액", "revenue"),
-                ],
+                vec![tr!("현금흐름" as inline), tr!("설비"), tr!("매출액")],
             ),
             Roe => (
-                tr!(
-                    "주주의 몫인 자본으로 한 해에 얼마를 벌었는지 나타냅니다.",
-                    "What was earned in a year on equity, the owners' part of the company."
-                ),
-                trf!(
-                    "{time} {} ÷ {}",
-                    "{} ÷ {} ({time})",
-                    say(income),
-                    say(equity)
-                ),
-                tr!(
-                    "빚이 많아 자본이 작으면 높게 나올 수 있습니다.",
-                    "It can be high only because much debt leaves little equity."
-                ),
+                tr!("주주의 몫인 자본으로 한 해에 얼마를 벌었는지 나타냅니다."),
+                trf!("{time} {} ÷ {}", say(income), say(equity)),
+                tr!("빚이 많아 자본이 작으면 높게 나올 수 있습니다."),
                 vec![income, equity],
-                vec![tr!("순이익", "net income"), tr!("자본", "equity")],
+                vec![tr!("순이익" as inline), tr!("자본" as inline)],
             ),
             Roa => {
-                let assets = (tr!("자산", "assets"), f.assets);
+                let assets = (tr!("자산" as inline), f.assets);
                 (
-                    tr!(
-                        "빚으로 산 것까지 포함한 모든 자산으로 얼마를 벌었는지 나타냅니다.",
-                        "What was earned on all assets, including those bought with debt."
-                    ),
-                    trf!(
-                        "{time} {} ÷ {}",
-                        "{} ÷ {} ({time})",
-                        say(income),
-                        say(assets)
-                    ),
-                    tr!(
-                        "공장처럼 자산이 많이 드는 업종은 낮은 편입니다.",
-                        "It tends to be low in industries that need many assets, such as factories."
-                    ),
+                    tr!("빚으로 산 것까지 포함한 모든 자산으로 얼마를 벌었는지 나타냅니다."),
+                    trf!("{time} {} ÷ {}", say(income), say(assets)),
+                    tr!("공장처럼 자산이 많이 드는 업종은 낮은 편입니다."),
                     vec![income, assets],
-                    vec![tr!("순이익", "net income"), tr!("자산", "assets")],
+                    vec![tr!("순이익" as inline), tr!("자산" as inline)],
                 )
             }
             Roic => {
-                let taxes = (tr!("법인세", "income tax"), latest.taxes);
+                let taxes = (tr!("법인세" as inline), latest.taxes);
                 (
                     tr!(
-                        "주주와 채권자가 넣은 돈으로 본업이 세금을 내고 얼마를 벌었는지 나타냅니다.",
-                        "What the core business earned after tax on the money put in by owners and lenders."
+                        "주주와 채권자가 넣은 돈으로 본업이 세금을 내고 얼마를 벌었는지 나타냅니다."
                     ),
                     trf!(
                         "{time} ({} − {}) ÷ ({} + {} − {})",
-                        "({} − {}) ÷ ({} + {} − {}), {time}",
                         say(operating),
                         say(taxes),
                         say(equity),
@@ -589,316 +468,174 @@ impl Kind {
                         say(cash)
                     ),
                     tr!(
-                        "ROE와 달리 빚이 많다고 높아지지 않습니다. 현금에는 단기금융상품도 들어갑니다.",
-                        "Unlike ROE, it doesn't rise just because of more debt. Cash includes short-term investments."
+                        "ROE와 달리 빚이 많다고 높아지지 않습니다. 현금에는 단기금융상품도 들어갑니다."
                     ),
                     vec![operating, taxes, equity, debt, cash],
                     vec![
-                        tr!("영업이익", "operating income"),
-                        tr!("법인세", "tax"),
-                        tr!("차입금", "debt"),
+                        tr!("영업이익" as inline),
+                        tr!("법인세" as short),
+                        tr!("차입금" as inline),
                     ],
                 )
             }
             DebtRatio => {
-                let liabilities = (tr!("부채", "liabilities"), f.liabilities);
+                let liabilities = (tr!("부채" as inline), f.liabilities);
                 (
-                    tr!(
-                        "자본에 견준 부채의 크기입니다.",
-                        "How large liabilities are compared with equity."
-                    ),
+                    tr!("자본에 견준 부채의 크기입니다."),
                     format!("{} ÷ {}", say(liabilities), say(equity)),
-                    tr!(
-                        "100%면 남의 돈과 자기 돈이 같습니다. 은행이나 보험은 원래 높습니다.",
-                        "At 100%, others' money and the owners' money are equal. It is always high for banks and insurers."
-                    ),
+                    tr!("100%면 남의 돈과 자기 돈이 같습니다. 은행이나 보험은 원래 높습니다."),
                     vec![liabilities, equity],
-                    vec![tr!("부채", "liabilities"), tr!("자본", "equity")],
+                    vec![tr!("부채" as inline), tr!("자본" as inline)],
                 )
             }
             CurrentRatio => {
-                let assets = (tr!("유동자산", "current assets"), f.current_assets);
-                let liabilities = (
-                    tr!("유동부채", "current liabilities"),
-                    f.current_liabilities,
-                );
+                let assets = (tr!("유동자산" as inline), f.current_assets);
+                let liabilities = (tr!("유동부채" as inline), f.current_liabilities);
                 (
-                    tr!(
-                        "1년 안에 갚을 빚에 견준, 1년 안에 현금이 될 자산의 비율입니다.",
-                        "Assets that turn into cash within a year as a share of what is due within a year."
-                    ),
+                    tr!("1년 안에 갚을 빚에 견준, 1년 안에 현금이 될 자산의 비율입니다."),
                     format!("{} ÷ {}", say(assets), say(liabilities)),
-                    tr!(
-                        "100%보다 낮으면 1년 안에 갚을 돈이 더 많습니다.",
-                        "Below 100%, more is due within a year than comes in from these assets."
-                    ),
+                    tr!("100%보다 낮으면 1년 안에 갚을 돈이 더 많습니다."),
                     vec![assets, liabilities],
-                    vec![tr!("유동", "current")],
+                    vec![tr!("유동")],
                 )
             }
             NetDebt => (
+                tr!("현금으로 갚고 남는 빚이 EBITDA의 몇 배인지 나타냅니다."),
+                trf!("({} − {}) ÷ {time} {}", say(debt), say(cash), say(ebitda)),
                 tr!(
-                    "현금으로 갚고 남는 빚이 EBITDA의 몇 배인지 나타냅니다.",
-                    "Debt left after using all cash, as a multiple of EBITDA."
-                ),
-                trf!(
-                    "({} − {}) ÷ {time} {}",
-                    "({} − {}) ÷ {} ({time})",
-                    say(debt),
-                    say(cash),
-                    say(ebitda)
-                ),
-                tr!(
-                    "EBITDA를 모두 빚 갚는 데 쓴다면 걸리는 햇수와 같습니다. 현금에는 단기금융상품도 들어갑니다.",
-                    "The years it would take to repay it with all of EBITDA. Cash includes short-term investments."
+                    "EBITDA를 모두 빚 갚는 데 쓴다면 걸리는 햇수와 같습니다. 현금에는 단기금융상품도 들어갑니다."
                 ),
                 vec![debt, cash, ebitda],
-                vec![
-                    tr!("차입금", "debt"),
-                    "EBITDA",
-                    tr!("감가상각", "depreciation"),
-                ],
+                vec![tr!("차입금" as inline), "EBITDA", tr!("감가상각")],
             ),
             InterestCover => {
-                let interest = (tr!("이자비용", "interest expense"), latest.interest);
+                let interest = (tr!("이자비용" as inline), latest.interest);
                 (
-                    tr!(
-                        "본업으로 번 이익이 이자의 몇 배인지 나타냅니다.",
-                        "How many times operating income covers the interest."
-                    ),
-                    trf!(
-                        "{time} {} ÷ {}",
-                        "{} ÷ {} ({time})",
-                        say(operating),
-                        say(interest)
-                    ),
-                    tr!(
-                        "1배보다 작으면 본업의 이익만으로는 이자를 다 낼 수 없습니다.",
-                        "Below 1x, profit from the core business alone can't pay all the interest."
-                    ),
+                    tr!("본업으로 번 이익이 이자의 몇 배인지 나타냅니다."),
+                    trf!("{time} {} ÷ {}", say(operating), say(interest)),
+                    tr!("1배보다 작으면 본업의 이익만으로는 이자를 다 낼 수 없습니다."),
                     vec![operating, interest],
-                    vec![tr!("이자", "interest"), tr!("영업이익", "operating income")],
+                    vec![tr!("이자"), tr!("영업이익" as inline)],
                 )
             }
             Dividend => (
-                tr!(
-                    "지금 주가에 견준 한 해 배당의 비율입니다.",
-                    "A year of dividends as a share of the current price."
-                ),
-                trf!(
-                    "한 해 배당 ÷ 주가 {price}",
-                    "a year of dividends ÷ price {price}"
-                ),
-                tr!(
-                    "지난 배당으로 계산하며, 앞으로도 그만큼 준다는 뜻은 아닙니다.",
-                    "Based on past dividends. It doesn't mean that as much will be paid in the future."
-                ),
-                vec![(tr!("배당", "dividends"), latest.dividends)],
-                vec![tr!("배당", "dividend")],
+                tr!("지금 주가에 견준 한 해 배당의 비율입니다."),
+                trf!("한 해 배당 ÷ 주가 {price}"),
+                tr!("지난 배당으로 계산하며, 앞으로도 그만큼 준다는 뜻은 아닙니다."),
+                vec![(tr!("배당" as inline), latest.dividends)],
+                vec![tr!("배당" as one)],
             ),
             Payout => {
-                let dividends = (tr!("배당", "dividends"), latest.dividends);
+                let dividends = (tr!("배당" as inline), latest.dividends);
                 (
-                    tr!(
-                        "순이익 가운데 배당으로 준 비율입니다.",
-                        "The share of net income paid out as dividends."
-                    ),
-                    trf!(
-                        "{time} {} ÷ {}",
-                        "{} ÷ {} ({time})",
-                        say(dividends),
-                        say(income)
-                    ),
-                    tr!(
-                        "100%를 넘으면 그 기간에 번 돈보다 많이 나눠 준 것입니다.",
-                        "Above 100%, more was paid out than was earned in that time."
-                    ),
+                    tr!("순이익 가운데 배당으로 준 비율입니다."),
+                    trf!("{time} {} ÷ {}", say(dividends), say(income)),
+                    tr!("100%를 넘으면 그 기간에 번 돈보다 많이 나눠 준 것입니다."),
                     vec![dividends, income],
-                    vec![tr!("배당", "dividend"), tr!("순이익", "net income")],
+                    vec![tr!("배당" as one), tr!("순이익" as inline)],
                 )
             }
             Buyback => {
-                let buybacks = (tr!("자사주 매입", "buybacks"), latest.buybacks);
+                let buybacks = (tr!("자사주 매입" as inline), latest.buybacks);
                 (
-                    tr!(
-                        "지금 시가총액에 견준, 한 해 동안 사들인 자기 주식의 비율입니다.",
-                        "Own shares bought back in a year as a share of the current market cap."
-                    ),
-                    trf!(
-                        "{time} {} ÷ {}",
-                        "{} ÷ {} ({time})",
-                        say(buybacks),
-                        say(cap)
-                    ),
-                    tr!(
-                        "임직원에게 준 새 주식이 있으면 사들인 만큼 주식 수가 줄지는 않습니다.",
-                        "If staff were given new shares, the share count falls by less than was bought."
-                    ),
+                    tr!("지금 시가총액에 견준, 한 해 동안 사들인 자기 주식의 비율입니다."),
+                    trf!("{time} {} ÷ {}", say(buybacks), say(cap)),
+                    tr!("임직원에게 준 새 주식이 있으면 사들인 만큼 주식 수가 줄지는 않습니다."),
                     vec![buybacks, cap],
                     vec![
-                        tr!("자사주", "buyback"),
-                        tr!("자기주식", "treasury"),
-                        tr!("시가총액", "market cap"),
+                        tr!("자사주"),
+                        tr!("자기주식"),
+                        tr!("시가총액" as inline),
                         SHARES.get(),
                     ],
                 )
             }
             ShareholderYield => {
-                let dividends = (tr!("배당", "dividends"), latest.dividends);
-                let buybacks = (tr!("자사주 매입", "buybacks"), latest.buybacks);
+                let dividends = (tr!("배당" as inline), latest.dividends);
+                let buybacks = (tr!("자사주 매입" as inline), latest.buybacks);
                 (
-                    tr!(
-                        "지금 시가총액에 견준, 한 해 배당과 자사주 매입의 비율입니다.",
-                        "A year of dividends and buybacks as a share of the current market cap."
-                    ),
+                    tr!("지금 시가총액에 견준, 한 해 배당과 자사주 매입의 비율입니다."),
                     trf!(
                         "{time} ({} + {}) ÷ {}",
-                        "({} + {}) ÷ {} ({time})",
                         say(dividends),
                         say(buybacks),
                         say(cap)
                     ),
-                    tr!(
-                        "순이익에 견준 총주주환원율과는 다른 값입니다.",
-                        "Not the same as the total payout ratio, which is measured against net income."
-                    ),
+                    tr!("순이익에 견준 총주주환원율과는 다른 값입니다."),
                     vec![dividends, buybacks, cap],
                     vec![
-                        tr!("배당", "dividend"),
-                        tr!("자사주", "buyback"),
-                        tr!("자기주식", "treasury"),
-                        tr!("시가총액", "market cap"),
+                        tr!("배당" as one),
+                        tr!("자사주"),
+                        tr!("자기주식"),
+                        tr!("시가총액" as inline),
                         SHARES.get(),
                     ],
                 )
             }
             ShareChange => (
-                tr!(
-                    "발행 주식 수가 1년 전보다 얼마나 늘거나 줄었는지 나타냅니다.",
-                    "How much the number of shares has risen or fallen from a year ago."
-                ),
+                tr!("발행 주식 수가 1년 전보다 얼마나 늘거나 줄었는지 나타냅니다."),
                 shares_of(f),
-                tr!(
-                    "줄면 한 주의 몫이 커지고, 늘면 작아집니다. 액면분할은 빼고 견줍니다.",
-                    "Fewer shares make the part of each one larger, more make it smaller. Stock splits are left out."
-                ),
+                tr!("줄면 한 주의 몫이 커지고, 늘면 작아집니다. 액면분할은 빼고 견줍니다."),
                 Vec::new(),
                 Vec::new(),
             ),
             MarketCap => (
-                tr!(
-                    "모든 주식을 지금 주가로 친 값입니다.",
-                    "What all shares are worth at the current price."
-                ),
-                trf!(
-                    "주가 {price} × 발행 주식 수",
-                    "price {price} × number of shares"
-                ),
-                tr!(
-                    "회사의 크기를 견줄 때 씁니다.",
-                    "Used to compare the size of companies."
-                ),
+                tr!("모든 주식을 지금 주가로 친 값입니다."),
+                trf!("주가 {price} × 발행 주식 수"),
+                tr!("회사의 크기를 견줄 때 씁니다."),
                 vec![cap],
                 vec![
                     SHARES.get(),
-                    tr!("시가총액", "market cap"),
-                    tr!("우선주", "preferred"),
-                    tr!("종류별", "class"),
+                    tr!("시가총액" as inline),
+                    tr!("우선주"),
+                    tr!("종류별"),
                 ],
             ),
             EnterpriseValue => (
                 tr!(
-                    "회사를 통째로 산다고 할 때의 값입니다. 빚은 떠안고 현금은 얻으니 시가총액과 다릅니다.",
-                    "The price of buying the whole company. The buyer takes on the debt and gets the cash, so it differs from the market cap."
+                    "회사를 통째로 산다고 할 때의 값입니다. 빚은 떠안고 현금은 얻으니 시가총액과 다릅니다."
                 ),
                 format!("{} + {} − {}", say(cap), say(debt), say(cash)),
                 tr!(
-                    "현금이 빚보다 많으면 시가총액보다 작습니다. 현금에는 단기금융상품도 들어갑니다.",
-                    "With more cash than debt it is below the market cap. Cash includes short-term investments."
+                    "현금이 빚보다 많으면 시가총액보다 작습니다. 현금에는 단기금융상품도 들어갑니다."
                 ),
                 vec![cap, debt, cash],
-                vec![tr!("차입금", "debt"), "EV"],
+                vec![tr!("차입금" as inline), "EV"],
             ),
             Ebitda => (
-                tr!(
-                    "이자, 세금, 감가상각비를 빼기 전의 영업 이익입니다.",
-                    "Operating income before interest, taxes, depreciation and amortization."
-                ),
-                trf!(
-                    "{time} {} + {}",
-                    "{} + {} ({time})",
-                    say(operating),
-                    say(depreciation)
-                ),
-                tr!(
-                    "본업이 현금을 얼마나 버는지 어림잡을 때 씁니다.",
-                    "A rough measure of how much cash the core business earns."
-                ),
+                tr!("이자, 세금, 감가상각비를 빼기 전의 영업 이익입니다."),
+                trf!("{time} {} + {}", say(operating), say(depreciation)),
+                tr!("본업이 현금을 얼마나 버는지 어림잡을 때 씁니다."),
                 vec![operating, depreciation],
-                vec!["EBITDA", tr!("감가상각", "depreciation")],
+                vec!["EBITDA", tr!("감가상각")],
             ),
             CashFlow => {
                 let inflow = (
-                    tr!("영업활동 현금흐름", "operating cash flow"),
+                    tr!("영업활동 현금흐름" as inline),
                     latest.operating_cash_flow,
                 );
-                let invested = (tr!("설비투자", "capex"), latest.capital_expenditure);
+                let invested = (tr!("설비투자" as inline), latest.capital_expenditure);
                 (
-                    tr!(
-                        "영업으로 번 현금에서 설비투자를 빼고 남은 돈입니다.",
-                        "The cash left from operations after capex."
-                    ),
-                    trf!(
-                        "{time} {} − {}",
-                        "{} − {} ({time})",
-                        say(inflow),
-                        say(invested)
-                    ),
-                    tr!(
-                        "배당을 주거나 자사주를 사고, 빚을 갚는 데 쓸 수 있는 돈입니다.",
-                        "It can go to dividends, buybacks or paying off debt."
-                    ),
+                    tr!("영업으로 번 현금에서 설비투자를 빼고 남은 돈입니다."),
+                    trf!("{time} {} − {}", say(inflow), say(invested)),
+                    tr!("배당을 주거나 자사주를 사고, 빚을 갚는 데 쓸 수 있는 돈입니다."),
                     vec![inflow, invested],
-                    vec![tr!("현금흐름", "cash flow"), tr!("설비", "capex")],
+                    vec![tr!("현금흐름" as inline), tr!("설비")],
                 )
             }
             Eps => (
-                tr!(
-                    "주식 한 주가 벌어들인 순이익입니다.",
-                    "The net income earned by each share."
-                ),
-                trf!(
-                    "{time} {} ÷ 발행 주식 수",
-                    "{} ÷ number of shares ({time})",
-                    say(income)
-                ),
-                tr!(
-                    "주가를 이 값으로 나누면 PER입니다.",
-                    "The price divided by this is the P/E."
-                ),
+                tr!("주식 한 주가 벌어들인 순이익입니다."),
+                trf!("{time} {} ÷ 발행 주식 수", say(income)),
+                tr!("주가를 이 값으로 나누면 PER입니다."),
                 vec![income],
-                vec![
-                    tr!("순이익", "net income"),
-                    tr!("주당", "per share"),
-                    SHARES.get(),
-                ],
+                vec![tr!("순이익" as inline), tr!("주당"), SHARES.get()],
             ),
             Bps => (
-                tr!(
-                    "주식 한 주에 해당하는 순자산입니다.",
-                    "The book value that belongs to each share."
-                ),
-                trf!("{} ÷ 발행 주식 수", "{} ÷ number of shares", say(equity)),
-                tr!(
-                    "주가를 이 값으로 나누면 PBR입니다.",
-                    "The price divided by this is the P/B."
-                ),
+                tr!("주식 한 주에 해당하는 순자산입니다."),
+                trf!("{} ÷ 발행 주식 수", say(equity)),
+                tr!("주가를 이 값으로 나누면 PBR입니다."),
                 vec![equity],
-                vec![
-                    tr!("자본", "equity"),
-                    tr!("주당", "per share"),
-                    SHARES.get(),
-                ],
+                vec![tr!("자본" as inline), tr!("주당"), SHARES.get()],
             ),
         };
         About {
@@ -931,11 +668,9 @@ impl Kind {
         let is_cap = |name: Option<&&str>| name.is_some_and(|name| *name == cap_name());
         match missing.as_slice() {
             // It isn't published, but made from the price.
-            all if is_cap(all.first()) || is_cap(all.last()) => tr!(
-                "발행 주식 수를 알 수 없어 시가총액을 계산하지 못했습니다.",
-                "The number of shares is unknown, so the market cap can't be calculated."
-            )
-            .into(),
+            all if is_cap(all.first()) || is_cap(all.last()) => {
+                tr!("발행 주식 수를 알 수 없어 시가총액을 계산하지 못했습니다.").into()
+            }
             [_, ..] if is_english() => {
                 let all = missing.join(", ");
                 format!("Can't be calculated. Not found in the filings: {all}.")
@@ -945,28 +680,20 @@ impl Kind {
                 let all = missing.join(", ");
                 format!("{all}{object} 공시에서 찾지 못해 계산하지 못했습니다.")
             }
-            [] if self == Peg => tr!(
-                "지난 사업연도의 순이익이 그 앞 해보다 늘지 않았습니다.",
-                "Net income of the last fiscal year didn't grow from the year before."
-            )
-            .into(),
-            [] if self == ShareChange => tr!(
-                "1년 전의 발행 주식 수를 알 수 없어 계산하지 못했습니다.",
-                "Can't be calculated, as the number of shares a year ago is unknown."
-            )
-            .into(),
-            [] => tr!(
-                "공시된 재무제표에서 이 값을 찾지 못했습니다.",
-                "Not found in the company's financial statements."
-            )
-            .into(),
+            [] if self == Peg => {
+                tr!("지난 사업연도의 순이익이 그 앞 해보다 늘지 않았습니다.").into()
+            }
+            [] if self == ShareChange => {
+                tr!("1년 전의 발행 주식 수를 알 수 없어 계산하지 못했습니다.").into()
+            }
+            [] => tr!("공시된 재무제표에서 이 값을 찾지 못했습니다.").into(),
         }
     }
 }
 
 /// As a part of a formula.
 fn cap_name() -> &'static str {
-    tr!("시가총액", "market cap")
+    tr!("시가총액" as inline)
 }
 
 /// Whether a note is about that. An abbreviation in capitals is nothing else: `EV` isn't in
@@ -982,13 +709,7 @@ fn is_named(note: &str, word: &str) -> bool {
 fn net_cash(f: &Fundamentals) -> Value {
     let more = f.net_debt().unwrap_or_default().abs();
     let more = format::amount(f.currency, more);
-    Value::Word(
-        tr!("순현금", "Net cash"),
-        trf!(
-            "현금이 차입금보다 {more} 많습니다.",
-            "There is {more} more cash than debt."
-        ),
-    )
+    Value::Word(tr!("순현금"), trf!("현금이 차입금보다 {more} 많습니다."))
 }
 
 fn no_interest(f: &Fundamentals) -> Option<Value> {
@@ -996,7 +717,7 @@ fn no_interest(f: &Fundamentals) -> Option<Value> {
     let is_none = f.latest.interest.is_some_and(|v| v.is_zero());
     is_none.then(|| {
         Value::Word(
-            tr!("이자 없음", "No interest"),
+            tr!("이자 없음"),
             match is_english() {
                 true => format!("No interest was paid {}.", within(&time)),
                 false => format!("{time}에 낸 이자가 없습니다."),
@@ -1008,13 +729,11 @@ fn no_interest(f: &Fundamentals) -> Option<Value> {
 /// The numbers of shares that are compared, in the same way as the change between them.
 fn shares_of(f: &Fundamentals) -> String {
     let count = |basis: &Basis| {
-        let count = basis
-            .shares
-            .map(|v| trf!("{}주", "{} shares", format::count(v)));
+        let count = basis.shares.map(|v| trf!("{}주", format::count(v)));
         let when = period_name(&basis.end.format("%Y.%m").to_string());
         format!(
             "{when} {}",
-            count.unwrap_or(tr!("알 수 없음", "unknown").into())
+            count.unwrap_or(tr!("알 수 없음" as inline).into())
         )
     };
     let pair = f.history.last().and_then(|last| {
@@ -1023,11 +742,7 @@ fn shares_of(f: &Fundamentals) -> String {
     });
     match pair {
         Some((before, last)) => format!("{} → {}", count(before), count(last)),
-        None => tr!(
-            "1년 전과 지금의 발행 주식 수",
-            "number of shares a year ago and now"
-        )
-        .into(),
+        None => tr!("1년 전과 지금의 발행 주식 수").into(),
     }
 }
 
@@ -1040,15 +755,15 @@ pub struct Growth {
 
 pub const GROWTH: [Growth; 3] = [
     Growth {
-        name: phrase("매출", "Revenue"),
+        name: phrase!("매출"),
         part: |f| f.revenue,
     },
     Growth {
-        name: phrase("영업이익", "Operating income"),
+        name: phrase!("영업이익"),
         part: |f| f.operating_income,
     },
     Growth {
-        name: phrase("순이익", "Net income"),
+        name: phrase!("순이익"),
         part: |f| f.net_income,
     },
 ];
@@ -1087,9 +802,9 @@ impl Step {
     pub fn text(&self) -> Option<String> {
         let is_loss = |v: Decimal| v < Decimal::ZERO;
         let word = match (is_loss(self.before?), is_loss(self.now?)) {
-            (true, true) => Some(tr!("적자 지속", "Still loss")),
-            (true, false) => Some(tr!("흑자 전환", "To profit")),
-            (false, true) => Some(tr!("적자 전환", "To loss")),
+            (true, true) => Some(tr!("적자 지속")),
+            (true, false) => Some(tr!("흑자 전환")),
+            (false, true) => Some(tr!("적자 전환")),
             (false, false) => None,
         };
         match word {

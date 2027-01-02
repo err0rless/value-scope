@@ -276,7 +276,7 @@ impl Chart {
         let id = ui.id().with("chart");
         let response = ui.interact(plot, id, Sense::click_and_drag());
         response.widget_info(|| {
-            let text = trf!("{} 차트", "{} chart", subject.symbol);
+            let text = trf!("{} 차트", subject.symbol);
             WidgetInfo::labeled(WidgetType::Other, true, text)
         });
         let count = subject.candles.len();
@@ -645,7 +645,7 @@ impl Drawing<'_> {
                 let text = if before.year() == at.year() {
                     format::month(at.month())
                 } else {
-                    trf!("{}년", "{}", at.year())
+                    trf!("{}년", at.year())
                 };
                 at.month0().is_multiple_of(months).then_some(text)
             }
@@ -856,8 +856,8 @@ impl Drawing<'_> {
         }
         let area = self.prices();
         for (name, index, price, way) in [
-            (tr!("최고", "High"), high, bars[high].high, -1.0),
-            (tr!("최저", "Low"), low, bars[low].low, 1.0),
+            (tr!("최고"), high, bars[high].high, -1.0),
+            (tr!("최저"), low, bars[low].low, 1.0),
         ] {
             let ui = self.ui;
             let quiet = || theme::regular(12.5);
@@ -1027,7 +1027,7 @@ impl Drawing<'_> {
         let text = texts.join("\n");
         response
             .clone()
-            .on_hover_text_at_pointer(trf!("공시·공지\n{text}", "Filings and notices\n{text}"));
+            .on_hover_text_at_pointer(trf!("공시·공지\n{text}"));
     }
 
     /// The numbers of the candle at the pointer, above the chart.
@@ -1042,10 +1042,10 @@ impl Drawing<'_> {
         let quiet = theme::muted();
         let small = || theme::regular(SMALL);
         for (name, value) in [
-            (tr!("시", "O"), bar.open),
-            (tr!("고", "H"), bar.high),
-            (tr!("저", "L"), bar.low),
-            (tr!("종", "C"), bar.close),
+            (tr!("시"), bar.open),
+            (tr!("고"), bar.high),
+            (tr!("저"), bar.low),
+            (tr!("종"), bar.close),
         ] {
             let end = text::paint(ui, pos2(x, y), Align2::LEFT_CENTER, name, small(), quiet);
             let at = pos2(end.right() + 4.0, y);
@@ -1066,7 +1066,7 @@ impl Drawing<'_> {
             x = end.right() + 14.0;
         }
         let volume = Decimal::from_f64_retain(bar.volume).unwrap_or_default();
-        let text = trf!("거래량 {}", "Volume {}", format::count(volume));
+        let text = trf!("거래량 {}", format::count(volume));
         if x + 90.0 < rect.right() {
             text::paint_number(ui, pos2(x, y), Align2::LEFT_CENTER, &text, small(), quiet);
         }

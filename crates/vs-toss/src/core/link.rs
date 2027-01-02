@@ -12,14 +12,9 @@ use crate::limiter::Group;
 use crate::socket::{News, Socket, Topics};
 use crate::{vault, wire};
 
-const ANOTHER: Phrase = phrase(
-    "ValueScope가 이미 실행 중입니다. 먼저 연 창을 사용해 주세요.",
-    "ValueScope is already running. Use the window that was opened first.",
-);
-const BUSY: Phrase = phrase(
-    "토스증권으로 보낸 주문을 아직 처리하고 있습니다. 잠시 후 다시 시도해 주세요.",
-    "Orders sent to Toss Securities are still being processed. Try again in a moment.",
-);
+const ANOTHER: Phrase = phrase!("ValueScope가 이미 실행 중입니다. 먼저 연 창을 사용해 주세요.",);
+const BUSY: Phrase =
+    phrase!("토스증권으로 보낸 주문을 아직 처리하고 있습니다. 잠시 후 다시 시도해 주세요.",);
 /// Seconds between attempts to connect again.
 const PAUSES: [u32; 4] = [5, 10, 30, 60];
 /// As only the user can allow an address, asking often is of no use.
@@ -55,10 +50,7 @@ impl Core {
         let addresses = self.setup.addresses.clone();
         let client = addresses.and_then(|a| Client::new(a, keys, self.setup.pace.clone()));
         let Some(client) = client else {
-            let why = tr!(
-                "이 프로그램은 토스증권에 연결하지 않습니다.",
-                "This program doesn't connect to Toss Securities."
-            );
+            let why = tr!("이 프로그램은 토스증권에 연결하지 않습니다.");
             return self.set_link(Link::Failed(why.into()));
         };
         self.client = Some(Arc::new(client));
@@ -130,16 +122,13 @@ impl Core {
     }
 
     pub(super) fn try_keys(&mut self, id: &Secret, secret: &Secret) {
-        const TITLE: Phrase = phrase("키를 저장하지 않음", "Key not saved");
+        const TITLE: Phrase = phrase!("키를 저장하지 않음");
         if let Some(why) = self.hindrance() {
             return self.problem(&TITLE, why);
         }
         let keys = Keys::new(id, secret);
         if !keys.is_plausible() {
-            let why = tr!(
-                "client_id와 client_secret을 빠짐없이 붙여 넣어 주세요.",
-                "Paste client_id and client_secret in full."
-            );
+            let why = tr!("client_id와 client_secret을 빠짐없이 붙여 넣어 주세요.");
             return self.problem(&TITLE, why);
         }
         // They may belong to another account.
@@ -151,18 +140,18 @@ impl Core {
 
     pub(super) fn forget_keys(&mut self) {
         if let Some(why) = self.hindrance() {
-            return self.problem(tr!("키를 삭제하지 않음", "Key not deleted"), why);
+            return self.problem(tr!("키를 삭제하지 않음"), why);
         }
         if let Err(why) = vault::delete(&self.setup.vault) {
-            return self.problem(tr!("키를 삭제하지 못함", "Couldn't delete the key"), &why);
+            return self.problem(tr!("키를 삭제하지 못함"), &why);
         }
         self.trial = None;
         let orders = self.journal.open_orders(self.now()).count();
         let rules = self.kept.iter().filter(|k| k.is_open()).count();
         self.enter_samples(Link::Missing);
         let left = [
-            (tr!("미체결 주문", "open orders:"), orders, tr!("건", "")),
-            (tr!("규칙", "rules:"), rules, tr!("개", "")),
+            (tr!("미체결 주문" as count), orders, tr!("건" as count)),
+            (tr!("규칙" as count), rules, tr!("개" as count)),
         ];
         let left = left.iter().filter(|(_, count, _)| *count > 0);
         let left: Vec<String> = left
@@ -172,28 +161,20 @@ impl Core {
             let text = trf!(
                 "{}. 키를 삭제해도 토스증권에서 계속 작동합니다. 멈추려면 토스증권 앱에서 취소해 \
                  주세요.",
-                "{}. Deleting the key doesn't stop them: they go on at Toss Securities. To stop \
-                 them, cancel them in the Toss Securities app.",
                 left.join(", ")
             );
-            self.problem(tr!("실거래가 남아 있음", "Live trades remain"), &text);
+            self.problem(tr!("실거래가 남아 있음"), &text);
         }
     }
 
     pub(super) fn reconnect(&mut self) {
-        const TITLE: Phrase = phrase("다시 연결하지 않음", "Not reconnected");
+        const TITLE: Phrase = phrase!("다시 연결하지 않음");
         if let Some(why) = self.hindrance() {
             return self.problem(&TITLE, why);
         }
         match self.trial.clone().or_else(|| self.stored()) {
             Some(keys) => self.connect(keys),
-            None => self.problem(
-                &TITLE,
-                tr!(
-                    "설정에서 토스증권 키를 먼저 입력해 주세요.",
-                    "Enter the Toss Securities key in Settings first."
-                ),
-            ),
+            None => self.problem(&TITLE, tr!("설정에서 토스증권 키를 먼저 입력해 주세요.")),
         }
     }
 
@@ -213,11 +194,8 @@ impl Core {
         if let Some(keys) = self.trial.take()
             && let Err(why) = vault::set(&self.setup.vault, &keys.joined())
         {
-            let text = trf!(
-                "{why} 앱을 다시 열면 키를 다시 입력해야 합니다.",
-                "{why} The key has to be entered again when the app is reopened."
-            );
-            self.problem(tr!("키를 저장하지 못함", "Couldn't save the key"), &text);
+            let text = trf!("{why} 앱을 다시 열면 키를 다시 입력해야 합니다.");
+            self.problem(tr!("키를 저장하지 못함"), &text);
         }
         if self.is_sample {
             self.enter_live();
@@ -242,7 +220,7 @@ impl Core {
             let stored = self.stored();
             if stored.is_some() || failure.is_lasting() {
                 self.trial = None;
-                self.problem(tr!("키를 저장하지 않음", "Key not saved"), &text);
+                self.problem(tr!("키를 저장하지 않음"), &text);
                 return match stored {
                     Some(keys) => self.connect(keys),
                     None => {
@@ -252,11 +230,8 @@ impl Core {
                 };
             }
             if self.phase == Phase::Connecting {
-                let text = trf!(
-                    "{text} 연결되면 키를 저장합니다.",
-                    "{text} The key is saved once it connects."
-                );
-                self.problem(tr!("아직 연결하지 못함", "Not connected yet"), &text);
+                let text = trf!("{text} 연결되면 키를 저장합니다.");
+                self.problem(tr!("아직 연결하지 못함"), &text);
             }
         }
         self.phase = Phase::Down;
@@ -269,12 +244,8 @@ impl Core {
             self.socket = None;
             if self.mode == TradeMode::Live {
                 self.go_paper();
-                let text = tr!(
-                    "토스증권 연결이 끊겨 모의투자로 전환했습니다.",
-                    "The connection to Toss Securities was lost, so the app switched to \
-                     paper trading."
-                );
-                self.problem(tr!("실거래 모드 꺼짐", "Live mode is off"), text);
+                let text = tr!("토스증권 연결이 끊겨 모의투자로 전환했습니다.");
+                self.problem(tr!("실거래 모드 꺼짐"), text);
             }
             return;
         }
@@ -299,11 +270,9 @@ impl Core {
         if accounts.is_empty() {
             let text = tr!(
                 "연결되었지만 사용할 수 있는 계좌가 없습니다. 토스증권 앱에서 종합매매 \
-                        계좌를 확인해 주세요.",
-                "Connected, but there is no usable account. Check your brokerage account \
-                 in the Toss Securities app."
+                        계좌를 확인해 주세요."
             );
-            self.problem(tr!("계좌 없음", "No account"), text);
+            self.problem(tr!("계좌 없음"), text);
         }
         let is_known = |id: &i64| accounts.iter().any(|a| a.id == *id);
         let usual = accounts.iter().find(|a| a.kind == wire::BROKERAGE.get());
@@ -321,7 +290,7 @@ impl Core {
     }
 
     pub(super) fn select_account(&mut self, id: i64) {
-        const TITLE: Phrase = phrase("계좌를 바꾸지 않음", "Account not changed");
+        const TITLE: Phrase = phrase!("계좌를 바꾸지 않음");
         if self.account == Some(id) {
             return;
         }
@@ -329,13 +298,7 @@ impl Core {
             return self.problem(&TITLE, why);
         }
         if !self.accounts.iter().any(|a| a.id == id) {
-            return self.problem(
-                &TITLE,
-                tr!(
-                    "없는 계좌입니다. 다시 연결해 주세요.",
-                    "There is no such account. Connect again."
-                ),
-            );
+            return self.problem(&TITLE, tr!("없는 계좌입니다. 다시 연결해 주세요."));
         }
         self.settings.account = Some(id);
         self.save_settings();
@@ -348,11 +311,8 @@ impl Core {
         if self.mode == TradeMode::Live {
             self.go_paper();
             self.inform(
-                tr!("실거래 모드 꺼짐", "Live mode is off"),
-                tr!(
-                    "계좌가 바뀌어 모의투자로 전환했습니다.",
-                    "The account changed, so the app switched to paper trading."
-                ),
+                tr!("실거래 모드 꺼짐"),
+                tr!("계좌가 바뀌어 모의투자로 전환했습니다."),
             );
         }
         self.desk.void();

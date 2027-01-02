@@ -57,11 +57,11 @@ impl AiEffort {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Low => tr!("낮음", "Low"),
-            Self::Medium => tr!("보통", "Medium"),
-            Self::High => tr!("높음", "High"),
-            Self::Xhigh => tr!("매우 높음", "Very high"),
-            Self::Max => tr!("최대", "Max"),
+            Self::Low => tr!("낮음"),
+            Self::Medium => tr!("보통"),
+            Self::High => tr!("높음"),
+            Self::Xhigh => tr!("매우 높음"),
+            Self::Max => tr!("최대"),
         }
     }
 

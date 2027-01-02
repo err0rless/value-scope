@@ -68,10 +68,7 @@ pub struct Verdict {
 pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
     let mut verdict = Verdict::default();
     let Some(listing) = facts.listing else {
-        let text = tr!(
-            "종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-            "Couldn't check the stock. Try again in a moment."
-        );
+        let text = tr!("종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
         verdict.blocks.push(text.into());
         return verdict;
     };
@@ -85,14 +82,9 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
         }
     };
     if listing.is_delisted {
-        verdict
-            .blocks
-            .push(tr!("상장폐지된 종목입니다.", "This stock is delisted.").into());
+        verdict.blocks.push(tr!("상장폐지된 종목입니다.").into());
     } else if listing.is_halted {
-        let text = tr!(
-            "거래가 정지된 종목입니다.",
-            "Trading in this stock is halted."
-        );
+        let text = tr!("거래가 정지된 종목입니다.");
         verdict.blocks.push(text.into());
     }
     let scale = Scale {
@@ -109,10 +101,7 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
     hours_of(draft, is_parts, facts, &mut verdict);
 
     let Some(price) = estimate(draft, facts) else {
-        let text = tr!(
-            "현재가를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-            "Couldn't check the current price. Try again in a moment."
-        );
+        let text = tr!("현재가를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
         verdict.blocks.push(text.into());
         return verdict;
     };
@@ -122,10 +111,7 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
         OrderSize::Amount(amount) => amount,
     };
     if is_rough {
-        let text = tr!(
-            "시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.",
-            "A market order may be filled for a different amount than shown."
-        );
+        let text = tr!("시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.");
         verdict.warnings.push(text.into());
     }
     let taken = match draft.side {
@@ -134,10 +120,7 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
     };
     verdict.fee = taken.map(|share| fee(verdict.amount, share, currency));
     if is_live && draft.side == Side::Sell {
-        let text = tr!(
-            "표시된 수수료에는 매도할 때 내는 세금과 제비용이 들어 있지 않습니다.",
-            "The fee shown doesn't include the taxes and charges for selling."
-        );
+        let text = tr!("표시된 수수료에는 매도할 때 내는 세금과 제비용이 들어 있지 않습니다.");
         verdict.warnings.push(text.into());
     }
     enough(draft, currency, facts, &mut verdict);
@@ -147,26 +130,16 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
     verdict.won = rate.map(|rate| verdict.amount.saturating_mul(rate * margin).ceil());
     match verdict.won {
         None if is_live => verdict.blocks.push(
-            tr!(
-                "현재 환율을 확인하지 못해 한도를 계산할 수 없습니다. 잠시 후 다시 시도해 주세요.",
-                "Couldn't check the exchange rate, so the limits can't be calculated. \
-                 Try again in a moment."
-            )
-            .into(),
+            tr!("현재 환율을 확인하지 못해 한도를 계산할 수 없습니다. 잠시 후 다시 시도해 주세요.")
+                .into(),
         ),
         Some(won) if won > TOO_LARGE => {
-            let text = tr!(
-                "한 번에 30억 원까지만 주문할 수 있습니다.",
-                "One order can be for ₩3 billion at most."
-            );
+            let text = tr!("한 번에 30억 원까지만 주문할 수 있습니다.");
             verdict.blocks.push(text.into());
         }
         Some(won) if won >= LARGE => {
             verdict.is_large = true;
-            let text = tr!(
-                "1억 원 이상 주문입니다. 금액을 다시 확인해 주세요.",
-                "This order is for ₩100 million or more. Check the amount again."
-            );
+            let text = tr!("1억 원 이상 주문입니다. 금액을 다시 확인해 주세요.");
             verdict.warnings.push(text.into());
         }
         _ => {}
@@ -174,18 +147,14 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
     if facts.has_unknown {
         let text = tr!(
             "이 종목에 접수 여부를 확인하지 못한 주문이 있습니다. 토스증권 앱에서 주문 \
-                    내역을 먼저 확인해 주세요.",
-            "It is unknown whether an earlier order for this stock was accepted. Check \
-             the order history in the Toss Securities app first."
+                    내역을 먼저 확인해 주세요."
         );
         verdict.blocks.push(text.into());
     }
     if facts.has_opposite {
         let text = tr!(
             "같은 종목에 반대 방향의 미체결 주문이 있습니다. 취소하거나 체결된 뒤 \
-                    주문해 주세요.",
-            "There is an open order on the opposite side for this stock. Order once it \
-             is canceled or filled."
+                    주문해 주세요."
         );
         verdict.blocks.push(text.into());
     }
@@ -196,22 +165,10 @@ pub fn judge(draft: &OrderDraft, is_live: bool, facts: &Facts) -> Verdict {
 /// What to know about the stock itself. That nobody can say so is worth knowing, too.
 pub fn noticed(notices: Option<&[Filing]>) -> Option<String> {
     let Some(notices) = notices else {
-        return Some(
-            tr!(
-                "이 종목의 투자 유의 사항을 확인하지 못했습니다.",
-                "Couldn't check the investment notices of this stock."
-            )
-            .into(),
-        );
+        return Some(tr!("이 종목의 투자 유의 사항을 확인하지 못했습니다.").into());
     };
     let titles: Vec<&str> = notices.iter().map(|n| n.title.as_str()).collect();
-    (!titles.is_empty()).then(|| {
-        trf!(
-            "투자 유의 사항: {}",
-            "Investment notices: {}",
-            titles.join(", ")
-        )
-    })
+    (!titles.is_empty()).then(|| trf!("투자 유의 사항: {}", titles.join(", ")))
 }
 
 /// Whether it is for an amount or for a part of a share.
@@ -219,55 +176,39 @@ fn size(draft: &OrderDraft) -> Result<bool, String> {
     let is_us = draft.symbol.country() == Country::Us;
     let is_market = draft.price == OrderPrice::Market;
     let (value, name) = match draft.size {
-        OrderSize::Shares(shares) => (shares, tr!("수량", "number of shares")),
-        OrderSize::Amount(amount) => (amount, tr!("금액", "amount")),
+        OrderSize::Shares(shares) => (shares, tr!("수량" as inline)),
+        OrderSize::Amount(amount) => (amount, tr!("금액" as inline)),
     };
     if value <= Decimal::ZERO {
-        return Err(trf!("{name}을 입력해 주세요.", "Enter the {name}."));
+        return Err(trf!("{name}을 입력해 주세요."));
     }
     if value > LARGEST {
-        return Err(trf!("{name}이 너무 큽니다.", "The {name} is too large."));
+        return Err(trf!("{name}이 너무 큽니다."));
     }
     let places = value.normalize().scale();
     match draft.size {
-        OrderSize::Amount(_) if !is_us || !is_market => Err(tr!(
-            "금액 주문은 미국 주식 시장가에만 쓸 수 있습니다.",
-            "Orders for an amount can only be market orders for US stocks."
-        )
-        .into()),
+        OrderSize::Amount(_) if !is_us || !is_market => {
+            Err(tr!("금액 주문은 미국 주식 시장가에만 쓸 수 있습니다.").into())
+        }
         // The documents contradict each other about sales by amount.
-        OrderSize::Amount(_) if draft.side == Side::Sell => Err(tr!(
-            "금액으로는 살 수만 있습니다. 팔 때는 수량을 입력해 주세요.",
-            "Only buying works by amount. To sell, enter the number of shares."
-        )
-        .into()),
-        OrderSize::Amount(_) if places > 2 => Err(tr!(
-            "금액은 센트 단위까지 입력해 주세요.",
-            "Enter the amount with 2 decimal places at most."
-        )
-        .into()),
+        OrderSize::Amount(_) if draft.side == Side::Sell => {
+            Err(tr!("금액으로는 살 수만 있습니다. 팔 때는 수량을 입력해 주세요.").into())
+        }
+        OrderSize::Amount(_) if places > 2 => {
+            Err(tr!("금액은 센트 단위까지 입력해 주세요.").into())
+        }
         OrderSize::Amount(_) => Ok(true),
         OrderSize::Shares(_) if places == 0 => Ok(false),
-        OrderSize::Shares(_) if !is_us => Err(tr!(
-            "국내 주식은 1주 단위로 주문해 주세요.",
-            "Korean stocks can only be ordered in whole shares."
-        )
-        .into()),
-        OrderSize::Shares(_) if draft.side == Side::Buy => Err(tr!(
-            "소수점으로 사려면 수량 대신 금액으로 주문해 주세요.",
-            "To buy part of a share, order by amount instead of shares."
-        )
-        .into()),
-        OrderSize::Shares(_) if !is_market => Err(tr!(
-            "소수점 수량은 시장가로만 팔 수 있습니다.",
-            "Parts of a share can only be sold with a market order."
-        )
-        .into()),
-        OrderSize::Shares(_) if places > 6 => Err(tr!(
-            "수량은 소수점 6자리까지 입력해 주세요.",
-            "Enter the number of shares with 6 decimal places at most."
-        )
-        .into()),
+        OrderSize::Shares(_) if !is_us => Err(tr!("국내 주식은 1주 단위로 주문해 주세요.").into()),
+        OrderSize::Shares(_) if draft.side == Side::Buy => {
+            Err(tr!("소수점으로 사려면 수량 대신 금액으로 주문해 주세요.").into())
+        }
+        OrderSize::Shares(_) if !is_market => {
+            Err(tr!("소수점 수량은 시장가로만 팔 수 있습니다.").into())
+        }
+        OrderSize::Shares(_) if places > 6 => {
+            Err(tr!("수량은 소수점 6자리까지 입력해 주세요.").into())
+        }
         OrderSize::Shares(_) => Ok(true),
     }
 }
@@ -280,10 +221,10 @@ pub fn bad_price(
     (highest, lowest): (Option<Decimal>, Option<Decimal>),
 ) -> Option<String> {
     if price <= Decimal::ZERO {
-        return Some(tr!("가격을 입력해 주세요.", "Enter a price.").into());
+        return Some(tr!("가격을 입력해 주세요.").into());
     }
     if price > LARGEST {
-        return Some(tr!("가격이 너무 큽니다.", "The price is too large.").into());
+        return Some(tr!("가격이 너무 큽니다.").into());
     }
     if !scale.accepts(price) {
         let (below, above) = scale.around(price);
@@ -294,24 +235,15 @@ pub fn bad_price(
             .collect();
         return Some(trf!(
             "호가 단위({})에 맞지 않는 가격입니다. 가까운 가격: {}",
-            "The price doesn't fit the tick size ({}). Nearest prices: {}",
             grouped(scale.tick(price)),
             near.join(", ")
         ));
     }
     if let Some(highest) = highest.filter(|h| price > *h) {
-        return Some(trf!(
-            "상한가 {}보다 높습니다.",
-            "The price is above today's upper limit {}.",
-            money(highest, currency)
-        ));
+        return Some(trf!("상한가 {}보다 높습니다.", money(highest, currency)));
     }
     if let Some(lowest) = lowest.filter(|l| price < *l) {
-        return Some(trf!(
-            "하한가 {}보다 낮습니다.",
-            "The price is below today's lower limit {}.",
-            money(lowest, currency)
-        ));
+        return Some(trf!("하한가 {}보다 낮습니다.", money(lowest, currency)));
     }
     None
 }
@@ -322,14 +254,8 @@ fn far(side: Side, price: Decimal, facts: &Facts) -> Option<String> {
     let away = (price - now) / now * dec!(100);
     let percent = away.abs().round_dp(1).normalize();
     match side {
-        Side::Buy if away >= dec!(3) => Some(trf!(
-            "현재가보다 {percent}% 높은 가격에 삽니다.",
-            "Buys at a price {percent}% above the current one."
-        )),
-        Side::Sell if away <= dec!(-3) => Some(trf!(
-            "현재가보다 {percent}% 낮은 가격에 팝니다.",
-            "Sells at a price {percent}% below the current one."
-        )),
+        Side::Buy if away >= dec!(3) => Some(trf!("현재가보다 {percent}% 높은 가격에 삽니다.")),
+        Side::Sell if away <= dec!(-3) => Some(trf!("현재가보다 {percent}% 낮은 가격에 팝니다.")),
         _ => None,
     }
 }
@@ -339,11 +265,8 @@ fn hours_of(draft: &OrderDraft, is_parts: bool, facts: &Facts, verdict: &mut Ver
     let calendar = match facts.hours {
         Trading::Always => return,
         Trading::Unknown => {
-            let text = tr!(
-                "거래 시간을 확인하지 못해 주문할 수 없습니다. 잠시 후 다시 시도해 주세요.",
-                "Couldn't check the trading hours, so the order can't be placed. Try \
-                 again in a moment."
-            );
+            let text =
+                tr!("거래 시간을 확인하지 못해 주문할 수 없습니다. 잠시 후 다시 시도해 주세요.");
             return verdict.blocks.push(text.into());
         }
         Trading::Known(calendar) => calendar,
@@ -354,31 +277,25 @@ fn hours_of(draft: &OrderDraft, is_parts: bool, facts: &Facts, verdict: &mut Ver
     let session = hours::name(calendar.state(country, facts.now).session);
     if is_parts && !calendar.takes_parts(facts.now) {
         let what = match draft.size {
-            OrderSize::Amount(_) => tr!("금액 주문", "Orders for an amount"),
-            OrderSize::Shares(_) => tr!("소수점 수량", "Orders for part of a share"),
+            OrderSize::Amount(_) => tr!("금액 주문"),
+            OrderSize::Shares(_) => tr!("소수점 수량"),
         };
         let when = match calendar.is_regular(facts.now) {
-            true => tr!("지금은 그 시간이 지났습니다.", "That time has passed.").into(),
-            false => trf!("지금은 {session}입니다.", "Current session: {session}."),
+            true => tr!("지금은 그 시간이 지났습니다.").into(),
+            false => trf!("지금은 {session}입니다."),
         };
         verdict.blocks.push(trf!(
-            "{what}은 미국 정규장 시작부터 종료 1시간 전까지만 보낼 수 있습니다. {when}",
-            "{what} can only be sent from the start of the US regular session until \
-                 1 hour before its end. {when}"
+            "{what}은 미국 정규장 시작부터 종료 1시간 전까지만 보낼 수 있습니다. {when}"
         ));
     } else if !calendar.is_regular(facts.now) {
         // What a market order costs in a thin session is anyone's guess.
         if draft.price == OrderPrice::Market {
             verdict.blocks.push(trf!(
-                "시장가 주문은 정규장에서만 보냅니다. 지금은 {session}이니 지정가로 주문해 주세요.",
-                "Market orders are only sent in the regular session. Current \
-                     session: {session}. Use a limit order."
+                "시장가 주문은 정규장에서만 보냅니다. 지금은 {session}이니 지정가로 주문해 주세요."
             ));
         } else {
             verdict.warnings.push(trf!(
-                "지금은 {session}입니다. 거래가 적어 체결이 늦거나 가격 차이가 클 수 있습니다.",
-                "Current session: {session}. Trading is thin, so fills may be slow \
-                     or the price may differ widely."
+                "지금은 {session}입니다. 거래가 적어 체결이 늦거나 가격 차이가 클 수 있습니다."
             ));
         }
     }
@@ -409,13 +326,12 @@ pub fn fee(amount: Decimal, share: Decimal, currency: Currency) -> Decimal {
 
 fn enough(draft: &OrderDraft, currency: Currency, facts: &Facts, verdict: &mut Verdict) {
     let what = match draft.side {
-        Side::Buy => tr!("주문 가능 금액", "the buying power"),
-        Side::Sell => tr!("팔 수 있는 수량", "the number of shares that can be sold"),
+        Side::Buy => tr!("주문 가능 금액"),
+        Side::Sell => tr!("팔 수 있는 수량"),
     };
     let Some(available) = facts.available else {
         return verdict.blocks.push(trf!(
-            "{what}을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-            "Couldn't check {what}. Try again in a moment."
+            "{what}을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."
         ));
     };
     match (draft.side, draft.size) {
@@ -423,15 +339,11 @@ fn enough(draft: &OrderDraft, currency: Currency, facts: &Facts, verdict: &mut V
             let needed = verdict.amount + verdict.fee.unwrap_or_default();
             if needed > available {
                 let hint = match currency {
-                    Currency::Usd => tr!(
-                        " 원화는 자동으로 환전되지 않습니다.",
-                        " Won aren't exchanged automatically."
-                    ),
+                    Currency::Usd => tr!(" 원화는 자동으로 환전되지 않습니다."),
                     Currency::Krw => "",
                 };
                 verdict.blocks.push(trf!(
                     "주문 가능 금액이 부족합니다. 필요 {}, 가능 {}.{hint}",
-                    "Not enough buying power. Needed {}, available {}.{hint}",
                     money(needed, currency),
                     money(available, currency)
                 ));
@@ -440,7 +352,6 @@ fn enough(draft: &OrderDraft, currency: Currency, facts: &Facts, verdict: &mut V
         (Side::Sell, OrderSize::Shares(shares)) if shares > available => {
             verdict.blocks.push(trf!(
                 "팔 수 있는 수량은 {}입니다.",
-                "You can sell at most {}.",
                 wire::shares(available.max(Decimal::ZERO))
             ));
         }
@@ -463,28 +374,22 @@ pub fn over_limits(
     if won > limits.per_order {
         broken.push(trf!(
             "1회 한도 {}을 넘습니다. 이 주문은 약 {}입니다.",
-            "Over the limit per order of {}. This order is about {}.",
             show(limits.per_order),
             show(won)
         ));
     }
     if side == Side::Buy && usage.amount + reserved.amount + won > limits.per_day {
         let parts = [
-            (tr!("이 주문", "this order"), won),
-            (tr!("오늘 쓴 금액", "spent today"), usage.amount),
-            (
-                tr!("켜 둔 규칙 몫", "kept for active rules"),
-                reserved.amount,
-            ),
+            (tr!("이 주문"), won),
+            (tr!("오늘 쓴 금액"), usage.amount),
+            (tr!("켜 둔 규칙 몫"), reserved.amount),
         ];
         let parts = parts.iter().filter(|(_, won)| !won.is_zero());
         let parts: Vec<String> = parts
-            .map(|(what, won)| trf!("{what} 약 {}", "{what} about {}", show(*won)))
+            .map(|(what, won)| trf!("{what} 약 {}", show(*won)))
             .collect();
         broken.push(trf!(
             "하루 매수 한도 {}을 넘습니다. {}입니다. 한도는 매일 오전 8시에 새로 시작합니다.",
-            "Over the daily buying limit of {}: {}. The limit starts anew every day \
-                 at 8:00 AM.",
             show(limits.per_day),
             parts.join(", ")
         ));
@@ -495,16 +400,11 @@ pub fn over_limits(
             0 => String::new(),
             count => {
                 let kept = counted(count as usize, "active rule");
-                trf!(
-                    " 켜 둔 규칙 {count}개도 1회씩 포함합니다.",
-                    " That includes one for each of {kept}."
-                )
+                trf!(" 켜 둔 규칙 {count}개도 1회씩 포함합니다.")
             }
         };
         broken.push(trf!(
-            "하루 주문 횟수 {most}회를 모두 썼습니다.{rules} 횟수는 매일 오전 8시에 새로 시작합니다.",
-            "The daily limit of {most} orders is used up.{rules} The count starts anew every day \
-             at 8:00 AM."
+            "하루 주문 횟수 {most}회를 모두 썼습니다.{rules} 횟수는 매일 오전 8시에 새로 시작합니다."
         ));
     }
     broken

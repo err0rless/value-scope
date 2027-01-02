@@ -73,10 +73,7 @@ pub fn run(
         }),
     );
     if let Err(e) = &result {
-        show_error(&trf!(
-            "창을 열지 못했습니다.\n{e}",
-            "The window could not be opened.\n{e}"
-        ));
+        show_error(&trf!("창을 열지 못했습니다.\n{e}"));
     }
     result.map(|()| again.get())
 }

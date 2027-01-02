@@ -95,7 +95,7 @@ impl Samples {
 
 // --- The sentence at the top -------------------------------------------------
 
-const NAME: Phrase = phrase("증시", "Stocks");
+const NAME: Phrase = phrase!("증시");
 
 fn markets(
     ui: &mut Ui,
@@ -109,20 +109,16 @@ fn markets(
     let Some(summary) = summary else {
         let (title, text, action) = match link {
             Link::Missing => (
-                tr!("내 토스증권을 연결해 주세요", "Connect Toss Securities"),
+                tr!("내 토스증권을 연결해 주세요"),
                 tr!(
-                    "연결하면 주요 지표와 관심 종목의 시세가 이 화면에 모입니다. 뉴스와 미국 공시는 지금도 볼 수 있습니다.",
-                    "Key indicators and quotes of your watchlist will appear here. News and US filings already work without it."
+                    "연결하면 주요 지표와 관심 종목의 시세가 이 화면에 모입니다. 뉴스와 미국 공시는 지금도 볼 수 있습니다."
                 ),
-                tr!("토스증권 연결", "Connect"),
+                tr!("토스증권 연결" as button),
             ),
             Link::Failed(why) => (
-                tr!(
-                    "토스증권에 연결하지 못했습니다",
-                    "Could not connect to Toss Securities"
-                ),
+                tr!("토스증권에 연결하지 못했습니다"),
                 why.as_str(),
-                tr!("연결 설정 보기", "Connection settings"),
+                tr!("연결 설정 보기"),
             ),
             Link::Connecting | Link::Connected => return waiting(ui, cx, grid),
         };
@@ -133,7 +129,7 @@ fn markets(
     };
     let line = page::first_line(ui, grid);
     let day = summary.day.unwrap_or(cx.now.date_naive());
-    let about = trf!("{} 기준", "As of {}", date(day));
+    let about = trf!("{} 기준", date(day));
     let end = page::label(ui, line, &NAME, &about, is_sample);
     // What can be pressed there is higher than the line.
     let place = line.with_min_x(end + 6.0).expand2(vec2(0.0, 8.0));
@@ -144,13 +140,7 @@ fn markets(
     if *link == Link::Missing {
         let layout = Layout::right_to_left(Align::Center);
         inside(ui, "connect", place, layout, |ui| {
-            if more(
-                ui,
-                tr!("내 토스증권 연결", "Connect Toss Securities"),
-                tr!("내 토스증권 연결", "Connect Toss Securities"),
-            )
-            .clicked()
-            {
+            if more(ui, tr!("내 토스증권 연결"), tr!("내 토스증권 연결")).clicked() {
                 cx.act(Act::Go(Page::Settings));
             }
         });
@@ -162,13 +152,7 @@ fn markets(
 /// As high as what will be there, so nothing below it moves when that comes.
 fn waiting(ui: &mut Ui, cx: &Cx, grid: &Grid) {
     let line = page::first_line(ui, grid);
-    page::label(
-        ui,
-        line,
-        &NAME,
-        tr!("시세를 받고 있습니다.", "Loading quotes."),
-        false,
-    );
+    page::label(ui, line, &NAME, tr!("시세를 받고 있습니다."), false);
     let size = grid.headline();
     let height = text::line(ui, &NAME, theme::semibold(size)).size().y;
     let room = vec2(ui.available_width(), height);
@@ -180,17 +164,17 @@ fn waiting(ui: &mut Ui, cx: &Cx, grid: &Grid) {
 /// `1월 2일 토요일`
 fn date(day: NaiveDate) -> String {
     const NAMES: [Phrase; 7] = [
-        phrase("월", "Mon"),
-        phrase("화", "Tue"),
-        phrase("수", "Wed"),
-        phrase("목", "Thu"),
-        phrase("금", "Fri"),
-        phrase("토", "Sat"),
-        phrase("일", "Sun"),
+        phrase!("월" as weekday),
+        phrase!("화" as weekday),
+        phrase!("수" as weekday),
+        phrase!("목" as weekday),
+        phrase!("금" as weekday),
+        phrase!("토" as weekday),
+        phrase!("일" as weekday),
     ];
     let name = NAMES[day.weekday().num_days_from_monday() as usize];
     let day = format::month_day(day);
-    trf!("{day} {name}요일", "{name}, {day}")
+    trf!("{day} {name}요일")
 }
 
 /// Which way the stocks of America and of Korea went. It says no more than the numbers of both,
@@ -307,10 +291,7 @@ fn sessions(ui: &mut Ui, cx: &Cx, wait: bool) {
             at.x += width + SPACE;
         }
     }
-    for (name, country) in [
-        (tr!("미국", "US"), Country::Us),
-        (tr!("국내", "Korea"), Country::Kr),
-    ] {
+    for (name, country) in [(tr!("미국"), Country::Us), (tr!("국내"), Country::Kr)] {
         let mut hours = cx.store.hours.iter();
         let Some(hours) = hours.find(|h| h.country == country) else {
             continue;
@@ -362,7 +343,7 @@ fn indicator(ui: &mut Ui, cx: &mut Cx, id: &'static str, about: &About) {
     let value = known.map(|known| market::write(known, known.value));
     let label = format!(
         "{name} {}",
-        value.as_deref().unwrap_or(tr!("알 수 없음", "unknown"))
+        value.as_deref().unwrap_or(tr!("알 수 없음" as inline))
     );
     let response = page::row(ui, id, about.height, &label, |ui, rect, _| {
         let left = Align2::LEFT_CENTER;
@@ -415,7 +396,7 @@ fn other_day(
     let date = indicator.date?;
     match market::past_day(store, indicator, now) {
         Some(_) if day == Some(date) => None,
-        None if day.is_some() => Some(tr!("오늘", "Today").into()),
+        None if day.is_some() => Some(tr!("오늘").into()),
         other => other,
     }
 }
@@ -426,20 +407,14 @@ fn other_day(
 fn headlines(ui: &mut Ui, cx: &mut Cx, grid: &Grid, is_sample: bool) {
     let store = cx.store;
     let mut list = news::ranked(store);
-    page::section_about(ui, tr!("주요 뉴스", "Top news"), "", is_sample, |ui| {
-        if !list.is_empty()
-            && more(
-                ui,
-                tr!("모두 보기", "See all"),
-                tr!("뉴스 모두 보기", "See all news"),
-            )
-            .clicked()
+    page::section_about(ui, tr!("주요 뉴스"), "", is_sample, |ui| {
+        if !list.is_empty() && more(ui, tr!("모두 보기"), tr!("뉴스 모두 보기")).clicked()
         {
             cx.act(Act::News(None));
         }
     });
     if list.is_empty() {
-        let text = news::why_empty(store, tr!("아직 받은 뉴스가 없습니다.", "No news yet."));
+        let text = news::why_empty(store, tr!("아직 받은 뉴스가 없습니다."));
         page::empty(ui, &text, None);
         return;
     }
@@ -480,25 +455,15 @@ fn watched(ui: &mut Ui, cx: &mut Cx, is_sample: bool) {
     /// Between the title and the name of the first country, with room for its sign and its ring.
     const TO_COUNTRY: f32 = 26.0;
     let store = cx.store;
-    let end = page::section_about(ui, tr!("관심 종목", "Watchlist"), "", is_sample, |ui| {
+    let end = page::section_about(ui, tr!("관심 종목"), "", is_sample, |ui| {
         ui.add_space(-8.0);
-        if icon_button(
-            ui,
-            Icon::Plus,
-            tr!("관심 종목 찾기", "Find stocks to watch"),
-            true,
-        )
-        .clicked()
-        {
+        if icon_button(ui, Icon::Plus, tr!("관심 종목 찾기"), true).clicked() {
             cx.act(Act::Search);
         }
     });
     if store.watched.is_empty() {
-        let text = tr!(
-            "관심 있는 종목의 별을 누르면 여기에 모입니다.",
-            "Stocks you star will appear here."
-        );
-        if page::empty(ui, text, Some(tr!("종목 찾기", "Find stocks"))) {
+        let text = tr!("관심 있는 종목의 별을 누르면 여기에 모입니다.");
+        if page::empty(ui, text, Some(tr!("종목 찾기"))) {
             cx.act(Act::Search);
         }
         return;
@@ -513,7 +478,7 @@ fn watched(ui: &mut Ui, cx: &mut Cx, is_sample: bool) {
         height: ROW,
         names: Names::Above(Some(end + vec2(TO_COUNTRY, 0.0))),
     };
-    let name = |symbol: &Symbol| trf!("{} 관심 종목", "{}, watchlist", store.name(symbol));
+    let name = |symbol: &Symbol| trf!("{} 관심 종목", store.name(symbol));
     let shown = lists::show(ui, &list, name, |ui, rect, symbol| {
         stock_row(ui, store, rect, symbol, wait);
     });
@@ -570,14 +535,7 @@ fn stock_row(ui: &Ui, store: &Store, rect: Rect, symbol: &Symbol, wait: bool) {
             return;
         }
         let at = rect.right_center();
-        text::paint(
-            ui,
-            at,
-            right,
-            tr!("시세 없음", "No quote"),
-            small(),
-            theme::muted(),
-        );
+        text::paint(ui, at, right, tr!("시세 없음"), small(), theme::muted());
         return;
     };
     let rate = quote.change_rate();

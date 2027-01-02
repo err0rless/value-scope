@@ -69,11 +69,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx, state: &mut State, from: Rect) ->
         .collect();
     let keys = state.lookup.keys(ctx, stocks.len());
     let shown = state.lookup.show(ctx, "search", Some(from), |ui, lookup| {
-        if lookup.field(
-            ui,
-            tr!("종목 검색", "Search stocks"),
-            tr!("종목 이름이나 코드", "Name or ticker"),
-        ) {
+        if lookup.field(ui, tr!("종목 검색"), tr!("종목 이름이나 코드")) {
             state.changed_at = ui.input(|i| i.time);
         }
         list(ui, cx, lookup, &lines, keys.has_moved)
@@ -118,18 +114,9 @@ fn lines<'a>(store: &'a Store, wanted: &str, recent: &'a [Symbol]) -> Vec<Line<'
     }
     let held = store.portfolio().into_iter().flat_map(|p| &p.holdings);
     let groups: [(&'static str, Vec<&Symbol>); 3] = [
-        (
-            tr!("최근에 본 종목", "Recently viewed"),
-            recent.iter().collect(),
-        ),
-        (
-            tr!("보유 종목", "Holdings"),
-            held.map(|h| &h.symbol).collect(),
-        ),
-        (
-            tr!("관심 종목", "Watchlist"),
-            store.watched.iter().collect(),
-        ),
+        (tr!("최근에 본 종목"), recent.iter().collect()),
+        (tr!("보유 종목"), held.map(|h| &h.symbol).collect()),
+        (tr!("관심 종목"), store.watched.iter().collect()),
     ];
     let mut lines = Vec::new();
     let mut known: Vec<&Symbol> = Vec::new();
@@ -166,16 +153,9 @@ fn list(
                 .as_ref()
                 .is_none_or(|(text, _)| text != wanted);
         let text = match (wanted.is_empty(), is_waiting) {
-            (true, _) => tr!(
-                "종목 이름, 코드, 미국 티커로 찾을 수 있습니다.",
-                "Search by name, Korean code or US ticker."
-            )
-            .into(),
-            (_, true) => tr!("찾고 있습니다.", "Searching.").into(),
-            _ => trf!(
-                "'{wanted}'에 맞는 종목이 없습니다.",
-                "No stock matches '{wanted}'."
-            ),
+            (true, _) => tr!("종목 이름, 코드, 미국 티커로 찾을 수 있습니다.").into(),
+            (_, true) => tr!("찾고 있습니다.").into(),
+            _ => trf!("'{wanted}'에 맞는 종목이 없습니다."),
         };
         page::empty(ui, &text, None);
         return None;
@@ -249,8 +229,8 @@ fn row(
     });
     let is_watched = store.is_watched(symbol);
     let label = match is_watched {
-        true => trf!("{name} 관심 해제", "Remove {name} from watchlist"),
-        false => trf!("{name} 관심 등록", "Add {name} to watchlist"),
+        true => trf!("{name} 관심 해제"),
+        false => trf!("{name} 관심 등록"),
     };
     let id = Id::new(("star", symbol));
     // The row reaches farther than its text.

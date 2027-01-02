@@ -190,10 +190,7 @@ impl Journal {
         self.entries.push(entry);
         self.write(now).map_err(|e| {
             self.entries.pop();
-            trf!(
-                "주문 기록을 저장하지 못해 보내지 않았습니다 ({e}).",
-                "Not sent, because the order record couldn't be saved ({e})."
-            )
+            trf!("주문 기록을 저장하지 못해 보내지 않았습니다 ({e}).")
         })
     }
 
@@ -244,10 +241,7 @@ impl Journal {
 
     fn write(&mut self, now: Time) -> io::Result<()> {
         let Some(dir) = &self.folder.0 else {
-            return Err(io::Error::other(tr!(
-                "저장할 폴더가 없음",
-                "no folder to save in"
-            )));
+            return Err(io::Error::other(tr!("저장할 폴더가 없음")));
         };
         let oldest = now - Duration::days(KEEP_DAYS);
         self.entries.retain(|e| !e.is_over || e.at > oldest);

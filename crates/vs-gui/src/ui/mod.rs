@@ -57,7 +57,7 @@ pub fn scrolling<R>(
         ctx.request_repaint();
     }
     if ctx.read_response(bar).is_some() {
-        ctx.accesskit_node_builder(bar, |node| node.set_label(tr!("스크롤 막대", "Scroll bar")));
+        ctx.accesskit_node_builder(bar, |node| node.set_label(tr!("스크롤 막대")));
     }
     let source = ScrollSource {
         // Only a touch screen needs that.

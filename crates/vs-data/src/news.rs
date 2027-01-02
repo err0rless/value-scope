@@ -31,9 +31,9 @@ const fn feed(publisher: Phrase, url: &'static str, is_official: bool) -> Feed {
     }
 }
 
-const ANALYSIS: Phrase = phrase("미국 상무부 경제분석국", "US BEA");
-const RESERVE: Phrase = phrase("미국 연방준비제도", "Federal Reserve");
-const BANK_OF_KOREA: Phrase = phrase("한국은행", "Bank of Korea");
+const ANALYSIS: Phrase = phrase!("미국 상무부 경제분석국");
+const RESERVE: Phrase = phrase!("미국 연방준비제도");
+const BANK_OF_KOREA: Phrase = phrase!("한국은행");
 
 pub fn feeds() -> &'static [Feed] {
     if is_english() {
@@ -45,12 +45,12 @@ pub fn feeds() -> &'static [Feed] {
 
 const FEEDS_IN_ENGLISH: &[Feed] = &[
     feed(
-        phrase("연합뉴스", "Yonhap News"),
+        phrase!("연합뉴스"),
         "https://en.yna.co.kr/RSS/news.xml",
         false,
     ),
     feed(
-        phrase("코리아헤럴드", "The Korea Herald"),
+        phrase!("코리아헤럴드"),
         "https://www.koreaherald.com/rss/kh_Business",
         false,
     ),
@@ -69,42 +69,42 @@ const FEEDS_IN_ENGLISH: &[Feed] = &[
 
 const FEEDS: &[Feed] = &[
     feed(
-        phrase("연합뉴스", "Yonhap News"),
+        phrase!("연합뉴스"),
         "https://www.yna.co.kr/rss/economy.xml",
         false,
     ),
     feed(
-        phrase("한국경제", "Hankyung"),
+        phrase!("한국경제"),
         "https://www.hankyung.com/feed/finance",
         false,
     ),
     feed(
-        phrase("한국경제", "Hankyung"),
+        phrase!("한국경제"),
         "https://www.hankyung.com/feed/economy",
         false,
     ),
     feed(
-        phrase("매일경제", "Maeil Business"),
+        phrase!("매일경제"),
         "https://www.mk.co.kr/rss/50200011/",
         false,
     ),
     feed(
-        phrase("매일경제", "Maeil Business"),
+        phrase!("매일경제"),
         "https://www.mk.co.kr/rss/30100041/",
         false,
     ),
     feed(
-        phrase("한국경제", "Hankyung"),
+        phrase!("한국경제"),
         "https://www.hankyung.com/feed/international",
         false,
     ),
     feed(
-        phrase("연합뉴스", "Yonhap News"),
+        phrase!("연합뉴스"),
         "https://www.yna.co.kr/rss/market.xml",
         false,
     ),
     feed(
-        phrase("매일경제", "Maeil Business"),
+        phrase!("매일경제"),
         "https://www.mk.co.kr/rss/30300018/",
         false,
     ),
@@ -450,7 +450,7 @@ pub const ECONOMY: Words = &[
             "mortgage rate",
         ],
         34,
-        phrase("기준금리", "Interest rates"),
+        phrase!("기준금리" as news),
     ),
     (
         &["FOMC", "연준", "Federal Open Market Committee", "연방준비"],
@@ -461,13 +461,13 @@ pub const ECONOMY: Words = &[
             "Federal Open Market Committee",
         ],
         30,
-        phrase("미 연준", "Federal Reserve"),
+        phrase!("미 연준"),
     ),
     (
         &["금통위", "금융통화위원회", "통화정책방향", "통화신용정책"],
         &["Bank of Korea", "BOK", "Monetary Policy Decision"],
         30,
-        phrase("금통위", "Bank of Korea"),
+        phrase!("금통위"),
     ),
     (
         &[
@@ -489,7 +489,7 @@ pub const ECONOMY: Words = &[
             "Personal Income and Outlays",
         ],
         26,
-        phrase("물가", "Inflation"),
+        phrase!("물가"),
     ),
     (
         &["금융위기", "디폴트", "모라토리엄", "구제금융"],
@@ -502,13 +502,13 @@ pub const ECONOMY: Words = &[
             "bank run",
         ],
         34,
-        phrase("금융위기", "Financial crisis"),
+        phrase!("금융위기"),
     ),
     (
         &["경기침체", "경기 침체", "리세션"],
         &["recession", "stagflation", "economic downturn"],
         24,
-        phrase("경기침체", "Recession"),
+        phrase!("경기침체"),
     ),
     (
         &["관세", "무역협상", "수출통제", "수출 통제"],
@@ -523,7 +523,7 @@ pub const ECONOMY: Words = &[
             "export curb",
         ],
         22,
-        phrase("무역", "Trade"),
+        phrase!("무역"),
     ),
     (
         &["환율", "원/달러", "원달러", "달러화", "엔화"],
@@ -547,7 +547,7 @@ pub const ECONOMY: Words = &[
             "USD/KRW",
         ],
         20,
-        phrase("환율", "Exchange rates"),
+        phrase!("환율"),
     ),
     (
         &["GDP", "Gross Domestic Product", "경제성장률", "성장률"],
@@ -558,7 +558,7 @@ pub const ECONOMY: Words = &[
             "Gross National Income",
         ],
         20,
-        phrase("경제성장률", "Economic growth"),
+        phrase!("경제성장률"),
     ),
     (
         &["비농업", "실업률", "고용지표", "고용보고서"],
@@ -570,7 +570,7 @@ pub const ECONOMY: Words = &[
             "jobless rate",
         ],
         20,
-        phrase("고용", "Jobs"),
+        phrase!("고용"),
     ),
     (
         &["국채", "장단기 금리", "채권금리"],
@@ -582,13 +582,13 @@ pub const ECONOMY: Words = &[
             "10-year yield",
         ],
         16,
-        phrase("국채 금리", "Treasury yields"),
+        phrase!("국채 금리"),
     ),
     (
         &["서킷브레이커", "사이드카"],
         &["circuit breaker", "sidecar"],
         36,
-        phrase("거래 일시 중단", "Trading halt"),
+        phrase!("거래 일시 중단"),
     ),
     (
         &["뉴욕증시", "나스닥", "S&P", "다우지수", "월가", "M7"],
@@ -606,7 +606,7 @@ pub const ECONOMY: Words = &[
             "Magnificent Seven",
         ],
         18,
-        phrase("미국 증시", "US market"),
+        phrase!("미국 증시"),
     ),
     (
         &["코스피", "코스닥"],
@@ -621,7 +621,7 @@ pub const ECONOMY: Words = &[
             "Seoul stocks",
         ],
         14,
-        phrase("국내 증시", "Korean market"),
+        phrase!("국내 증시"),
     ),
     (
         &["수출", "무역수지", "경상수지"],
@@ -634,7 +634,7 @@ pub const ECONOMY: Words = &[
             "Balance of Payments",
         ],
         14,
-        phrase("수출", "Exports"),
+        phrase!("수출"),
     ),
     (
         &["국제유가", "유가", "OPEC"],
@@ -652,7 +652,7 @@ pub const ECONOMY: Words = &[
             "oil surges",
         ],
         14,
-        phrase("유가", "Oil"),
+        phrase!("유가"),
     ),
     (
         &[
@@ -672,25 +672,25 @@ pub const ECONOMY: Words = &[
             "Value-up",
         ],
         18,
-        phrase("증시 제도", "Market rules"),
+        phrase!("증시 제도"),
     ),
     (
         &[],
         &["gold price", "silver price", "copper price"],
         12,
-        phrase("금속", "Metals"),
+        phrase!("금속"),
     ),
     (
         &["반도체"],
         &["semiconductor", "chip", "chipmaker"],
         10,
-        phrase("반도체", "Chips"),
+        phrase!("반도체"),
     ),
     (
         &["가계부채", "부동산 PF", "주택담보대출"],
         &["household debt", "household credit", "mortgage lending"],
         12,
-        phrase("가계부채", "Household debt"),
+        phrase!("가계부채"),
     ),
 ];
 
@@ -706,7 +706,7 @@ const COMPANY: Words = &[
             "trading suspended",
         ],
         42,
-        phrase("거래정지·상장폐지", "Halt or delisting"),
+        phrase!("거래정지·상장폐지"),
     ),
     (
         &["횡령", "배임", "분식회계", "압수수색"],
@@ -719,7 +719,7 @@ const COMPANY: Words = &[
             "indicted",
         ],
         38,
-        phrase("횡령·수사", "Fraud or probe"),
+        phrase!("횡령·수사"),
     ),
     (
         &["유상증자", "감자", "전환사채", "CB 발행"],
@@ -733,7 +733,7 @@ const COMPANY: Words = &[
             "dilution",
         ],
         34,
-        phrase("주식 수 변동", "Share count"),
+        phrase!("주식 수 변동"),
     ),
     (
         &["회생절차", "법정관리", "부도", "파산"],
@@ -745,7 +745,7 @@ const COMPANY: Words = &[
             "bankrupt",
         ],
         42,
-        phrase("회생·부도", "Insolvency"),
+        phrase!("회생·부도"),
     ),
     (
         &["인수", "합병", "M&A", "매각", "분할"],
@@ -762,7 +762,7 @@ const COMPANY: Words = &[
             "divest",
         ],
         20,
-        phrase("인수·합병", "M&A"),
+        phrase!("인수·합병"),
     ),
     (
         &["실적", "영업이익", "영업손실", "어닝", "매출", "가이던스"],
@@ -779,7 +779,7 @@ const COMPANY: Words = &[
             "sales growth",
         ],
         20,
-        phrase("실적", "Earnings"),
+        phrase!("실적"),
     ),
     (
         &["공급계약", "공급 계약", "수주", "계약 체결"],
@@ -793,7 +793,7 @@ const COMPANY: Words = &[
             "wins order",
         ],
         18,
-        phrase("수주·계약", "Orders & contracts"),
+        phrase!("수주·계약"),
     ),
     (
         &["자사주", "주식분할", "액면분할", "소각"],
@@ -804,9 +804,9 @@ const COMPANY: Words = &[
             "share cancellation",
         ],
         18,
-        phrase("자사주", "Buyback or split"),
+        phrase!("자사주" as news),
     ),
-    (&["배당"], &["dividend"], 12, phrase("배당", "Dividend")),
+    (&["배당"], &["dividend"], 12, phrase!("배당" as event)),
     (
         &["급락", "폭락", "하한가", "급등", "폭등", "상한가"],
         &[
@@ -822,7 +822,7 @@ const COMPANY: Words = &[
             "sell-off",
         ],
         16,
-        phrase("주가 급변", "Sharp move"),
+        phrase!("주가 급변"),
     ),
     (
         &["신고가", "신저가", "최고가", "최저가"],
@@ -834,13 +834,13 @@ const COMPANY: Words = &[
             "record low",
         ],
         12,
-        phrase("신고가·신저가", "New high or low"),
+        phrase!("신고가·신저가"),
     ),
     (
         &["리콜", "화재", "폭발", "사고"],
         &["recall", "explosion", "fire at", "accident", "outage"],
         18,
-        phrase("사고·리콜", "Accident or recall"),
+        phrase!("사고·리콜"),
     ),
     (
         &["소송", "제재", "과징금", "특허"],
@@ -854,19 +854,19 @@ const COMPANY: Words = &[
             "patent",
         ],
         15,
-        phrase("소송·제재", "Lawsuit or penalty"),
+        phrase!("소송·제재"),
     ),
     (
         &["파업", "노조"],
         &["strike vote", "union", "walkout", "workers strike"],
         12,
-        phrase("노사", "Labor"),
+        phrase!("노사"),
     ),
     (
         &["목표주가", "목표가", "투자의견"],
         &["price target", "downgrade", "downgraded", "upgraded"],
         8,
-        phrase("목표주가", "Price target"),
+        phrase!("목표주가"),
     ),
 ];
 
@@ -1032,7 +1032,7 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
         };
         let mut economy = found(&title, ECONOMY);
         // `Stocks close lower as oil surges`.
-        let wall_street = (18, phrase("미국 증시", "US market"));
+        let wall_street = (18, phrase!("미국 증시"));
         if is_english()
             && story.gist.summed_up == Some("Wall Street")
             && !economy.contains(&wall_street)
@@ -1109,10 +1109,10 @@ pub fn rank(articles: &[Article], interests: &[Interest], now: Time) -> Vec<News
         let importance = 30 + points + own + official + (others * 7).min(28) - hours / 2;
         let mut reasons: Vec<String> = words.iter().take(2).map(|(_, r)| (*r).into()).collect();
         if article.is_official {
-            reasons.insert(0, tr!("공식 발표", "Official").into());
+            reasons.insert(0, tr!("공식 발표").into());
         }
         if story.publishers.len() > 1 {
-            reasons.push(trf!("{}개 매체 보도", "{} outlets", story.publishers.len()));
+            reasons.push(trf!("{}개 매체 보도", story.publishers.len()));
         }
         Some(News {
             id: article.url.clone(),

@@ -32,7 +32,7 @@ impl Unit {
     pub fn text(self, value: Decimal) -> String {
         match self {
             Self::Money(currency) => format::amount(currency, value),
-            Self::Shares => trf!("{}주", "{} shares", format::count(value)),
+            Self::Shares => trf!("{}주", format::count(value)),
             Self::Share => format::percent(value),
             Self::PerShare(currency) => format::per_share(currency, value),
             Self::Own(currency) => own::sum(currency, value),
@@ -109,7 +109,7 @@ impl<'a> Figure<'a> {
             .map(|(period, value)| (period_name(period), value));
         let all = all.map(|(period, value)| match value {
             Some(value) => format!("{period} {}", self.unit.text(*value)),
-            None => trf!("{period} 알 수 없음", "{period} unknown"),
+            None => trf!("{period} 알 수 없음"),
         });
         all.collect::<Vec<_>>().join(", ")
     }
@@ -119,7 +119,7 @@ impl<'a> Figure<'a> {
         let is_month = |(period, _): &(String, _)| period.contains('.');
         let (widest, space, steps) = match self.values.last() {
             Some(last) if !is_month(last) => (last.0.as_str(), 8.0, [1, 2, 5, 10, 20]),
-            _ => (tr!("12월", "Nov"), 5.0, [1, 2, 3, 6, 12]),
+            _ => (tr!("12월"), 5.0, [1, 2, 3, 6, 12]),
         };
         let width = text::number(ui, widest, theme::regular(12.0)).size().x + space;
         let fits = |every: &usize| *every as f32 * slot >= width;
@@ -153,7 +153,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             ui,
             at,
             Align2::CENTER_CENTER,
-            tr!("자료 없음", "No data"),
+            tr!("자료 없음"),
             font,
             theme::muted(),
         );
@@ -395,7 +395,7 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
             ui,
             at,
             Align2::LEFT_CENTER,
-            tr!("자료 없음", "No data"),
+            tr!("자료 없음"),
             font,
             theme::muted(),
         );

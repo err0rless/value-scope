@@ -219,13 +219,7 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
                     Link::Connected
                 } else {
                     // The screen says itself that there are no news.
-                    Link::Failed(
-                        tr!(
-                            "인터넷 연결을 확인해 주세요.",
-                            "Check your internet connection."
-                        )
-                        .into(),
-                    )
+                    Link::Failed(tr!("인터넷 연결을 확인해 주세요.").into())
                 };
                 emit(Event::Link(Source::News, link));
             }
@@ -244,7 +238,7 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             room.searched.insert(name.clone(), Instant::now());
             match http.get(&url, &agent) {
                 Ok(bytes) => {
-                    let articles = read(&bytes, tr!("Google 뉴스", "Google News"), false);
+                    let articles = read(&bytes, tr!("Google 뉴스"), false);
                     room.articles.insert(name, articles);
                     room.has_changed = true;
                 }

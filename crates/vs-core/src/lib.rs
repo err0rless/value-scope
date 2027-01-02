@@ -3,6 +3,9 @@
 //! The screen sends a [`Command`] through a [`Service`] and gets [`Event`]s back, which a
 //! [`Store`] keeps. Nothing here uses the network.
 
+// For what the macros of `vs-lang` make in here.
+extern crate self as vs_core;
+
 pub mod ai;
 pub mod auto;
 pub mod detail;
@@ -29,6 +32,8 @@ pub use screen::*;
 pub use service::*;
 pub use store::*;
 pub use trade::*;
+
+pub use vs_lang::{names, phrase, tr, trf};
 
 pub use chrono;
 pub use rust_decimal::{self, Decimal};

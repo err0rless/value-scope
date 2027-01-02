@@ -15,13 +15,13 @@ use crate::format;
 /// How often something comes within a year.
 pub(super) fn rhythm(count: usize) -> String {
     match count {
-        0 => tr!("없음", "None").into(),
-        1 => tr!("한 해 한 번", "Yearly").into(),
-        2 => tr!("반년마다", "Twice a year").into(),
-        4 => tr!("분기마다", "Quarterly").into(),
-        12 => tr!("매월", "Monthly").into(),
-        50..=53 => tr!("매주", "Weekly").into(),
-        count => trf!("한 해 {count}번", "{count} times a year"),
+        0 => tr!("없음").into(),
+        1 => tr!("한 해 한 번").into(),
+        2 => tr!("반년마다").into(),
+        4 => tr!("분기마다").into(),
+        12 => tr!("매월").into(),
+        50..=53 => tr!("매주").into(),
+        count => trf!("한 해 {count}번"),
     }
 }
 
@@ -196,13 +196,10 @@ impl History {
         };
         if !year.once.is_zero() {
             let once = format::per_share(currency, year.once);
-            return About::Words(trf!(
-                "평소보다 크게 많은 배당 {once} 포함",
-                "Includes an unusually large dividend of {once}"
-            ));
+            return About::Words(trf!("평소보다 크게 많은 배당 {once} 포함"));
         }
         if !year.is_whole && i + 1 == self.years.len() {
-            return About::Words(tr!("지금까지", "So far").into());
+            return About::Words(tr!("지금까지").into());
         }
         let step = self.step(i);
         step.map_or(About::Words(String::new()), About::By)
@@ -248,8 +245,8 @@ impl History {
         let spans = spans.filter(|(span, _)| *span <= self.record.steps);
         spans
             .map(|(span, rate)| match span {
-                1 => (trf!("{last}년", "{last}"), rate),
-                span => (trf!("{span}년 연평균", "{span}-yr average"), rate),
+                1 => (trf!("{last}년"), rate),
+                span => (trf!("{span}년 연평균"), rate),
             })
             .collect()
     }
@@ -292,42 +289,23 @@ pub(super) fn next(payouts: &Payouts, today: NaiveDate, what: &str) -> Option<St
             false => format!("{amount}{}", format::particle(&amount, "을", "를")),
             true => amount,
         };
-        let owner = trf!("{}에 주식을 가진 주주", "Holders on {}", day(next.day));
+        let owner = trf!("{}에 주식을 가진 주주", day(next.day));
         let words = match next.paid_on {
-            Some(paid) => trf!(
-                "{owner}에게 {amount} {}에 줍니다.",
-                "{owner} get {amount} per share on {}.",
-                day(paid)
-            ),
-            None => trf!(
-                "{owner}에게 {amount} 줍니다. 지급일은 아직 알 수 없습니다.",
-                "{owner} get {amount} per share. The pay date isn't known yet."
-            ),
+            Some(paid) => trf!("{owner}에게 {amount} {}에 줍니다.", day(paid)),
+            None => trf!("{owner}에게 {amount} 줍니다. 지급일은 아직 알 수 없습니다."),
         };
         return Some(match next.day >= today {
             true => words,
-            false => trf!(
-                "{words} 지금 사면 이 배당은 받지 못합니다.",
-                "{words} Whoever buys now doesn't get it."
-            ),
+            false => trf!("{words} 지금 사면 이 배당은 받지 못합니다."),
         });
     }
     let before = payouts.last_time(today)?.day;
     let (date, year) = (format::month_day(before), before.year());
-    let was = trf!("{date}이 {what}이었습니다.", "the {what} was {date}.");
+    let was = trf!("{date}이 {what}이었습니다.");
     Some(match today.year() - year {
-        1 => trf!(
-            "지난해에는 {was} 올해 날짜는 아직 확인되지 않았습니다.",
-            "Last year {was} The date for this year isn't confirmed yet."
-        ),
-        0 => trf!(
-            "올해는 {was} 내년 날짜는 아직 확인되지 않았습니다.",
-            "This year {was} The date for next year isn't confirmed yet."
-        ),
-        _ => trf!(
-            "{year}년에는 {was} 그다음 해 몫은 아직 발표되지 않았습니다.",
-            "In {year} {was} Nothing has been announced for the year after."
-        ),
+        1 => trf!("지난해에는 {was} 올해 날짜는 아직 확인되지 않았습니다."),
+        0 => trf!("올해는 {was} 내년 날짜는 아직 확인되지 않았습니다."),
+        _ => trf!("{year}년에는 {was} 그다음 해 몫은 아직 발표되지 않았습니다."),
     })
 }
 

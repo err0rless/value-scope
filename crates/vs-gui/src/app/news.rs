@@ -151,16 +151,13 @@ impl State {
     }
 }
 
-const ASK: Phrase = phrase("내 종목 브리핑", "Briefing on my stocks");
+const ASK: Phrase = phrase!("내 종목 브리핑");
 
 /// An empty list has a reason while the source can't be reached.
 pub(super) fn why_empty(store: &Store, otherwise: &str) -> String {
     match store.link(Source::News) {
-        Link::Failed(why) => trf!(
-            "뉴스를 받지 못했습니다. {why}",
-            "News could not be loaded. {why}"
-        ),
-        Link::Connecting => tr!("뉴스를 받고 있습니다.", "Loading news.").into(),
+        Link::Failed(why) => trf!("뉴스를 받지 못했습니다. {why}"),
+        Link::Connecting => tr!("뉴스를 받고 있습니다.").into(),
         Link::Missing | Link::Connected => otherwise.into(),
     }
 }
@@ -244,7 +241,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     glass::capture(ui.painter());
     let ask = Ask {
         text: &ASK,
-        name: tr!("AI로 내 종목 브리핑", "AI briefing on my stocks"),
+        name: tr!("AI로 내 종목 브리핑"),
         task: AiTask::Briefing,
         is_open: false,
     };
@@ -256,9 +253,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
 /// What the page is divided into.
 fn tabs(ui: &mut Ui, state: &mut State, line: Rect) {
     let choices = [
-        Choice::new(Part::Market, tr!("시장 전체", "Whole market")),
-        Choice::new(Part::Fields, tr!("분야별", "By sector")),
-        Choice::new(Part::Stocks, tr!("종목별", "By stock")),
+        Choice::new(Part::Market, tr!("시장 전체")),
+        Choice::new(Part::Fields, tr!("분야별")),
+        Choice::new(Part::Stocks, tr!("종목별")),
     ];
     let before = state.spot().part;
     if let Some(part) = parts(ui, "parts", line, before, &choices) {
@@ -276,9 +273,9 @@ fn beside(
     groups: &[Group],
 ) {
     let title = match spot.part {
-        Part::Market => tr!("주제별 기사 수", "Articles by topic"),
-        Part::Fields => tr!("분야별 기사 수", "Articles by sector"),
-        Part::Stocks => tr!("종목별 기사 수", "Articles by stock"),
+        Part::Market => tr!("주제별 기사 수"),
+        Part::Fields => tr!("분야별 기사 수"),
+        Part::Stocks => tr!("종목별 기사 수"),
     };
     page::section(ui, title, |ui| {
         if groups::count(groups) > 1 {
@@ -299,8 +296,8 @@ fn beside(
 
 fn orders(ui: &mut Ui, state: &mut State) {
     let choices = [
-        Choice::new(Order::Importance, tr!("중요한 순", "Most important")),
-        Choice::new(Order::Time, tr!("최신순", "Newest")),
+        Choice::new(Order::Importance, tr!("중요한 순")),
+        Choice::new(Order::Time, tr!("최신순")),
     ];
     let place = (ui.max_rect(), Align::Max);
     if words(ui, "order", place, &mut state.order, &choices) {
@@ -431,7 +428,7 @@ fn all_of(
         let layout = Layout::right_to_left(Align::Center);
         let is_left = inside(ui, "leave", place, layout, |ui| {
             ui.add_space(-8.0);
-            let name = trf!("{} 보기", "Show {}", index::all_name(spot.part));
+            let name = trf!("{} 보기", index::all_name(spot.part));
             icon_button(ui, Icon::Close, &name, true).clicked()
         });
         if is_left {
@@ -440,12 +437,7 @@ fn all_of(
     }
     if others.is_empty() && first.is_some() {
         ui.add_space(6.0);
-        text::paragraph(
-            ui,
-            tr!("다른 기사가 없습니다.", "No other articles."),
-            15.0,
-            theme::muted(),
-        );
+        text::paragraph(ui, tr!("다른 기사가 없습니다."), 15.0, theme::muted());
     }
     for three in others.chunks(3) {
         let heights = three.iter().map(|cell| cell.height(ui, grid.width(1)));
@@ -474,16 +466,12 @@ fn open_heading(ui: &mut Ui, cx: &mut Cx, extract: &Extract) -> bool {
         heading(ui, cx, group, None, 0.0);
         return false;
     }
-    let text = trf!("{}건 모두 보기", "See all {}", group.news.len());
+    let text = trf!("{}건 모두 보기", group.news.len());
     let width = more_width(ui, &text);
     let line = heading(ui, cx, group, None, width + 12.0);
     let place = Align2::RIGHT_CENTER.anchor_size(line.right_center(), vec2(width, 32.0));
     inside(ui, ("all", &group.about), place, Layout::default(), |ui| {
-        let name = trf!(
-            "{} 뉴스 모두 보기",
-            "See all news on {}",
-            group.about.name(cx.store)
-        );
+        let name = trf!("{} 뉴스 모두 보기", group.about.name(cx.store));
         more(ui, &text, &name).clicked()
     })
 }
@@ -518,12 +506,7 @@ fn heading(ui: &mut Ui, cx: &mut Cx, group: &Group, tie: Option<Tie>, taken: f32
     let known = if rate.is_some() { CHANGE } else { 0.0 };
     let place = line.expand2(vec2(0.0, 5.0)).with_max_x(end - known);
     let link = inside(ui, ("stock", symbol), place, Layout::default(), |ui| {
-        title_link(
-            ui,
-            name,
-            &trf!("{name} 종목 보기", "{name}, open stock page"),
-            SIZE,
-        )
+        title_link(ui, name, &trf!("{name} 종목 보기"), SIZE)
     });
     if link.clicked() {
         cx.act(Act::Open(symbol.clone()));
@@ -548,42 +531,28 @@ fn heading(ui: &mut Ui, cx: &mut Cx, group: &Group, tie: Option<Tie>, taken: f32
 fn nothing(ui: &mut Ui, cx: &Cx, grid: &Grid, spot: &Spot) {
     let (link, has_others) = (cx.store.link(Source::News), !cx.store.news.is_empty());
     let title = match (spot.part, link) {
-        (Part::Market, _) if spot.open.is_some() => tr!(
-            "이 주제의 최근 기사가 없습니다",
-            "No recent articles on this topic"
-        ),
-        (Part::Fields, _) if spot.open.is_some() => tr!(
-            "이 분야의 최근 기사가 없습니다",
-            "No recent articles on this sector"
-        ),
-        (Part::Stocks, _) if spot.open.is_some() => tr!(
-            "이 종목의 최근 기사가 없습니다",
-            "No recent articles on this stock"
-        ),
-        (Part::Market, _) if has_others => tr!(
-            "시장 전체에 관한 뉴스가 아직 없습니다",
-            "No news on the whole market yet"
-        ),
+        (Part::Market, _) if spot.open.is_some() => tr!("이 주제의 최근 기사가 없습니다"),
+        (Part::Fields, _) if spot.open.is_some() => tr!("이 분야의 최근 기사가 없습니다"),
+        (Part::Stocks, _) if spot.open.is_some() => tr!("이 종목의 최근 기사가 없습니다"),
+        (Part::Market, _) if has_others => tr!("시장 전체에 관한 뉴스가 아직 없습니다"),
         (Part::Fields, _) if has_others => {
-            tr!("분야별 뉴스가 아직 없습니다", "No news by sector yet")
+            tr!("분야별 뉴스가 아직 없습니다")
         }
         (Part::Stocks, _) if has_others => {
-            tr!("종목을 다룬 뉴스가 아직 없습니다", "No news on stocks yet")
+            tr!("종목을 다룬 뉴스가 아직 없습니다")
         }
-        (_, Link::Failed(_)) => tr!("뉴스를 받지 못했습니다", "News could not be loaded"),
-        (_, Link::Connecting) => tr!("뉴스를 받고 있습니다", "Loading news"),
-        (_, Link::Missing | Link::Connected) => tr!("아직 받은 뉴스가 없습니다", "No news yet"),
+        (_, Link::Failed(_)) => tr!("뉴스를 받지 못했습니다"),
+        (_, Link::Connecting) => tr!("뉴스를 받고 있습니다"),
+        (_, Link::Missing | Link::Connected) => tr!("아직 받은 뉴스가 없습니다"),
     };
     let words = match link {
         // The index says it below the others.
         _ if spot.open.is_some() => String::new(),
         Link::Failed(why) if has_others => lost(why),
         Link::Failed(why) => why.clone(),
-        _ if has_others && spot.part == Part::Stocks => tr!(
-            "보유 종목과 관심 종목, 오늘 눈에 띄는 종목의 뉴스를 찾아 여기에 모읍니다.",
-            "News on your holdings, your watchlist and today's notable stocks will appear here."
-        )
-        .into(),
+        _ if has_others && spot.part == Part::Stocks => {
+            tr!("보유 종목과 관심 종목, 오늘 눈에 띄는 종목의 뉴스를 찾아 여기에 모읍니다.").into()
+        }
         _ => String::new(),
     };
     page::statement(ui, grid, title, &words);
@@ -591,10 +560,7 @@ fn nothing(ui: &mut Ui, cx: &Cx, grid: &Grid, spot: &Spot) {
 
 /// For as long as those from before are all there is.
 fn lost(why: &str) -> String {
-    trf!(
-        "새 뉴스를 받지 못했습니다. {why}",
-        "New articles could not be loaded. {why}"
-    )
+    trf!("새 뉴스를 받지 못했습니다. {why}")
 }
 
 /// The answer, as long as it is on and hasn't been canceled.
@@ -608,7 +574,7 @@ fn briefing_job<'a>(store: &'a Store, state: &State) -> Option<&'a AiJob> {
 fn briefing(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob) {
     let place = Place {
         title: &ASK,
-        leave: tr!("브리핑 닫기", "Close briefing"),
+        leave: tr!("브리핑 닫기"),
         is_sample: cx.store.news.iter().any(|n| n.origin == Origin::Sample),
         is_wide: true,
         ..Place::default()

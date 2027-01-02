@@ -39,8 +39,7 @@ impl Engine {
                 settings.dir.clone(),
                 Arc::new(move |filing, most| {
                     let research = library.get().and_then(Weak::upgrade);
-                    let research =
-                        research.ok_or(tr!("앱을 시작하는 중입니다.", "The app is starting."))?;
+                    let research = research.ok_or(tr!("앱을 시작하는 중입니다."))?;
                     research.read_filing(filing, most)
                 }),
                 Arc::new(move |event| {

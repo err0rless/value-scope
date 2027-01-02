@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use vs_core::{Sector, Theme};
+use vs_core::{Sector, Theme, find_name, names};
 
 /// Where a word stands in a title. One that is written small matches whatever the letters are, and
 /// others only as they are: `Fed` isn't `fed`. One of several things is the same word.
@@ -87,27 +87,7 @@ pub fn is_noise(title: &str) -> bool {
 
 /// Google names some publishers in Korean, even those of articles in English.
 pub fn publisher(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "연합뉴스" => "Yonhap News",
-        "조선일보" => "The Chosun Ilbo",
-        "중앙일보" => "JoongAng Ilbo",
-        "동아일보" => "The Dong-A Ilbo",
-        "한국경제" => "Hankyung",
-        "매일경제" => "Maeil Business",
-        "서울경제" => "Seoul Economic Daily",
-        "헤럴드경제" => "Herald Business",
-        "아시아경제" => "Asia Business Daily",
-        "재경일보" => "Jaekyung Ilbo",
-        "머니투데이" => "Money Today",
-        "이데일리" => "Edaily",
-        "뉴시스" => "Newsis",
-        "뉴스1" => "News1",
-        "한겨레" => "The Hankyoreh",
-        "경향신문" => "Kyunghyang Shinmun",
-        "스포츠조선" => "Sports Chosun",
-        "朝日新聞" => "The Asahi Shimbun",
-        _ => return None,
-    })
+    find_name(names!(publishers), name)
 }
 
 /// What a company is called without its legal form, its class of shares and its receipt:

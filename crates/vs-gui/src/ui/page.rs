@@ -418,7 +418,7 @@ pub fn hero_behind(ui: &mut Ui, grid: &Grid, before: f32, hero: &Hero) -> Around
     let (around, number) = lines(ui, grid, words, hero.is_sample, [before, hero.taken]);
     let response = ui.interact(number, ui.id().with("number"), Sense::hover());
     let (words, color) = match hero.number.front().as_str() {
-        format::UNKNOWN => (tr!("알 수 없음", "Unknown"), theme::muted()),
+        format::UNKNOWN => (tr!("알 수 없음"), theme::muted()),
         number => (number, theme::text()),
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));

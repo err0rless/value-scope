@@ -98,7 +98,7 @@ To check everything without the broker: `VS_SEC_CONTACT=… VS_DART_KEY=… VS_S
 ## Two languages
 
 - Names of stocks come from Toss in both languages. `names.rs` writes the English ones, which are in capitals there, in usual letters. Until the English one is known, the Korean one is shown.
-- Toss only names its sectors in Korean, so `vs-toss/src/sectors.rs` has the English names. A new sector stays Korean until it is added. So do titles of Korean filings that `dart/titles.rs` doesn't know in every part.
+- Toss only names its sectors in Korean, so `lang/en.toml` has the English names (`[sectors]`). A new sector stays Korean until it is added. So do titles of Korean filings that `[filings]` and the tables next to it don't have in every part.
 - Files in `cache/` with texts in them have `-en` in their name for English. All others serve both languages.
 
 ## Terms

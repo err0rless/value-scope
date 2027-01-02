@@ -73,7 +73,7 @@ pub fn limit(metric: Metric, value: f64) -> String {
             )
         }
         Unit::Won => won(value, HUNDRED_MILLION.into()) + "원",
-        Unit::Times => plain(value) + tr!("배", "x"),
+        Unit::Times => plain(value) + tr!("배"),
         Unit::Percent => plain(value * Decimal::ONE_HUNDRED) + "%",
     }
 }
@@ -82,9 +82,9 @@ pub fn limit(metric: Metric, value: f64) -> String {
 pub fn range(metric: Metric, range: Range) -> String {
     let limit = |value| limit(metric, value);
     match (range.least, range.most) {
-        (None, None) => tr!("제한 없음", "No limit").into(),
-        (Some(least), None) => trf!("{} 이상", "≥ {}", limit(least)),
-        (None, Some(most)) => trf!("{} 이하", "≤ {}", limit(most)),
+        (None, None) => tr!("제한 없음").into(),
+        (Some(least), None) => trf!("{} 이상", limit(least)),
+        (None, Some(most)) => trf!("{} 이하", limit(most)),
         (Some(least), Some(most)) => format!("{}–{}", limit(least), limit(most)),
     }
 }
@@ -92,8 +92,8 @@ pub fn range(metric: Metric, range: Range) -> String {
 /// What stands behind a number that is typed.
 pub fn unit(metric: Metric) -> &'static str {
     match metric.unit() {
-        Unit::Won => tr!("억원", "₩B"),
-        Unit::Times => tr!("배", "x"),
+        Unit::Won => tr!("억원"),
+        Unit::Times => tr!("배"),
         Unit::Percent => "%",
     }
 }

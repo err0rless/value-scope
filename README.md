@@ -98,6 +98,7 @@ Tests use a local fake server and never reach a real account.
 
 | Crate | Contents |
 | --- | --- |
+| `vs-lang` | Puts the English texts of `lang/en.toml` into the code |
 | `vs-core` | Shared data types, commands and events |
 | `vs-toss` | Toss Securities: account, prices, orders and rules |
 | `vs-data` | News, filings, financial figures and indicators |

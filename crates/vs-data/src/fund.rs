@@ -13,10 +13,8 @@ const BASE: &str = "https://api.tiingo.com/tiingo/daily";
 /// Some have raised it for longer than that, but this is half a megabyte already.
 const DAYS: i64 = 30 * 366;
 
-const NO_TOKEN: Phrase = phrase(
-    "Tiingo가 토큰을 받아들이지 않았습니다. 토큰을 다시 확인해 주세요.",
-    "Tiingo did not accept the token. Check the token.",
-);
+const NO_TOKEN: Phrase =
+    phrase!("Tiingo가 토큰을 받아들이지 않았습니다. 토큰을 다시 확인해 주세요.",);
 
 /// What went wrong, for the user.
 #[derive(Debug, PartialEq)]
@@ -33,26 +31,11 @@ impl From<Failure> for Trouble {
             Failure::Status(404) => Self::Empty,
             Failure::Status(401 | 403) => Self::Key(NO_TOKEN.into()),
             Failure::Status(429) => Self::Other(
-                tr!(
-                    "Tiingo의 무료 요청 한도를 다 썼습니다. 한 시간쯤 뒤에 다시 받습니다.",
-                    "The free Tiingo requests are used up. Loading resumes in about an hour."
-                )
-                .into(),
+                tr!("Tiingo의 무료 요청 한도를 다 썼습니다. 한 시간쯤 뒤에 다시 받습니다.").into(),
             ),
-            Failure::Status(code) => Self::Other(trf!(
-                "Tiingo가 응답하지 않습니다 ({code}).",
-                "Tiingo is not responding ({code})."
-            )),
-            Failure::Offline => Self::Other(
-                phrase("인터넷에 연결할 수 없습니다.", "No internet connection.").into(),
-            ),
-            Failure::Malformed => Self::Other(
-                tr!(
-                    "Tiingo의 응답을 읽지 못했습니다.",
-                    "Could not read the answer from Tiingo."
-                )
-                .into(),
-            ),
+            Failure::Status(code) => Self::Other(trf!("Tiingo가 응답하지 않습니다 ({code}).")),
+            Failure::Offline => Self::Other(phrase!("인터넷에 연결할 수 없습니다.").into()),
+            Failure::Malformed => Self::Other(tr!("Tiingo의 응답을 읽지 못했습니다.").into()),
         }
     }
 }

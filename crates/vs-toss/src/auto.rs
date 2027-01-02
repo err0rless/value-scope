@@ -113,105 +113,56 @@ pub fn bad_rule(
     let currency = draft.symbol.country().currency();
     let name = draft.name.trim();
     if name.is_empty() {
-        return Some(tr!("규칙 이름을 입력해 주세요.", "Enter a name for the rule.").into());
+        return Some(tr!("규칙 이름을 입력해 주세요.").into());
     }
     if name.chars().count() > 100 {
-        return Some(
-            tr!(
-                "규칙 이름은 100자까지 쓸 수 있습니다.",
-                "The name of a rule can have 100 characters at most."
-            )
-            .into(),
-        );
+        return Some(tr!("규칙 이름은 100자까지 쓸 수 있습니다.").into());
     }
     let is_whole = draft.quantity.fract().is_zero();
     if draft.quantity <= Decimal::ZERO || !is_whole || draft.quantity > dec!(1_000_000_000) {
-        return Some(
-            tr!(
-                "수량을 1주 단위로 입력해 주세요.",
-                "Enter the quantity in whole shares."
-            )
-            .into(),
-        );
+        return Some(tr!("수량을 1주 단위로 입력해 주세요.").into());
     }
     let last = today.checked_add_months(Months::new(12));
     if draft.until < today || last.is_some_and(|last| draft.until > last) {
-        return Some(
-            tr!(
-                "기한은 오늘부터 1년 안으로 정해 주세요.",
-                "Choose an end date within 1 year from today."
-            )
-            .into(),
-        );
+        return Some(tr!("기한은 오늘부터 1년 안으로 정해 주세요.").into());
     }
     let wrong = |price| bad_price(price, scale, currency, (None, None));
     let limit = limit_of(draft.price);
     if let Some(why) = limit.and_then(wrong) {
-        return Some(trf!("주문 가격: {why}", "Order price: {why}"));
+        return Some(trf!("주문 가격: {why}"));
     }
     match draft.trigger {
         Trigger::PriceAtMost(at) | Trigger::PriceAtLeast(at) => {
-            wrong(at).map(|why| trf!("조건 가격: {why}", "Trigger price: {why}"))
+            wrong(at).map(|why| trf!("조건 가격: {why}"))
         }
         Trigger::Bracket {
             stop_loss,
             take_profit,
         } => {
             if draft.side == Side::Buy {
-                return Some(
-                    tr!(
-                        "손절·익절 규칙은 매도만 할 수 있습니다.",
-                        "Stop-loss and take-profit rules can only sell."
-                    )
-                    .into(),
-                );
+                return Some(tr!("손절·익절 규칙은 매도만 할 수 있습니다.").into());
             }
             if let Some(why) = wrong(stop_loss).or_else(|| wrong(take_profit)) {
-                return Some(trf!("조건 가격: {why}", "Trigger price: {why}"));
+                return Some(trf!("조건 가격: {why}"));
             }
             if stop_loss >= take_profit {
-                return Some(
-                    tr!(
-                        "손절 가격은 익절 가격보다 낮아야 합니다.",
-                        "The stop-loss price must be lower than the take-profit price."
-                    )
-                    .into(),
-                );
+                return Some(tr!("손절 가격은 익절 가격보다 낮아야 합니다.").into());
             }
             // Above the price that starts it an order would wait, while the other one of the two
             // is gone.
             match (limit, draft.profit_limit) {
-                (Some(loss), _) if loss > stop_loss => Some(
-                    tr!(
-                        "손절 주문 가격은 손절 가격과 같거나 낮아야 합니다.",
-                        "The order price of the stop-loss must be at or below the \
-                         stop-loss price."
-                    )
-                    .into(),
-                ),
-                (Some(_), None) => Some(
-                    tr!(
-                        "익절 주문 가격을 입력해 주세요.",
-                        "Enter the order price of the take-profit."
-                    )
-                    .into(),
-                ),
-                (Some(_), Some(profit)) if profit > take_profit => Some(
-                    tr!(
-                        "익절 주문 가격은 익절 가격과 같거나 낮아야 합니다.",
-                        "The order price of the take-profit must be at or below the \
-                         take-profit price."
-                    )
-                    .into(),
-                ),
-                (Some(_), Some(profit)) => wrong(profit)
-                    .map(|why| trf!("익절 주문 가격: {why}", "Take-profit order price: {why}")),
+                (Some(loss), _) if loss > stop_loss => {
+                    Some(tr!("손절 주문 가격은 손절 가격과 같거나 낮아야 합니다.").into())
+                }
+                (Some(_), None) => Some(tr!("익절 주문 가격을 입력해 주세요.").into()),
+                (Some(_), Some(profit)) if profit > take_profit => {
+                    Some(tr!("익절 주문 가격은 익절 가격과 같거나 낮아야 합니다.").into())
+                }
+                (Some(_), Some(profit)) => wrong(profit).map(|why| trf!("익절 주문 가격: {why}")),
                 (None, _) if is_live => Some(
                     tr!(
                         "토스증권은 손절·익절 조건주문을 지정가로만 받습니다. 손절과 익절의 주문 \
-                     가격을 입력해 주세요.",
-                        "Toss Securities only takes limit orders for stop-loss and \
-                         take-profit. Enter the order prices of both."
+                     가격을 입력해 주세요."
                     )
                     .into(),
                 ),
@@ -221,37 +172,22 @@ pub fn bad_rule(
         Trigger::GoldenCross { short, long } | Trigger::DeadCross { short, long } => {
             let is_right = short >= 2 && short < long && long <= 1000;
             (!is_right).then(|| {
-                tr!(
-                    "이동평균 기간은 2일에서 1000일 사이로, 짧은 쪽을 먼저 입력해 주세요.",
-                    "The moving averages must be between 2 and 1000 days, with the \
-                     shorter one first."
-                )
-                .into()
+                tr!("이동평균 기간은 2일에서 1000일 사이로, 짧은 쪽을 먼저 입력해 주세요.").into()
             })
         }
         Trigger::RsiAtMost { period, value } | Trigger::RsiAtLeast { period, value } => {
             if !(2..=LONGEST_RSI).contains(&period) {
-                return Some(trf!(
-                    "RSI 기간은 2일에서 {LONGEST_RSI}일 사이여야 합니다.",
-                    "The RSI period must be between 2 and {LONGEST_RSI} days."
-                ));
+                return Some(trf!("RSI 기간은 2일에서 {LONGEST_RSI}일 사이여야 합니다."));
             }
             let is_right = value > Decimal::ZERO && value < dec!(100);
-            (!is_right).then(|| {
-                tr!(
-                    "RSI 기준은 0과 100 사이여야 합니다.",
-                    "The RSI level must be between 0 and 100."
-                )
-                .into()
-            })
+            (!is_right).then(|| tr!("RSI 기준은 0과 100 사이여야 합니다.").into())
         }
     }
     .or_else(|| {
         // The broker refuses it as well, and has no way to say which direction was meant.
         let why = met(draft.trigger, price?, currency)?;
         Some(trf!(
-            "이미 조건을 충족합니다 ({why}). 조건을 다시 정해 주세요.",
-            "The condition is already met ({why}). Set another condition."
+            "이미 조건을 충족합니다 ({why}). 조건을 다시 정해 주세요."
         ))
     })
 }
@@ -260,14 +196,12 @@ pub fn bad_rule(
 pub fn warnings(draft: &RuleDraft) -> Vec<String> {
     match (draft.trigger, draft.price) {
         (_, OrderPrice::Market) => {
-            vec![tr!("시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.", "A market order may be filled for a different amount than shown.").into()]
+            vec![tr!("시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.").into()]
         }
         // The documents only promise that the other end goes, not that it comes back.
         (Trigger::Bracket { .. }, OrderPrice::Limit(_)) => vec![
             tr!("한쪽 조건이 맞으면 다른 쪽은 취소됩니다. 지정가라서 그 주문이 체결되지 않으면 손절이나 \
-             익절 없이 보유하게 됩니다.", "When one condition is met, the other one is canceled. These are limit \
-                 orders, so if that order isn't filled, you hold the shares without a \
-                 stop-loss or take-profit.")
+             익절 없이 보유하게 됩니다.")
                 .into(),
         ],
         _ => Vec::new(),
@@ -289,16 +223,12 @@ pub fn live_warnings(
         all.push(trf!(
             "보유 수량이 지금({})과 달라지면 이 규칙은 주문하지 않습니다. 직접 거래했거나 같은 \
              종목의 다른 규칙이 먼저 주문한 경우도 같습니다.",
-            "If the number of shares you hold changes from now ({}), this rule \
-                 doesn't order. That is also the case if you trade by hand or another \
-                 rule for this stock orders first.",
             shares(held)
         ));
         // Only the app knows that it has ordered, and the strategy only how many shares there are.
         all.push(
             tr!("앱이 꺼져 있으면, 주문이 체결되지 않거나 보유 수량이 다시 지금과 같아졌을 때 또 주문할 \
-             수 있습니다.", "While the app is off, it may order again if its order isn't filled or \
-                 the number of shares becomes the same as now again.")
+             수 있습니다.")
                 .into(),
         );
     }
@@ -306,17 +236,12 @@ pub fn live_warnings(
         Some(cap) if draft.trigger.is_daily() => all.push(trf!(
             "시장가라서 금액이 늘어날 수 있으므로, 실행할 때 현재가가 {} 이하일 때만 주문합니다. \
              금액은 최대 약 {}입니다.",
-            "A market order could cost more by then, so the rule only orders at a \
-                 price of {} or lower. The amount is about {} at most.",
             money(cap, currency),
             money(draft.quantity.saturating_mul(cap), currency)
         )),
         Some(cap) => all.push(trf!(
             "금액이 한도를 넘지 않도록, 시장가 대신 {}의 지정가로 주문합니다. 가격이 그보다 높으면 \
              체결되지 않을 수 있고, 남은 주문은 그날이 지나면 취소됩니다.",
-            "To stay within the limits, it orders with a limit of {} instead of at \
-                 the market price. Above that it may stay unfilled, and what is left of \
-                 the order is canceled at the end of the day.",
             money(cap, currency)
         )),
         None => {}
@@ -324,9 +249,7 @@ pub fn live_warnings(
     if others > 0 {
         let stopped = counted(others, "other indicator rule");
         all.push(trf!(
-            "이 규칙이 주문하면 보유 수량이 바뀌어 같은 종목의 다른 지표 규칙 {others}개가 멈춥니다.",
-            "If this rule orders, the number of shares changes, which pauses {stopped} for this \
-             stock."
+            "이 규칙이 주문하면 보유 수량이 바뀌어 같은 종목의 다른 지표 규칙 {others}개가 멈춥니다."
         ));
     }
     all
@@ -369,27 +292,15 @@ pub fn cap(
 /// `most` what the limits allow.
 pub fn excess(draft: &RuleDraft, won: Decimal, most: Decimal) -> Option<String> {
     let (why, room) = match (draft.side, draft.symbol.country()) {
-        (Side::Sell, Country::Us) => (
-            tr!(
-                "가격이나 환율이 오르면",
-                "If the price or the exchange rate rises"
-            ),
-            ROOM,
-        ),
-        (Side::Sell, Country::Kr) => (tr!("가격이 오르면", "If the price rises"), ROOM),
-        (Side::Buy, Country::Us) => (
-            tr!("환율이 오르면", "If the exchange rate rises"),
-            RATE_ROOM,
-        ),
+        (Side::Sell, Country::Us) => (tr!("가격이나 환율이 오르면"), ROOM),
+        (Side::Sell, Country::Kr) => (tr!("가격이 오르면" as reason), ROOM),
+        (Side::Buy, Country::Us) => (tr!("환율이 오르면"), RATE_ROOM),
         (Side::Buy, Country::Kr) => return None,
     };
     let is_near = won.saturating_mul(room) > most;
     is_near.then(|| {
         let side = side_word(draft.side);
-        trf!(
-            "{why} {side} 금액이 한도를 넘을 수 있습니다.",
-            "{why}, the {side} amount may go over the limit."
-        )
+        trf!("{why} {side} 금액이 한도를 넘을 수 있습니다.")
     })
 }
 
@@ -413,12 +324,8 @@ pub fn out_of_range(
             stop_loss,
             take_profit,
         } => vec![
-            (
-                tr!("손절 ", "stop-loss "),
-                Some(stop_loss),
-                limit_of(draft.price),
-            ),
-            (tr!("익절 ", "take-profit "), Some(take_profit), profit),
+            (tr!("손절 "), Some(stop_loss), limit_of(draft.price)),
+            (tr!("익절 "), Some(take_profit), profit),
         ],
         _ => vec![("", price, limit_of(draft.price))],
     };
@@ -435,22 +342,20 @@ pub fn out_of_range(
             false => start.saturating_mul(Decimal::ONE + RANGE),
         };
         let (bound, word, than) = if limit < bottom {
-            (lowest, tr!("하한가", "lower limit"), tr!("낮", "below"))
+            (lowest, tr!("하한가"), tr!("낮"))
         } else if limit > top {
-            (highest, tr!("상한가", "upper limit"), tr!("높", "above"))
+            (highest, tr!("상한가"), tr!("높"))
         } else {
             return None;
         };
         let currency = draft.symbol.country().currency();
         let then = match draft.side {
-            Side::Buy => tr!("사지", "buy"),
-            Side::Sell => tr!("팔지", "sell"),
+            Side::Buy => tr!("사지"),
+            Side::Sell => tr!("팔지"),
         };
         Some(trf!(
             "{what}주문 가격 {}이 오늘 {word} {}보다 {than}습니다. 조건이 맞는 날에도 그러면 거래소가 \
              주문을 받지 않아 {then} 못합니다.",
-            "The {what}order price {} is {than} today's {word} {}. If that is still so on the day \
-             the condition is met, the exchange doesn't take the order, and it can't {then}.",
             money(limit, currency),
             money(bound, currency)
         ))
@@ -502,16 +407,11 @@ pub fn met(trigger: Trigger, price: Decimal, currency: vs_core::Currency) -> Opt
         _ => return None,
     };
     let side = if is_below {
-        tr!("이하", "or lower")
+        tr!("이하")
     } else {
-        tr!("이상", "or higher")
+        tr!("이상")
     };
-    Some(trf!(
-        "현재가 {}, 기준 {} {side}",
-        "Price {}, trigger {} {side}",
-        show(price),
-        show(at)
-    ))
+    Some(trf!("현재가 {}, 기준 {} {side}", show(price), show(at)))
 }
 
 /// How many daily closes a rule looks at, with the one of today.
@@ -533,28 +433,20 @@ pub fn met_daily(trigger: Trigger, closes: &[Decimal]) -> Option<(bool, String)>
     Some(match trigger {
         Trigger::GoldenCross { short, long } => {
             let is_met = Averages::of(closes, short.into(), long.into())?.cross_up();
-            (is_met, crossed(short, long, tr!("상향", "above"), is_met))
+            (is_met, crossed(short, long, tr!("상향"), is_met))
         }
         Trigger::DeadCross { short, long } => {
             let is_met = Averages::of(closes, short.into(), long.into())?.cross_down();
-            (is_met, crossed(short, long, tr!("하향", "below"), is_met))
+            (is_met, crossed(short, long, tr!("하향"), is_met))
         }
         Trigger::RsiAtMost { period, value } => {
             let now = rsi(closes, period.into())?;
-            let text = trf!(
-                "RSI({period}) {}, 기준 {value} 이하",
-                "RSI({period}) {}, trigger {value} or lower",
-                now.round_dp(1)
-            );
+            let text = trf!("RSI({period}) {}, 기준 {value} 이하", now.round_dp(1));
             (now <= value, text)
         }
         Trigger::RsiAtLeast { period, value } => {
             let now = rsi(closes, period.into())?;
-            let text = trf!(
-                "RSI({period}) {}, 기준 {value} 이상",
-                "RSI({period}) {}, trigger {value} or higher",
-                now.round_dp(1)
-            );
+            let text = trf!("RSI({period}) {}, 기준 {value} 이상", now.round_dp(1));
             (now >= value, text)
         }
         _ => return None,
@@ -566,10 +458,7 @@ fn crossed(short: u16, long: u16, direction: &str, is_met: bool) -> String {
         true => ("돌파", "crossed"),
         false => ("돌파 없음", "hasn't crossed"),
     };
-    trf!(
-        "{short}일선의 {long}일선 {direction} {end}",
-        "{short}-day average {verb} {direction} the {long}-day average"
-    )
+    trf!("{short}일선의 {long}일선 {direction} {end}")
 }
 
 /// How a rule is described in a sentence, for messages and the history.
@@ -819,11 +708,8 @@ pub fn read_conditional(v: &Value, price: impl Fn(&Symbol) -> Option<Decimal>) -
             }
         };
         let name = match v.text("type") {
-            Some("OTO") => tr!(
-                "토스증권 조건주문 (체결 후 매도 이어짐)",
-                "Toss Securities conditional order (sells after it is filled)"
-            ),
-            _ => tr!("토스증권 조건주문", "Toss Securities conditional order"),
+            Some("OTO") => tr!("토스증권 조건주문 (체결 후 매도 이어짐)"),
+            _ => tr!("토스증권 조건주문"),
         };
         Some(RuleDraft {
             name: name.into(),
@@ -956,10 +842,7 @@ fn read_tree(v: &Value) -> Option<(RuleDraft, Vec<Check<'_>>)> {
     let checks = checks.iter().map(|node| check(node, symbol));
     let checks = checks.collect::<Option<Vec<_>>>()?;
     let draft = RuleDraft {
-        name: v
-            .text("name")
-            .unwrap_or(tr!("토스증권 전략", "Toss Securities strategy"))
-            .into(),
+        name: v.text("name").unwrap_or(tr!("토스증권 전략")).into(),
         symbol: Symbol::new(symbol),
         trigger,
         side: side(order.text("side")?)?,
@@ -1023,9 +906,9 @@ pub fn read_runs(result: &Value) -> Vec<Run> {
                 .filter_map(|o| o.text("orderId"))
                 .map(Into::into)
                 .collect(),
-            trouble: reason(v).or(failed).or_else(|| {
-                is_failed.then(|| tr!("이유를 알 수 없습니다", "The reason is unknown").into())
-            }),
+            trouble: reason(v)
+                .or(failed)
+                .or_else(|| is_failed.then(|| tr!("이유를 알 수 없습니다").into())),
         })
     };
     result.list("runs").iter().filter_map(read).collect()

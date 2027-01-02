@@ -86,7 +86,7 @@ impl State {
 }
 
 /// The button for the assistant.
-const ASK: Phrase = phrase("AI 정리", "AI summary");
+const ASK: Phrase = phrase!("AI 정리");
 /// Between the three lines at the top and the chart, which has its own free line.
 pub(super) const BELOW_TOP: f32 = 6.0;
 /// The line of dates ends the chart, and takes a part of the usual space.
@@ -101,18 +101,16 @@ pub(super) fn show(
 ) {
     let Some(symbol) = symbol else {
         page::scroll(ui, "no stock", window, 0..3, |ui, grid| {
-            let title = tr!("살펴볼 종목을 찾아 주세요.", "Find a stock to look at.");
+            let title = tr!("살펴볼 종목을 찾아 주세요.");
             let text = tr!(
-                "이름이나 코드로 찾으면 시세와 지표, 공시와 뉴스를 한 화면에서 볼 수 있습니다.",
-                "Search by name or code to see its price, figures, filings and news \
-                     on one screen."
+                "이름이나 코드로 찾으면 시세와 지표, 공시와 뉴스를 한 화면에서 볼 수 있습니다."
             );
             if page::invitation(
                 ui,
                 grid,
-                tr!("종목", "Stock"),
+                tr!("종목"),
                 [title, text],
-                tr!("종목 찾기", "Find a stock"),
+                tr!("종목 찾기" as one),
             ) {
                 cx.act(Act::Search);
             }
@@ -155,7 +153,7 @@ fn company(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, beside:
     }
     match figures_of(store, symbol) {
         Some(Err(why)) => {
-            page::section(ui, tr!("기업 지표", "Figures"), |_| {});
+            page::section(ui, tr!("기업 지표"), |_| {});
             page::empty(ui, why, None);
             ui.add_space(SECTION);
             stock_news(ui, cx, symbol, 6);
@@ -177,10 +175,7 @@ pub(super) fn figures_of<'a>(
         .get(symbol)
         .map(|f| f.as_ref().map_err(|why| &**why));
     // They are computed from the price.
-    let broken = Err(tr!(
-        "시세를 받지 못해 지표를 계산할 수 없습니다.",
-        "Without a price the figures can't be calculated."
-    ));
+    let broken = Err(tr!("시세를 받지 못해 지표를 계산할 수 없습니다."));
     known.or(is_cut_off(store).then_some(broken))
 }
 
@@ -199,7 +194,7 @@ fn explain(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, rect: R
     let is_open = state.reads(symbol, &task) && state.answer(cx.store, symbol).is_some();
     let ask = Ask {
         text: &ASK,
-        name: tr!("AI로 이 회사 정리", "Summarize this company with AI"),
+        name: tr!("AI로 이 회사 정리"),
         task: task.clone(),
         is_open,
     };
@@ -234,11 +229,11 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         true => chrome::capsule_width(ui, &ASK),
         false => 0.0,
     };
-    let name = trf!("{title} 상세 화면 열기", "Open details of {title}");
-    let deeper = Button::new(tr!("상세", "Details")).small().named(&name);
+    let name = trf!("{title} 상세 화면 열기");
+    let deeper = Button::new(tr!("상세")).small().named(&name);
     let deeper = detail::has_more(store, symbol).then_some(deeper);
-    let name = trf!("{title} 매매 화면 열기", "Open trading of {title}");
-    let trade = Button::new(tr!("매매", "Trade")).small().named(&name);
+    let name = trf!("{title} 매매 화면 열기");
+    let trade = Button::new(tr!("매매")).small().named(&name);
     let trade = cx.trades.then_some(trade);
     let wide = trade.as_ref().map_or(0.0, |button| button.wanted(ui));
     let front = deeper.as_ref().map_or(0.0, |button| {
@@ -267,8 +262,8 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     inside(ui, "star", around.above, layout, |ui| {
         let is_watched = store.is_watched(symbol);
         let label = match is_watched {
-            true => tr!("관심 종목에서 빼기", "Remove from watchlist"),
-            false => tr!("관심 종목에 넣기", "Add to watchlist"),
+            true => tr!("관심 종목에서 빼기"),
+            false => tr!("관심 종목에 넣기"),
         };
         // Another stock has a star of its own.
         let star = ui.push_id(symbol, |ui| {
@@ -307,27 +302,17 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     let known = store.candles.get(&(symbol.clone(), Interval::Day));
     let days = known.map_or(&[][..], |(candles, _)| candles);
     let mut ranges = vec![
-        Choice::new(Some(Range::Day), tr!("1일", "1D"))
-            .named(tr!("1일, 1분봉", "1 day, 1-minute candles")),
-        Choice::new(Some(Range::Month), tr!("1개월", "1M"))
-            .named(tr!("1개월, 일봉", "1 month, daily candles")),
-        Choice::new(Some(Range::Quarter), tr!("3개월", "3M"))
-            .named(tr!("3개월, 일봉", "3 months, daily candles")),
-        Choice::new(Some(Range::Half), tr!("6개월", "6M"))
-            .named(tr!("6개월, 일봉", "6 months, daily candles")),
+        Choice::new(Some(Range::Day), tr!("1일")).named(tr!("1일, 1분봉")),
+        Choice::new(Some(Range::Month), tr!("1개월" as chip)).named(tr!("1개월, 일봉")),
+        Choice::new(Some(Range::Quarter), tr!("3개월" as chip)).named(tr!("3개월, 일봉")),
+        Choice::new(Some(Range::Half), tr!("6개월" as chip)).named(tr!("6개월, 일봉")),
     ];
     if days.len() >= YEAR {
-        ranges.push(
-            Choice::new(Some(Range::Year), tr!("1년", "1Y"))
-                .named(tr!("1년, 일봉", "1 year, daily candles")),
-        );
+        ranges.push(Choice::new(Some(Range::Year), tr!("1년" as chip)).named(tr!("1년, 일봉")));
     }
     // Only as much as there is.
     let years = candles::years(days);
-    let [text, name] = [
-        trf!("{years}년", "{years}Y"),
-        trf!("{years}년, 종가", "{years} years, closing prices"),
-    ];
+    let [text, name] = [trf!("{years}년" as chip), trf!("{years}년, 종가")];
     if years > 1 {
         ranges.push(Choice::new(Some(Range::Years), &text).named(&name));
     }
@@ -354,12 +339,8 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
             }
             when(store, symbol, quote, cx.now)
         }
-        None if is_cut_off(store) => tr!(
-            "토스증권에 연결하지 못했습니다.",
-            "Couldn't connect to Toss Securities."
-        )
-        .into(),
-        None => tr!("시세를 기다리고 있습니다.", "Waiting for a price.").into(),
+        None if is_cut_off(store) => tr!("토스증권에 연결하지 못했습니다.").into(),
+        None => tr!("시세를 기다리고 있습니다.").into(),
     };
     let room = around.below.right() - words_width(ui, &ranges) - 24.0 - at.x;
     if room > 40.0 {
@@ -384,7 +365,7 @@ pub(super) fn when(store: &Store, symbol: &Symbol, quote: &Quote, now: vs_core::
             true => String::new(),
             false => format!("{} ", format::day(now.date_naive(), at.date_naive())),
         };
-        Some(trf!("{day}{} 기준", "as of {day}{}", format::clock(at)))
+        Some(trf!("{day}{} 기준", format::clock(at)))
     });
     let parts = [session, time].into_iter().flatten();
     parts.collect::<Vec<_>>().join(" · ")
@@ -401,13 +382,13 @@ pub(super) fn session_text(hours: &MarketHours, now: vs_core::Time) -> String {
         0 => String::new(),
         // Nobody calls five in the morning another day.
         1 if until.signed_duration_since(now).num_hours() < 12 => String::new(),
-        1 => tr!("내일 ", "tomorrow ").into(),
+        1 => tr!("내일 ").into(),
         _ => format!("{} ", format::day(now.date_naive(), until.date_naive())),
     };
     let time = format::clock(until);
     match hours.session {
-        Session::Closed => trf!("{name} · {day}{time}에 열림", "{name} · opens {day}{time}"),
-        _ => trf!("{name} {day}{time}까지", "{name} until {day}{time}"),
+        Session::Closed => trf!("{name} · {day}{time}에 열림"),
+        _ => trf!("{name} {day}{time}까지"),
     }
 }
 
@@ -426,12 +407,9 @@ fn chart(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, height: f
     let candles = known.map_or(&[][..], |(candles, _)| candles);
     if candles.is_empty() {
         let text = match known {
-            Some(_) => tr!(
-                "이 종목의 차트 자료가 없습니다.",
-                "There is no chart data for this stock."
-            ),
-            None if is_cut_off(store) => tr!("차트를 받지 못했습니다.", "Couldn't get the chart."),
-            None => tr!("차트를 기다리고 있습니다.", "Waiting for the chart."),
+            Some(_) => tr!("이 종목의 차트 자료가 없습니다."),
+            None if is_cut_off(store) => tr!("차트를 받지 못했습니다."),
+            None => tr!("차트를 기다리고 있습니다."),
         };
         let place = rect.with_min_y(rect.top() + candles::LEGEND);
         inside(ui, "no chart", place, Layout::default(), |ui| {
@@ -442,9 +420,9 @@ fn chart(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, height: f
     // What stands at the end of the line of dates.
     let foot = pos2(rect.right(), rect.bottom() - 8.0);
     let (icon, name) = if state.is_large {
-        (Icon::Shrink, tr!("차트 작게 보기", "Make chart smaller"))
+        (Icon::Shrink, tr!("차트 작게 보기"))
     } else {
-        (Icon::Expand, tr!("차트 크게 보기", "Make chart larger"))
+        (Icon::Expand, tr!("차트 크게 보기"))
     };
     let size = vec2(32.0, 32.0);
     let place = Align2::RIGHT_CENTER.anchor_size(foot + vec2(8.0, 0.0), size);
@@ -484,17 +462,14 @@ fn averages(ui: &mut Ui, chart: &mut Chart, right: Pos2) -> f32 {
     const LINE: f32 = 16.0;
     const SPACE: f32 = 14.0;
     let unit = match chart.interval() {
-        Interval::Day => tr!("일", "d"),
-        Interval::Minute => tr!("분", "m"),
+        Interval::Day => tr!("일" as unit),
+        Interval::Minute => tr!("분"),
     };
     let names = candles::AVERAGES.map(|length| format!("{length}{unit}"));
     let shown: Vec<usize> = (0..names.len()).filter(|i| chart.averages[*i]).collect();
     let font = || theme::regular(13.0);
     let words = match shown.as_slice() {
-        [] => vec![(
-            None,
-            text::line(ui, tr!("이동평균선", "Moving averages"), font()),
-        )],
+        [] => vec![(None, text::line(ui, tr!("이동평균선"), font()))],
         shown => shown
             .iter()
             .map(|i| (Some(*i), text::number(ui, &names[*i], font())))
@@ -511,10 +486,7 @@ fn averages(ui: &mut Ui, chart: &mut Chart, right: Pos2) -> f32 {
     response.widget_info(|| {
         let shown = shown.iter().map(|i| names[*i].as_str());
         let shown = shown.collect::<Vec<_>>().join(", ");
-        let name = trf!(
-            "이동평균선 고르기, 지금 {shown}",
-            "Choose moving averages, now {shown}"
-        );
+        let name = trf!("이동평균선 고르기, 지금 {shown}");
         WidgetInfo::labeled(WidgetType::Button, true, name)
     });
     let touch = Touch::of(ui, &response);
@@ -534,19 +506,14 @@ fn averages(ui: &mut Ui, chart: &mut Chart, right: Pos2) -> f32 {
         x = text::put(painter, at, Align2::LEFT_CENTER, word, theme::muted()).right() + SPACE;
     }
     focus_ring(ui, &response, lit, 8.0);
-    menus::menu(
-        &response,
-        tr!("이동평균선", "Moving averages"),
-        RectAlign::TOP_END,
-        |ui| {
-            for (i, name) in names.iter().enumerate() {
-                let name = trf!("{name} 이동평균선", "{name} moving average");
-                if menus::choice(ui, &name, "", chart.averages[i]).clicked() {
-                    chart.averages[i] = !chart.averages[i];
-                }
+    menus::menu(&response, tr!("이동평균선"), RectAlign::TOP_END, |ui| {
+        for (i, name) in names.iter().enumerate() {
+            let name = trf!("{name} 이동평균선");
+            if menus::choice(ui, &name, "", chart.averages[i]).clicked() {
+                chart.averages[i] = !chart.averages[i];
             }
-        },
-    );
+        }
+    });
     width
 }
 
@@ -565,7 +532,7 @@ fn lines(cx: &Cx, symbol: &Symbol) -> Vec<Line> {
         .portfolio()
         .and_then(|p| p.holdings.iter().find(|h| h.symbol == *symbol));
     if let Some(average) = held.and_then(|held| own::drawn(held.average_price)) {
-        add(average, tr!("내 평균", "My average"), theme::text());
+        add(average, tr!("내 평균"), theme::text());
     }
     if !cx.trades {
         return lines;
@@ -578,8 +545,8 @@ fn lines(cx: &Cx, symbol: &Symbol) -> Vec<Line> {
             order.price,
         ) {
             let (name, color) = match order.side {
-                Side::Buy => (tr!("매수 주문", "Buy order"), theme::up()),
-                Side::Sell => (tr!("매도 주문", "Sell order"), theme::down()),
+                Side::Buy => (tr!("매수 주문"), theme::up()),
+                Side::Sell => (tr!("매도 주문"), theme::down()),
             };
             add(price, name, color);
         }
@@ -590,14 +557,14 @@ fn lines(cx: &Cx, symbol: &Symbol) -> Vec<Line> {
         }
         match rule.draft.trigger {
             Trigger::PriceAtMost(price) | Trigger::PriceAtLeast(price) => {
-                add(price, tr!("자동매매", "Rule"), theme::muted());
+                add(price, tr!("자동매매" as one), theme::muted());
             }
             Trigger::Bracket {
                 stop_loss,
                 take_profit,
             } => {
-                add(stop_loss, tr!("손절", "Stop-loss"), theme::muted());
-                add(take_profit, tr!("익절", "Take-profit"), theme::muted());
+                add(stop_loss, tr!("손절"), theme::muted());
+                add(take_profit, tr!("익절"), theme::muted());
             }
             _ => {}
         }
@@ -643,7 +610,7 @@ fn answer(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, job: &AiJob) -> bool {
     let is_sample = figures.is_some_and(|f| matches!(f, Ok(f) if f.origin == Origin::Sample));
     let place = Place {
         title: &ASK,
-        leave: tr!("정리 닫기", "Close summary"),
+        leave: tr!("정리 닫기"),
         is_sample,
         is_wide: true,
         ..Place::default()
@@ -698,9 +665,9 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     let Some(h) = holding else { return };
     let is_paper = portfolio.mode == TradeMode::Paper && portfolio.origin == Origin::Live;
     let title = if is_paper {
-        tr!("모의 보유", "Paper shares")
+        tr!("모의 보유" as shares)
     } else {
-        tr!("내 보유", "My shares")
+        tr!("내 보유" as shares)
     };
     let currency = symbol.country().currency();
     let named = |name: &str, value: String| Fact {
@@ -713,20 +680,17 @@ fn held(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     page::columns(ui, grid, [1, 1], |[left, right]| {
         let [first, second] = halves(left);
         fact(left, first, &named(title, own::shares(h.quantity)));
-        let average = named(
-            tr!("평균 단가", "Average cost"),
-            own::price(currency, h.average_price),
-        );
+        let average = named(tr!("평균 단가"), own::price(currency, h.average_price));
         fact(left, second, &average);
         let [first, second] = halves(right);
-        let value = named(tr!("평가금액", "Value"), own::sum(currency, h.value));
+        let value = named(tr!("평가금액"), own::sum(currency, h.value));
         fact(right, first, &value);
         // The rate is enough as long as the sum is hidden.
         let profit = match own::is_hidden() {
             true => rate,
             false => format!("{profit} · {rate}"),
         };
-        change(right, second, tr!("수익", "P/L"), &profit, trend);
+        change(right, second, tr!("수익" as short), &profit, trend);
     });
     ui.add_space(SECTION - 18.0);
 }
@@ -743,8 +707,8 @@ fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     let low = last.iter().map(|c| c.low).min();
     let high = last.iter().map(|c| c.high).max();
     let time = match last.len() {
-        YEAR.. | 0 => tr!("52주", "52-week").into(),
-        days => trf!("{days}일", "{days}-day"),
+        YEAR.. | 0 => tr!("52주").into(),
+        days => trf!("{days}일"),
     };
     let unknown = || format::UNKNOWN.to_owned();
     let price = |value: Option<Decimal>| value.map_or(unknown(), |v| format::money(currency, v));
@@ -752,23 +716,21 @@ fn traded(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     // The broker only tells it for the stocks that are traded the most.
     let about = || {
         let about = quote.and_then(|q| q.price.checked_mul(volume?));
-        about.map_or(unknown(), |v| {
-            trf!("약 {}", "about {}", format::amount(currency, v))
-        })
+        about.map_or(unknown(), |v| trf!("약 {}", format::amount(currency, v)))
     };
     let today = [
         named(
-            tr!("오늘 거래량", "Volume today").into(),
-            volume.map_or(unknown(), |v| format::count(v) + tr!("주", "")),
+            tr!("오늘 거래량").into(),
+            volume.map_or(unknown(), |v| format::count(v) + tr!("주" as count)),
         ),
         named(
-            tr!("거래대금", "Turnover").into(),
+            tr!("거래대금").into(),
             turnover.map_or_else(about, |v| format::amount(currency, v)),
         ),
     ];
     let year = [
-        named(trf!("{time} 최저", "{time} low"), price(low)),
-        named(trf!("{time} 최고", "{time} high"), price(high)),
+        named(trf!("{time} 최저"), price(low)),
+        named(trf!("{time} 최고"), price(high)),
     ];
     page::columns(ui, grid, [1, 1], |sides| {
         for (ui, facts) in sides.into_iter().zip([today, year]) {
@@ -842,39 +804,32 @@ fn spoken<const N: usize>(parts: [(Phrase, Part); N]) -> [(&'static str, Part); 
 
 fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
     const SUMS: [(Phrase, Part); 6] = [
-        (phrase("매출", "Revenue"), |f| f.revenue),
-        (phrase("영업이익", "Operating income"), |f| {
-            f.operating_income
+        (phrase!("매출"), |f| f.revenue),
+        (phrase!("영업이익"), |f| f.operating_income),
+        (phrase!("EBITDA"), |f| f.ebitda),
+        (phrase!("순이익"), |f| f.net_income),
+        (phrase!("영업활동 현금흐름"), |f| {
+            f.operating_cash_flow
         }),
-        (phrase("EBITDA", "EBITDA"), |f| f.ebitda),
-        (phrase("순이익", "Net income"), |f| f.net_income),
-        (
-            phrase("영업활동 현금흐름", "Operating cash flow"),
-            |f| f.operating_cash_flow,
-        ),
-        (phrase("잉여현금흐름", "Free cash flow"), |f| {
-            f.free_cash_flow
-        }),
+        (phrase!("잉여현금흐름"), |f| f.free_cash_flow),
     ];
     const MARGINS: [(Phrase, Part); 3] = [
-        (phrase("매출총이익률", "Gross margin"), |f| {
+        (phrase!("매출총이익률"), |f| {
             f.margin(|f| f.gross_profit)
         }),
-        (phrase("영업이익률", "Operating margin"), |f| {
+        (phrase!("영업이익률"), |f| {
             f.margin(|f| f.operating_income)
         }),
-        (phrase("순이익률", "Net margin"), |f| {
-            f.margin(|f| f.net_income)
-        }),
+        (phrase!("순이익률"), |f| f.margin(|f| f.net_income)),
     ];
     let Some(Ok(f)) = cx.store.fundamentals.get(symbol) else {
         return;
     };
     ui.add_space(SECTION);
-    page::section(ui, tr!("실적", "Earnings"), |ui| {
+    page::section(ui, tr!("실적"), |ui| {
         let choices = [
-            Choice::new(By::Quarters, tr!("분기", "Quarterly")),
-            Choice::new(By::Years, tr!("연간", "Annual")),
+            Choice::new(By::Quarters, tr!("분기")),
+            Choice::new(By::Years, tr!("연간")),
         ];
         let place = (ui.max_rect(), Align::Max);
         words(ui, "by", place, &mut state.by, &choices);
@@ -885,11 +840,8 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
     };
     if list.is_empty() {
         let text = match state.by {
-            By::Quarters => tr!(
-                "분기 실적 자료가 없습니다.",
-                "There are no quarterly results."
-            ),
-            By::Years => tr!("연간 실적 자료가 없습니다.", "There are no annual results."),
+            By::Quarters => tr!("분기 실적 자료가 없습니다."),
+            By::Years => tr!("연간 실적 자료가 없습니다."),
         };
         page::empty(ui, text, None);
         return;
@@ -907,11 +859,7 @@ fn results(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol) {
     if !missing.is_empty() {
         ui.add_space(14.0);
         let names: Vec<&str> = missing.iter().map(|(name, _)| *name).collect();
-        let text = trf!(
-            "공시 자료에 없는 항목: {}",
-            "Not in the filings: {}",
-            names.join(", ")
-        );
+        let text = trf!("공시 자료에 없는 항목: {}", names.join(", "));
         text::paragraph(ui, &text, 13.0, theme::muted());
     }
 }
@@ -952,8 +900,8 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
     const SPACE: f32 = 48.0;
     page::section_about(
         ui,
-        tr!("투자자별 순매수", "Net buying by investor"),
-        tr!("최근 20거래일", "last 20 trading days"),
+        tr!("투자자별 순매수"),
+        tr!("최근 20거래일"),
         false,
         |_| {},
     );
@@ -961,9 +909,9 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
     days.reverse();
     type Part = fn(&Flow) -> Option<Decimal>;
     let kinds: [(&str, Part); 3] = [
-        (tr!("외국인", "Foreign"), |f| f.foreigner),
-        (tr!("기관", "Institutions"), |f| f.institution),
-        (tr!("개인", "Retail"), |f| f.individual),
+        (tr!("외국인"), |f| f.foreigner),
+        (tr!("기관"), |f| f.institution),
+        (tr!("개인"), |f| f.individual),
     ];
     let size = vec2(ui.available_width(), FLOW);
     let (whole, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -989,15 +937,12 @@ fn flows(ui: &mut Ui, flows: &[Flow]) {
             }
             None => {
                 let latest = values.iter().rev().take(5).flatten();
-                (
-                    tr!("최근 5일", "Last 5 days").into(),
-                    latest.copied().reduce(|a, b| a + b),
-                )
+                (tr!("최근 5일").into(), latest.copied().reduce(|a, b| a + b))
             }
         };
         let right = Align2::RIGHT_CENTER;
         let text = sum.map_or(format::UNKNOWN.into(), |v| {
-            trf!("{}주", "{} shares", format::count(v.abs()))
+            trf!("{}주", format::count(v.abs()))
         });
         let trend = sum.map_or(Trend::Flat, Trend::of);
         let place = paint_change(ui, pos2(rect.right(), y), right, &text, trend, 14.0);
@@ -1019,37 +964,19 @@ fn stock_news(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) {
     list.sort_by_key(|n| std::cmp::Reverse(n.at));
     let count = list.len();
     list.truncate(most);
-    page::section(ui, tr!("이 종목의 뉴스", "News on this stock"), |ui| {
+    page::section(ui, tr!("이 종목의 뉴스"), |ui| {
         let (stock, text, name) = if count > most {
-            let name = trf!(
-                "{} 뉴스 모두 보기",
-                "See all news on {}",
-                store.name(symbol)
-            );
-            (
-                Some(symbol.clone()),
-                trf!("{count}건 모두 보기", "See all {count}"),
-                name,
-            )
+            let name = trf!("{} 뉴스 모두 보기", store.name(symbol));
+            (Some(symbol.clone()), trf!("{count}건 모두 보기"), name)
         } else {
-            (
-                None,
-                tr!("전체 뉴스", "All news").into(),
-                tr!("전체 뉴스 보기", "See all news").into(),
-            )
+            (None, tr!("전체 뉴스").into(), tr!("전체 뉴스 보기").into())
         };
         if more(ui, &text, &name).clicked() {
             cx.act(Act::News(stock));
         }
     });
     if list.is_empty() {
-        let text = news::why_empty(
-            store,
-            tr!(
-                "최근 이 종목을 다룬 뉴스가 없습니다.",
-                "There is no recent news on this stock."
-            ),
-        );
+        let text = news::why_empty(store, tr!("최근 이 종목을 다룬 뉴스가 없습니다."));
         page::empty(ui, &text, None);
         return;
     }
