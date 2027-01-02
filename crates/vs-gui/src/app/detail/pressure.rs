@@ -3,14 +3,16 @@
 
 use eframe::egui::{Align2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::chrono::Datelike;
-use vs_core::{DayPart, Decimal, Origin, Pressure, Store, Symbol};
+use vs_core::{Country, DayPart, Decimal, Origin, Pressure, Store, Symbol};
 
+use super::find::Entry;
 use super::findings::level;
 use crate::app::is_cut_off;
 use crate::chart::past::{self, Past};
 use crate::format;
 use crate::theme;
 use crate::ui::page::{self, Grid};
+use crate::ui::spot::{self, With};
 use crate::ui::text;
 use crate::ui::widgets::{Trend, skeleton};
 
@@ -85,12 +87,41 @@ pub fn show(ui: &mut Ui, store: &Store, grid: &Grid, symbol: &Symbol) {
     });
 }
 
+/// All that stands here, for who looks for something of it. Nobody tells it of American stocks.
+pub fn entries(store: &Store, symbol: &Symbol) -> Vec<Entry> {
+    let without = |why: &str| {
+        let all = LOANS.iter();
+        all.map(|loan| Entry::untold(loan.name, TITLE, why))
+            .collect()
+    };
+    if symbol.country() != Country::Kr {
+        return without("국내 종목만");
+    }
+    let lines = match store.pressure.get(symbol) {
+        Some(known) if !known.is_empty() => {
+            let all = LOANS.iter().map(|loan| {
+                let answer = Finding::of(loan, (loan.days)(known)).answer;
+                let id = spot::name(("loan", loan.name));
+                Entry::line(loan.name, TITLE, answer.map(str::to_owned), id)
+            });
+            all.collect()
+        }
+        None if !is_cut_off(store) => without("불러오는 중"),
+        _ => without("알 수 없음"),
+    };
+    let start = Entry::start(TITLE, spot::name(("label", TITLE)));
+    [start].into_iter().chain(lines).collect()
+}
+
 fn one(ui: &mut Ui, loan: &Loan, days: &[DayPart], symbol: &Symbol) {
     let finding = Finding::of(loan, days);
     let size = vec2(ui.available_width(), NAME + ANSWER);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let spoken = format!("{}, {}", loan.name, finding.answer.unwrap_or("알 수 없음"));
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &spoken));
+    // The sentence begins close below.
+    let words = rect.with_max_y(rect.bottom() - 5.0);
+    spot::mark(ui, spot::name(("loan", loan.name)), words, With::Below);
     let left = Align2::LEFT_CENTER;
     let at = pos2(rect.left(), rect.top() + NAME / 2.0);
     text::paint(

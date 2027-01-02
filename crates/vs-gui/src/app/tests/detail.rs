@@ -137,7 +137,12 @@ fn many_ways_lead_back() {
 #[test]
 fn escape_closes_one_thing_after_the_other() {
     let mut hand = Hand::new(World::Sample);
-    for what in ["key ctrl+K", "key ctrl+J", "click 거래 방식: 모의투자"] {
+    for what in [
+        "key G",
+        "key ctrl+K",
+        "key ctrl+J",
+        "click 거래 방식: 모의투자",
+    ] {
         hand.play(&format!("detail NVDA; {what}; rest"));
         assert!(hand.app().is_covered(), "{what}");
         hand.key(Modifiers::NONE, Key::Escape);

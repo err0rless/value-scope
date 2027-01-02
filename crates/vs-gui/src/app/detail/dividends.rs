@@ -7,12 +7,13 @@ mod words;
 use eframe::egui::{Align2, Color32, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{
-    Country, Currency, Decimal, Fundamentals, Holding, Link, Origin, Payout, Payouts, Source,
-    Store, Symbol, TradeMode,
+    Country, Currency, Decimal, Fundamentals, Link, Origin, Payout, Payouts, Source, Store, Symbol,
+    TradeMode,
 };
 
 use self::words::{Afford, Known, Part, afforded};
 use super::everything::fact;
+use super::find::{self, Entry, Turn};
 use crate::app::payouts::{History, rhythm};
 use crate::app::stock::figures_of;
 use crate::app::{Act, Cx, Page, figures, is_cut_off};
@@ -22,11 +23,16 @@ use crate::ui::icons::Icon;
 use crate::ui::menus;
 use crate::ui::motion;
 use crate::ui::page::{self, Grid};
+use crate::ui::spot;
 use crate::ui::text;
 use crate::ui::widgets::{icon_button, more, skeleton};
 
 const TITLE: &str = "배당";
 const ABOUT: &str = "한 주에, 세전";
+const YEAR: &str = "최근 1년";
+const GROWTH: &str = "늘어난 속도";
+const AFFORD: &str = "배당 여력";
+const LAST: &str = "지난 배당";
 const CUT_OFF: &str = "토스증권에 연결하지 못해 지난 배당을 알 수 없습니다.";
 
 /// The chart with the two lines above it.
@@ -66,6 +72,50 @@ impl State {
         self.past = None;
     }
 
+    /// Back from every single payment to all the rest.
+    pub fn show_parts(&mut self) {
+        self.is_turning = self.has_all;
+    }
+
+    /// All that stands here, for who looks for something of it.
+    pub fn entries(&mut self, store: &Store, symbol: &Symbol, today: NaiveDate) -> Vec<Entry> {
+        let start = |title: &'static str| {
+            Entry::start(title, spot::name(("label", title))).after(Turn::Parts)
+        };
+        let parts = [GROWTH, AFFORD, LAST];
+        // Why there is nothing yet, or nothing at all.
+        let without = |why: &str| {
+            let rest = [YEAR].into_iter().chain(parts);
+            let rest = rest.map(|title| Entry::untold(title, find::START, why));
+            [start(TITLE)].into_iter().chain(rest).collect()
+        };
+        let (Some(found), Some(f)) = (found(store, symbol), figures_of(store, symbol)) else {
+            return without("불러오는 중");
+        };
+        let (payouts, f) = (found.ok(), f.ok());
+        let Some(history) = self.history(symbol, payouts, f, today).cloned() else {
+            return without("알 수 없음");
+        };
+        if !history.has_paid() {
+            return without("배당 없음");
+        }
+        let known = Known::of(symbol, &history, payouts, f, today);
+        let mut all: Vec<Entry> = [TITLE, YEAR].into_iter().chain(parts).map(start).collect();
+        let mut add = |part, facts: Vec<Fact>| {
+            all.extend(facts.into_iter().map(|fact| {
+                let id = spot::name(("fact", &fact.name));
+                Entry::line(fact.name, part, fact.value, id).after(Turn::Parts)
+            }));
+        };
+        let currency = symbol.country().currency();
+        add("배당 · 최근 1년", year(store, &known, currency));
+        if let Some(own) = held(store, &known) {
+            add("배당 · 내 보유", own.facts.into());
+        }
+        add("배당 · 늘어난 속도", grown(&known));
+        all
+    }
+
     /// Decades of payments are only gone through again when one of them is new.
     fn history(
         &mut self,
@@ -94,16 +144,20 @@ impl State {
     }
 }
 
-pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &Symbol) {
-    let store = cx.store;
-    let today = cx.now.date_naive();
+/// What was paid, or why nobody can tell. `None` as long as that is on its way.
+fn found<'a>(store: &'a Store, symbol: &Symbol) -> Option<Result<&'a Payouts, &'a str>> {
     let found = store.payouts.as_ref().filter(|(of, _)| of == symbol);
-    let found = match found {
+    match found {
         Some((_, found)) => Some(found.as_ref().map(|paid| &**paid).map_err(|why| &**why)),
         // Who doesn't know the price doesn't get here.
         None => is_cut_off(store).then_some(Err(CUT_OFF)),
-    };
-    let (Some(found), Some(f)) = (found, figures_of(store, symbol)) else {
+    }
+}
+
+pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &Symbol) {
+    let store = cx.store;
+    let today = cx.now.date_naive();
+    let (Some(found), Some(f)) = (found(store, symbol), figures_of(store, symbol)) else {
         return waiting(ui, grid);
     };
     let (payouts, f) = (found.ok(), f.ok());
@@ -117,15 +171,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &S
         page::section_about(ui, TITLE, "", is_sample, |_| {});
         return missing(ui, cx, symbol, found.err());
     };
-    // Without a single payment the years come from the reports, and so has everything else.
-    let payouts = payouts.filter(|paid| !history.is_reported || !paid.paid.is_empty());
-    let known = Known {
-        symbol,
-        history: &history,
-        payouts,
-        f,
-        today,
-    };
+    let known = Known::of(symbol, &history, payouts, f, today);
+    let payouts = known.payouts;
     if !history.has_paid() {
         page::section_about(ui, TITLE, "", is_sample, |_| {});
         page::empty(ui, &known.headline(), None);
@@ -141,7 +188,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &S
         };
         let id = main.id().with(("paid", symbol));
         history.chart(main, id, name, currency, [CHART, grid.width(1)]);
-        year(side, store, &known, currency);
+        last_year(side, store, &known, currency);
     });
     ui.add_space(BETWEEN);
     let id = ui.id().with(("payments", symbol));
@@ -183,16 +230,53 @@ fn missing(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, why: Option<&str>) {
 
 // --- The last year ------------------------------------------------------------
 
+/// A name with what it is now, and what that means.
+struct Fact {
+    name: String,
+    value: Option<String>,
+    what: &'static str,
+}
+
+impl Fact {
+    fn new(name: impl Into<String>, value: Option<String>, what: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            what,
+        }
+    }
+
+    fn show(self, ui: &mut Ui) {
+        fact(ui, &self.name, self.value, self.what);
+    }
+}
+
 /// What somebody gets for the price of now, and what the user gets for theirs.
-fn year(ui: &mut Ui, store: &Store, known: &Known, currency: Currency) {
-    page::section(ui, "최근 1년", |_| {});
-    let symbol = known.symbol;
-    let paid = known.payouts.and_then(|payouts| payouts.year(known.today));
-    let reported = known.f.and_then(|f| f.latest.dividend_per_share);
-    let each = paid.map(|paid| paid.iter().map(|p| p.amount).sum::<Decimal>());
-    let is_reported = each.is_none();
-    let each = each.or(reported);
-    let price = store.quotes.get(symbol).map(|quote| quote.price);
+fn last_year(ui: &mut Ui, store: &Store, known: &Known, currency: Currency) {
+    page::section(ui, YEAR, |_| {});
+    for fact in year(store, known, currency) {
+        fact.show(ui);
+    }
+    if let Some(own) = held(store, known) {
+        ui.add_space(22.0);
+        page::section_about(ui, own.title, &own.count, false, |_| {});
+        own.facts.into_iter().for_each(|fact| fact.show(ui));
+    }
+}
+
+/// What a share got in the last year. The reports tell it where nobody tells the payments.
+fn each(known: &Known) -> Option<Decimal> {
+    match known.last_year() {
+        Some(paid) => Some(paid.iter().map(|p| p.amount).sum()),
+        None => known.f?.latest.dividend_per_share,
+    }
+}
+
+fn year(store: &Store, known: &Known, currency: Currency) -> Vec<Fact> {
+    let paid = known.last_year();
+    let is_reported = paid.is_none();
+    let each = each(known);
+    let price = store.quotes.get(known.symbol).map(|quote| quote.price);
     let price = price.filter(|price| *price > Decimal::ZERO);
     let rate = each
         .zip(price)
@@ -209,10 +293,10 @@ fn year(ui: &mut Ui, store: &Store, known: &Known, currency: Currency) {
         true => "실적 보고서에 적힌 최근 1년의 금액입니다.",
         false => "최근 1년에 배당락일이나 기준일이 지난 배당을 모두 더했습니다.",
     };
-    fact(ui, "주당 배당", each.map(amount), what);
+    let mut all = vec![Fact::new("주당 배당", each.map(amount), what)];
     if each.is_some_and(|each| each.is_zero()) {
         // Everything that is made from it would say the same again.
-        return;
+        return all;
     }
     // The reports have another sum for it, which may not have the same name.
     let what = match is_reported {
@@ -222,7 +306,7 @@ fn year(ui: &mut Ui, store: &Store, known: &Known, currency: Currency) {
              적힌 배당으로 계산해서 조금 다를 수 있습니다."
         }
     };
-    fact(ui, "주가 대비", rate.map(percent), what);
+    all.push(Fact::new("주가 대비", rate.map(percent), what));
     if let (Some(paid), Some(payouts)) = (paid, known.payouts) {
         // What came only once is no part of a rhythm.
         let is_usual = |p: &&Payout| {
@@ -231,35 +315,43 @@ fn year(ui: &mut Ui, store: &Store, known: &Known, currency: Currency) {
         };
         let count = paid.iter().filter(is_usual).count();
         let what = "최근 1년 동안 배당이 나온 횟수로 정했습니다.";
-        fact(ui, "주기", Some(rhythm(count)), what);
+        all.push(Fact::new("주기", Some(rhythm(count)), what));
     }
-    let Some(portfolio) = store.portfolio() else {
-        return;
-    };
-    let holding = portfolio.holdings.iter().find(|h| h.symbol == *symbol);
-    if let Some((h, each)) = holding.zip(each) {
-        let is_paper = portfolio.mode == TradeMode::Paper && portfolio.origin == Origin::Live;
-        let title = if is_paper {
+    all
+}
+
+/// What the user has of it, and what that brings.
+struct Own {
+    title: &'static str,
+    count: String,
+    facts: [Fact; 2],
+}
+
+fn held(store: &Store, known: &Known) -> Option<Own> {
+    let each = each(known).filter(|each| !each.is_zero())?;
+    let portfolio = store.portfolio()?;
+    let mut holdings = portfolio.holdings.iter();
+    let h = holdings.find(|h| h.symbol == *known.symbol)?;
+    let is_paper = portfolio.mode == TradeMode::Paper && portfolio.origin == Origin::Live;
+    let sum = each.checked_mul(h.quantity);
+    let sum = sum.map(|sum| own::sum(h.currency, sum));
+    let of_all = "지금 가진 수량에 최근 1년의 주당 배당을 곱했습니다. 세금을 떼기 전이고, 앞으로도 \
+                  똑같이 나온다는 뜻은 아닙니다.";
+    let paid = Some(h.average_price).filter(|paid| *paid > Decimal::ZERO);
+    let rate = paid.and_then(|paid| each.checked_div(paid));
+    let of_price = "최근 1년의 주당 배당을 내가 산 평균 가격으로 나눈 값입니다.";
+    Some(Own {
+        title: if is_paper {
             "모의 보유"
         } else {
             "내 보유"
-        };
-        ui.add_space(22.0);
-        page::section_about(ui, title, &own::shares(h.quantity), false, |_| {});
-        held(ui, h, each);
-    }
-}
-
-fn held(ui: &mut Ui, h: &Holding, each: Decimal) {
-    let sum = each.checked_mul(h.quantity);
-    let sum = sum.map(|sum| own::sum(h.currency, sum));
-    let what = "지금 가진 수량에 최근 1년의 주당 배당을 곱했습니다. 세금을 떼기 전이고, 앞으로도 똑같이 \
-                나온다는 뜻은 아닙니다.";
-    fact(ui, "1년 배당", sum, what);
-    let paid = Some(h.average_price).filter(|paid| *paid > Decimal::ZERO);
-    let rate = paid.and_then(|paid| each.checked_div(paid));
-    let what = "최근 1년의 주당 배당을 내가 산 평균 가격으로 나눈 값입니다.";
-    fact(ui, "산 가격 대비", rate.map(percent), what);
+        },
+        count: own::shares(h.quantity),
+        facts: [
+            Fact::new("1년 배당", sum, of_all),
+            Fact::new("산 가격 대비", rate.map(percent), of_price),
+        ],
+    })
 }
 
 fn percent(rate: Decimal) -> String {
@@ -282,12 +374,12 @@ fn parts(
     currency: Currency,
 ) -> bool {
     page::columns(ui, grid, [1, 1, 1], |[growth, share, paid]| {
-        grown(growth, known);
+        growth_of(growth, known);
         afford(share, known);
         match known.payouts.filter(|payouts| !payouts.paid.is_empty()) {
             Some(payouts) => last(paid, known, payouts, currency),
             None => {
-                page::section(paid, "지난 배당", |_| {});
+                page::section(paid, LAST, |_| {});
                 missing(paid, cx, known.symbol, why);
                 false
             }
@@ -295,23 +387,29 @@ fn parts(
     })
 }
 
-fn grown(ui: &mut Ui, known: &Known) {
-    page::section_about(ui, "늘어난 속도", "전해보다", false, |_| {});
+fn grown(known: &Known) -> Vec<Fact> {
+    let what = "연평균은 그 기간에 해마다 같은 비율로 늘었다고 볼 때의 값입니다. 평소보다 크게 많았던 \
+                배당은 한 번뿐이라 빼고 견줍니다.";
     let all = match known.has_stopped() {
         true => Vec::new(),
         false => known.history.growth(),
     };
-    let what = "연평균은 그 기간에 해마다 같은 비율로 늘었다고 볼 때의 값입니다. 평소보다 크게 많았던 \
-                배당은 한 번뿐이라 빼고 견줍니다.";
-    for (name, rate) in &all {
-        fact(ui, name, rate.map(format::growth), what);
-    }
-    if let Some(cut) = known.last_cut() {
-        let what = "한 해에 나온 배당이 전해보다 적었던 마지막 해입니다.";
-        fact(ui, "마지막으로 줄어든 해", Some(cut), what);
-    } else if all.is_empty() {
+    let all = all
+        .into_iter()
+        .map(|(name, rate)| Fact::new(name, rate.map(format::growth), what));
+    let what = "한 해에 나온 배당이 전해보다 적었던 마지막 해입니다.";
+    let cut = known.last_cut();
+    let cut = cut.map(|cut| Fact::new("마지막으로 줄어든 해", Some(cut), what));
+    all.chain(cut).collect()
+}
+
+fn growth_of(ui: &mut Ui, known: &Known) {
+    page::section_about(ui, GROWTH, "전해보다", false, |_| {});
+    let all = grown(known);
+    if all.is_empty() {
         page::empty(ui, "두 해를 견줄 만큼 기록이 쌓이지 않았습니다.", None);
     }
+    all.into_iter().for_each(|fact| fact.show(ui));
     if known.is_converted() {
         ui.add_space(6.0);
         let words = "다른 나라 회사라서 달러로 바꾼 금액은 환율에 따라서도 늘고 줍니다.";
@@ -322,13 +420,7 @@ fn grown(ui: &mut Ui, known: &Known) {
 /// What part of what was earned went to the owners, year by year.
 fn afford(ui: &mut Ui, known: &Known) {
     const MOST: usize = 6;
-    page::section_about(
-        ui,
-        "배당 여력",
-        "번 돈에서 배당으로 나간 비율",
-        false,
-        |_| {},
-    );
+    page::section_about(ui, AFFORD, "번 돈에서 배당으로 나간 비율", false, |_| {});
     let mut all = known.f.map_or(Vec::new(), afforded);
     all.truncate(MOST);
     if all.is_empty() {
@@ -426,7 +518,7 @@ fn last(ui: &mut Ui, known: &Known, payouts: &Payouts, currency: Currency) -> bo
         Country::Us => "배당락일",
         Country::Kr => "기준일",
     };
-    page::section_about(ui, "지난 배당", day, false, |ui| {
+    page::section_about(ui, LAST, day, false, |ui| {
         if paid.len() > MOST {
             is_wanted = more(ui, "모두 보기", "지난 배당 모두 보기").clicked();
         }
@@ -596,13 +688,13 @@ fn waiting(ui: &mut Ui, grid: &Grid) {
         skeleton(main, at(13.0), 0.5 * rect.width(), 15.0);
         skeleton(main, at(50.0), 110.0, 11.0);
         skeleton(main, at(70.0), 72.0, 14.0);
-        lines(side, "최근 1년", 3);
+        lines(side, YEAR, 3);
     });
     ui.add_space(BETWEEN);
     page::columns(ui, grid, [1, 1, 1], |[growth, share, paid]| {
-        lines(growth, "늘어난 속도", LINES);
-        lines(share, "배당 여력", LINES);
-        lines(paid, "지난 배당", LINES);
+        lines(growth, GROWTH, LINES);
+        lines(share, AFFORD, LINES);
+        lines(paid, LAST, LINES);
     });
 }
 

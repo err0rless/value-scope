@@ -8,6 +8,7 @@ use eframe::egui::{
 use vs_core::screen::{self, Row};
 use vs_core::{Country, Decimal, Link, Metric, Origin, ScreenState, Source, Store, Symbol};
 
+use super::find::{Entry, Turn};
 use super::peers::{self, Group, Peers, Standing};
 use crate::app::{Act, Cx, is_cut_off};
 use crate::chart::past;
@@ -17,6 +18,7 @@ use crate::ui::icons::{Icon, paint_icon};
 use crate::ui::menus;
 use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Grid, Note};
+use crate::ui::spot;
 use crate::ui::text;
 use crate::ui::widgets::{Touch, focus_ring, skeleton, whole_on_hover};
 
@@ -25,6 +27,8 @@ pub struct State {
     /// The narrowest line of business until the user chooses another one.
     business: Option<String>,
     metric: Option<Metric>,
+    /// What somebody looks for, which is like a click on it.
+    wanted: Option<Metric>,
     peers: Peers,
 }
 
@@ -32,6 +36,29 @@ impl State {
     /// For another stock. By what they are compared stays.
     pub fn start_over(&mut self) {
         self.business = None;
+    }
+
+    pub fn turn_to(&mut self, metric: Metric) {
+        self.wanted = Some(metric);
+    }
+
+    /// Which of the lines of business is shown.
+    fn at(&self) -> usize {
+        let chosen = |group: &Group| Some(&group.name) == self.business.as_ref();
+        self.peers.groups().iter().position(chosen).unwrap_or(0)
+    }
+
+    /// All that stands here, for who looks for something of it.
+    pub fn entries(&self) -> Vec<Entry> {
+        let start = Entry::start(TITLE, spot::name(("label", TITLE)));
+        let group = self.peers.groups().get(self.at());
+        let standings = group.into_iter().flat_map(|group| &group.standings);
+        let lines = standings.map(|s| {
+            let id = spot::name(("standing", s.metric));
+            let rank = s.own.map(|own| own.rank());
+            Entry::line(s.metric.name(), TITLE, rank, id).after(Turn::Metric(s.metric))
+        });
+        [start].into_iter().chain(lines).collect()
     }
 }
 
@@ -43,17 +70,16 @@ const SMALL: f32 = 13.0;
 pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &Symbol) {
     let store = cx.store;
     let businesses = store.sectors.get(symbol).map_or(&[][..], |all| all);
+    let peers = &mut state.peers;
+    peers.update(symbol, businesses, &store.screening.rows);
+    let at = state.at();
     let State {
         business,
         metric,
+        wanted: looked_for,
         peers,
     } = state;
-    peers.update(symbol, businesses, &store.screening.rows);
     let groups = peers.groups();
-    let chosen = groups
-        .iter()
-        .position(|g| Some(&g.name) == business.as_ref());
-    let at = chosen.unwrap_or(0);
     let Some(group) = groups.get(at) else {
         return missing(ui, grid, store, symbol);
     };
@@ -63,7 +89,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &S
     };
     page::columns(ui, grid, [2, 1], |[main, side]| {
         let wanted = head(main, groups, at, store.screening.origin == Origin::Sample);
-        let other = table(main, group, standing.metric);
+        let other = table(main, group, standing.metric).or(looked_for.take());
         below(main, store, group);
         let now = 16 * at + standing.metric as usize;
         let next = 16 * wanted.unwrap_or(at) + other.unwrap_or(standing.metric) as usize;

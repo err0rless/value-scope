@@ -65,6 +65,7 @@ The app starts without any keys: prices and holdings are samples then, while new
 | Keys | Action |
 | --- | --- |
 | `Ctrl+F` or `Ctrl+K` | Search for a stock |
+| `G` | Search for a figure, on the page with the details of a stock (`상세`) |
 | `Ctrl+J` | Ask the assistant |
 | `Ctrl+,` | Open the settings |
 | `Ctrl+H` | Hide or show amounts |

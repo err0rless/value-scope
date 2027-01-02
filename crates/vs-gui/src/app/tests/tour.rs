@@ -66,6 +66,51 @@ pub const TOUR: &[Stop] = &[
         "detail 005930; scroll -46; click 분기; rest; scroll -99; rest",
     ),
     (
+        "the search for a figure",
+        World::Sample,
+        "detail NVDA; key G; rest",
+    ),
+    (
+        "figures that are searched for",
+        World::Sample,
+        "detail 005930; key G; rest; text 배당; rest",
+    ),
+    (
+        "what the user gets among the figures",
+        World::Sample,
+        "detail AAPL; key G; rest; text 내 배당; rest",
+    ),
+    (
+        "figures that nobody tells",
+        World::Sample,
+        "detail NVDA; loses NVDA; key G; rest; text 배당; rest",
+    ),
+    (
+        "a search for a figure without a result",
+        World::Sample,
+        "detail NVDA; key G; rest; text qqqq; rest",
+    ),
+    (
+        "strange figures that are searched for",
+        World::Extreme,
+        "detail NVDA; key G; rest; text 시가총액; rest",
+    ),
+    (
+        "a search before anything is there",
+        World::Empty,
+        "detail NVDA; key G; rest",
+    ),
+    (
+        "a figure that was found",
+        World::Sample,
+        "detail NVDA; key G; rest; text roic; rest; key Enter; run 45",
+    ),
+    (
+        "a part of the page that was found",
+        World::Sample,
+        "detail 005930; key G; rest; text 공매도; rest; key Enter; run 45",
+    ),
+    (
         "years of everything",
         World::Sample,
         "page 계좌; click 3년; rest",
@@ -835,8 +880,9 @@ pub const TOUR: &[Stop] = &[
 ];
 
 /// Where something is on its way, so that a light passes over its place until it arrives.
-pub const WAITING: [&str; 16] = [
+pub const WAITING: [&str; 17] = [
     "a question on its way",
+    "a search before anything is there",
     "a stock without anything",
     "a summary on its way",
     "a wish on its way",

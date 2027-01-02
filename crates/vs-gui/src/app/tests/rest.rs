@@ -172,6 +172,16 @@ fn nothing_keeps_the_user_waiting() {
     check("another business", &|hand| {
         hand.play("enter 업종 고르기; rest; click 예시 산업");
     });
+    check("the search for a figure", &|hand| {
+        hand.key(Modifiers::NONE, Key::G)
+    });
+    check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
+    check("a figure far away", &|hand| {
+        hand.play("key G; rest; text 총주주환원율; rest; key Enter")
+    });
+    check("one that only a year has", &|hand| {
+        hand.play("enter 분기; key G; rest; text roic; rest; key Enter")
+    });
     check("the way back", &|hand| {
         hand.key(Modifiers::NONE, Key::Escape)
     });
@@ -289,6 +299,14 @@ fn without_animations_everything_is_there_at_once() {
     });
     check("another subject", &|hand| hand.click("성장,"));
     check("its quarters", &|hand| hand.click("분기"));
+    check("the search for a figure", &|hand| {
+        hand.key(Modifiers::NONE, Key::G)
+    });
+    check("what fits", &|hand| hand.write("총주주환원율"));
+    check("the way to it", &|hand| {
+        hand.key(Modifiers::NONE, Key::Enter)
+    });
+    check("the end of its mark", &|hand| hand.play("rest; rest"));
     check("the way back", &|hand| {
         hand.key(Modifiers::NONE, Key::Escape)
     });

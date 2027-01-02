@@ -22,6 +22,7 @@ use crate::ui::inside;
 use crate::ui::menus;
 use crate::ui::motion;
 use crate::ui::page;
+use crate::ui::spot::{self, With};
 use crate::ui::text;
 use crate::ui::widgets::{Touch, focus_ring, skeleton};
 use course::{Course, Courses};
@@ -465,7 +466,8 @@ pub(super) fn read() -> Sense {
     Sense::focusable_noninteractive() | Sense::hover()
 }
 
-/// The place of a figure. It lights up, and says more under the pointer or with the focus.
+/// The place of a figure. It lights up, and says more under the pointer or with the focus. Who
+/// looks for it gets there by the same `id`.
 pub(super) fn place(
     ui: &mut Ui,
     id: impl Hash,
@@ -474,11 +476,14 @@ pub(super) fn place(
     info: impl Fn() -> WidgetInfo,
 ) -> Response {
     let lit = rect.expand2(vec2(ROOM, -0.5));
-    let response = ui.interact(lit, ui.id().with(id), sense);
+    let response = ui.interact(lit, ui.id().with(&id), sense);
     response.widget_info(info);
-    let touch = Touch::of(ui, &response);
+    let shown = spot::here(ui, spot::name(&id), rect, With::Nothing);
+    let mut touch = Touch::of(ui, &response);
+    touch.hover = touch.hover.max(shown);
     let round = CornerRadius::from(theme::RADIUS);
     ui.painter().rect_filled(lit, round, touch.light());
+    spot::bar(ui, rect, shown);
     focus_ring(ui, &response, lit.shrink(1.0), theme::RADIUS);
     response
 }
@@ -502,7 +507,7 @@ pub(super) fn fact(ui: &mut Ui, height: f32, name: &str, value: Option<String>, 
     text::paint_number(ui, at, right, value, font, color_of(value));
 }
 
-fn text_of(f: &Fundamentals, kind: Kind) -> String {
+pub(super) fn text_of(f: &Fundamentals, kind: Kind) -> String {
     match kind.value(f) {
         Value::Known(value) => kind.text(f.currency, value),
         Value::Word(word, _) => word.into(),

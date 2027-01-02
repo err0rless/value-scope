@@ -240,7 +240,7 @@ fn many_quick_choices_end_at_the_last_one() {
 }
 
 /// The marks of the chosen rows, from top to bottom.
-fn marks(hand: &Hand) -> Vec<Rect> {
+pub(super) fn marks(hand: &Hand) -> Vec<Rect> {
     let shapes = hand.harness.output().shapes.iter();
     let marks = shapes.filter_map(|clipped| match &clipped.shape {
         // A scroll bar is as narrow, but much longer.

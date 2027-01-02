@@ -1,12 +1,13 @@
 //! All figures at the end of the page, for who wants to see them all: what the market pays, how
 //! the price has moved, and every line of the reports, year by year or quarter by quarter.
 
-use eframe::egui::{Align, Align2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eframe::egui::{Align, Align2, Id, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::{
     Balance, Candle, Currency, Decimal, Figures, Fundamentals, Interval, Origin, Part, Store,
     Symbol,
 };
 
+use super::find::{self, Entry, Turn};
 use super::movement::{Movement, Since};
 use crate::app::figures::{self, kind::Kind};
 use crate::app::stock::figures_of;
@@ -15,6 +16,7 @@ use crate::theme;
 use crate::ui::menus;
 use crate::ui::motion;
 use crate::ui::page::{self, Grid, SECTION};
+use crate::ui::spot::{self, With};
 use crate::ui::text;
 use crate::ui::widgets::{Choice, words};
 
@@ -26,6 +28,12 @@ const NAME: f32 = 190.0;
 const SMALL: f32 = 13.0;
 const SIZE: f32 = 14.5;
 
+const ALL: &str = "모든 지표";
+const WORTH: &str = "기업 가치";
+const CHANGE: &str = "주가 변화";
+const PLACE: &str = "주가 위치와 변동";
+const REPORTS: &str = "실적의 모든 항목";
+
 /// How long a period is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum By {
@@ -34,7 +42,20 @@ pub enum By {
     Quarter,
 }
 
-pub fn show(ui: &mut Ui, store: &Store, grid: &Grid, by: &mut By, symbol: &Symbol) {
+#[derive(Default)]
+pub struct State {
+    by: By,
+    /// What somebody looks for is only there among these.
+    wanted: Option<By>,
+}
+
+impl State {
+    pub fn turn_to(&mut self, by: By) {
+        self.wanted = Some(by);
+    }
+}
+
+pub fn show(ui: &mut Ui, store: &Store, grid: &Grid, state: &mut State, symbol: &Symbol) {
     let Some(Ok(f)) = figures_of(store, symbol) else {
         // The top of the page says why there is nothing, or that it is on its way.
         return;
@@ -45,53 +66,134 @@ pub fn show(ui: &mut Ui, store: &Store, grid: &Grid, by: &mut By, symbol: &Symbo
     ui.push_id("everything", |ui| {
         market(ui, grid, symbol, f, days);
         ui.add_space(SECTION);
-        reports(ui, f, by);
+        reports(ui, f, state);
         figures::notes(ui, f);
     });
 }
 
+/// All that stands here, for who looks for something of it. Without the figures nothing does.
+pub fn entries(
+    symbol: &Symbol,
+    f: Option<&Fundamentals>,
+    days: &[Candle],
+    State { by, .. }: &State,
+) -> Vec<Entry> {
+    let untold = |name, part| Entry::untold(name, part, "알 수 없음");
+    let start = |name, id: Id| match f {
+        Some(_) => Entry::start(name, id),
+        None => untold(name, find::START),
+    };
+    let line = |name, part, value: Option<String>, id: Id| match f {
+        Some(_) => Entry::line(name, part, value, id),
+        None => untold(name, part),
+    };
+    let label = |title| spot::name(("label", title));
+    let mut all = vec![
+        start(WORTH, label(ALL)),
+        start(CHANGE, label(CHANGE)),
+        start(PLACE, label(PLACE)),
+        start(REPORTS, label(REPORTS)),
+    ];
+    for kind in VALUE {
+        let id = spot::name(("figure", symbol, kind));
+        let value = f.map(|f| figures::text_of(f, kind));
+        all.push(line(kind.name(), WORTH, value, id));
+    }
+    let movement = Movement::of(days);
+    let fact = |name| spot::name(("fact", name));
+    for (name, since) in SINCE {
+        let now = movement.as_ref().and_then(|m| m.since(since));
+        let now = now.map(format::signed_percent);
+        all.push(line(name, CHANGE, now, fact(name)));
+    }
+    let currency = f.map_or(symbol.country().currency(), |f| f.currency);
+    for (name, now, _) in places(movement.as_ref(), currency) {
+        all.push(line(name, PLACE, now, fact(name)));
+    }
+    let known = f.map(|f| (f, periods(f, By::Year), periods(f, By::Quarter)));
+    for (title, lines) in GROUPS {
+        let Some((f, years, quarters)) = &known else {
+            all.push(untold(title, find::START));
+            all.extend(lines.iter().map(|line| untold(line.name, title)));
+            continue;
+        };
+        // What can be seen already needs no turn.
+        let mut places = [(By::Year, years), (By::Quarter, quarters)];
+        places.sort_by_key(|(at, _)| at != by);
+        let place = |line: &Line| {
+            let at = places.iter().find(|(by, all)| line.is_told(*by, all));
+            at.map(|(by, _)| *by)
+        };
+        let first = lines.iter().filter_map(place).min_by_key(|at| at != by);
+        let start = spot::name(("group", title));
+        all.push(match first {
+            Some(at) => Entry::start(title, start).after(Turn::By(at)),
+            None => Entry::untold(title, find::START, lines[0].why_not()),
+        });
+        for line in lines {
+            let Some(at) = place(line) else {
+                all.push(Entry::untold(line.name, title, line.why_not()));
+                continue;
+            };
+            // A single quarter only counts where no year says anything, or it would be taken for
+            // one.
+            let now = match line.is_told(By::Year, years) {
+                true => years.last(),
+                false => quarters.last(),
+            };
+            let now = now.and_then(line.of);
+            let now = now.map(|now| write(line, f.currency, now));
+            let id = spot::name(("line", symbol, title, line.name));
+            all.push(Entry::line(line.name, title, now, id).after(Turn::By(at)));
+        }
+    }
+    all
+}
+
 // --- What the market says -----------------------------------------------------
+
+const VALUE: [Kind; 11] = [
+    Kind::MarketCap,
+    Kind::EnterpriseValue,
+    Kind::Per,
+    Kind::Pbr,
+    Kind::Psr,
+    Kind::EvEbitda,
+    Kind::Peg,
+    Kind::CashYield,
+    Kind::Dividend,
+    Kind::Buyback,
+    Kind::ShareholderYield,
+];
+
+const SINCE: [(&str, Since); 8] = [
+    ("7일", Since::Days(7)),
+    ("1개월", Since::Months(1)),
+    ("3개월", Since::Months(3)),
+    ("6개월", Since::Months(6)),
+    ("올해", Since::NewYear),
+    ("1년", Since::Months(12)),
+    ("3년", Since::Months(36)),
+    ("5년", Since::Months(60)),
+];
 
 /// How highly the company is valued, side by side with how its price got there.
 fn market(ui: &mut Ui, grid: &Grid, symbol: &Symbol, f: &Fundamentals, days: &[Candle]) {
-    const VALUE: [Kind; 11] = [
-        Kind::MarketCap,
-        Kind::EnterpriseValue,
-        Kind::Per,
-        Kind::Pbr,
-        Kind::Psr,
-        Kind::EvEbitda,
-        Kind::Peg,
-        Kind::CashYield,
-        Kind::Dividend,
-        Kind::Buyback,
-        Kind::ShareholderYield,
-    ];
-    const SINCE: [(&str, Since); 8] = [
-        ("7일", Since::Days(7)),
-        ("1개월", Since::Months(1)),
-        ("3개월", Since::Months(3)),
-        ("6개월", Since::Months(6)),
-        ("올해", Since::NewYear),
-        ("1년", Since::Months(12)),
-        ("3년", Since::Months(36)),
-        ("5년", Since::Months(60)),
-    ];
     let is_sample = f.origin == Origin::Sample;
     let movement = Movement::of(days);
     page::columns(ui, grid, [1, 1, 1], |[value, change, place]| {
-        page::section_about(value, "모든 지표", "기업 가치", is_sample, |_| {});
+        page::section_about(value, ALL, WORTH, is_sample, |_| {});
         for kind in VALUE {
             figures::row(value, symbol, Some(f), kind);
         }
-        page::section_about(change, "주가 변화", "배당 제외", false, |_| {});
+        page::section_about(change, CHANGE, "배당 제외", false, |_| {});
         for (name, since) in SINCE {
             let now = movement.as_ref().and_then(|m| m.since(since));
             let what =
                 "그때의 종가와 지금 주가를 견줍니다. 액면분할은 반영하고 배당은 넣지 않았습니다.";
             fact(change, name, now.map(format::signed_percent), what);
         }
-        page::section(place, "주가 위치와 변동", |_| {});
+        page::section(place, PLACE, |_| {});
         for (name, text, what) in places(movement.as_ref(), f.currency) {
             fact(place, name, text, what);
         }
@@ -215,6 +317,22 @@ const fn line(name: &'static str, write: Write, of: Of, what: &'static str) -> L
         write,
         is_short: true,
         what,
+    }
+}
+
+impl Line {
+    /// Whether it stands among these. A bank tells no sales, and many companies no research.
+    fn is_told(&self, by: By, periods: &[Period]) -> bool {
+        let is_told = periods.iter().any(|p| (self.of)(p).is_some());
+        is_told && (by == By::Year || self.is_short)
+    }
+
+    /// Why it stands nowhere.
+    fn why_not(&self) -> &'static str {
+        match self.write {
+            Percent | Growth | Times => "계산할 수 없음",
+            Amount | Money | Dividend | Shares => "공시에 없음",
+        }
     }
 }
 
@@ -734,11 +852,11 @@ fn write(line: &Line, currency: Currency, value: Decimal) -> String {
     }
 }
 
-fn reports(ui: &mut Ui, f: &Fundamentals, by: &mut By) {
+fn reports(ui: &mut Ui, f: &Fundamentals, State { by, wanted }: &mut State) {
     let now = *by;
     let top = ui.cursor().top();
     let is_sample = f.origin == Origin::Sample;
-    page::section_about(ui, "실적의 모든 항목", "공시한 항목만", is_sample, |_| {});
+    page::section_about(ui, REPORTS, "공시한 항목만", is_sample, |_| {});
     let line = Rect::from_min_max(
         pos2(ui.max_rect().left(), top - 6.0),
         pos2(ui.max_rect().right(), top + 26.0),
@@ -748,6 +866,7 @@ fn reports(ui: &mut Ui, f: &Fundamentals, by: &mut By) {
         Choice::new(By::Quarter, "분기"),
     ];
     words(ui, "periods", (line, Align::Max), by, &choices);
+    *by = wanted.take().unwrap_or(*by);
     let periods = periods(f, now);
     if periods.is_empty() {
         page::empty(ui, "공시에서 찾은 기간별 실적이 없습니다.", None);
@@ -757,11 +876,7 @@ fn reports(ui: &mut Ui, f: &Fundamentals, by: &mut By) {
     motion::swap(ui, ui.id().with("periods"), way, |ui| {
         let mut is_first = true;
         for (title, lines) in GROUPS {
-            // A bank tells no sales, and many companies no research.
-            let known = lines.iter().filter(|line| {
-                let is_told = periods.iter().any(|p| (line.of)(p).is_some());
-                is_told && (now == By::Year || line.is_short)
-            });
+            let known = lines.iter().filter(|line| line.is_told(now, &periods));
             let known: Vec<&Line> = known.collect();
             if known.is_empty() {
                 continue;
@@ -770,9 +885,9 @@ fn reports(ui: &mut Ui, f: &Fundamentals, by: &mut By) {
                 ui.add_space(BETWEEN);
             }
             is_first = false;
-            heading(ui, title, &periods);
+            let top = heading(ui, title, &periods);
             for line in known {
-                row(ui, f, title, line, &periods);
+                row(ui, f, (title, top), line, &periods);
             }
         }
     });
@@ -784,11 +899,13 @@ fn end_of(rect: Rect, i: usize, count: usize) -> f32 {
     rect.right() - (count - 1 - i) as f32 * width
 }
 
-/// The periods stand above each group, as the page is too long to remember them.
-fn heading(ui: &mut Ui, title: &str, periods: &[Period]) {
+/// The periods stand above each group, as the page is too long to remember them. Returns where
+/// that begins.
+fn heading(ui: &mut Ui, title: &str, periods: &[Period]) -> f32 {
     let size = vec2(ui.available_width(), 30.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+    spot::mark(ui, spot::name(("group", title)), rect, With::Below);
     let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
     let at = rect.left_center();
     text::paint(ui, at, left, title, theme::semibold(15.5), theme::text());
@@ -797,9 +914,10 @@ fn heading(ui: &mut Ui, title: &str, periods: &[Period]) {
         let font = theme::regular(SMALL);
         text::paint_number(ui, at, right, &period.name, font, theme::muted());
     }
+    rect.top()
 }
 
-fn row(ui: &mut Ui, f: &Fundamentals, group: &str, line: &Line, periods: &[Period]) {
+fn row(ui: &mut Ui, f: &Fundamentals, (group, top): (&str, f32), line: &Line, periods: &[Period]) {
     let size = vec2(ui.available_width(), ROW);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let values: Vec<String> = periods
@@ -813,6 +931,7 @@ fn row(ui: &mut Ui, f: &Fundamentals, group: &str, line: &Line, periods: &[Perio
         WidgetInfo::labeled(WidgetType::Label, true, format!("{}: {all}", line.name))
     };
     let id = ("line", &f.symbol, group, line.name);
+    spot::here(ui, spot::name(id), rect, With::Above(top));
     let response = figures::place(ui, id, rect, figures::read(), info);
     // Over the numbers it would only be in the way.
     let name = rect.with_max_x(rect.left() + NAME - 20.0);

@@ -2,30 +2,27 @@
 
 use std::time::Duration;
 
-use eframe::egui::{Align2, Context, Id, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{Align2, Context, Id, Rect, Ui, pos2, vec2};
 use vs_core::{Command, Country, Stock, Store, Symbol};
 
 use super::{Act, Cx};
 use crate::format;
 use crate::theme;
-use crate::ui::icons::{Icon, paint_icon};
+use crate::ui::lookup::{self, Lookup};
 use crate::ui::page;
-use crate::ui::sheet::{self, Sheet};
+use crate::ui::sheet;
 use crate::ui::text;
-use crate::ui::widgets::{Field, Trend, paint_change, star_button};
+use crate::ui::widgets::{Trend, paint_change, star_button};
 
 const ROW: f32 = 50.0;
 /// The engine is asked when the user pauses for that long.
 const PAUSE: f64 = 0.14;
 
 pub(super) struct State {
-    text: String,
+    lookup: Lookup,
     /// What the engine has been asked for.
     asked: String,
     changed_at: f64,
-    /// The row that Enter opens.
-    chosen: usize,
-    is_new: bool,
     recent: Vec<Symbol>,
     /// Keeps the page and only changes the stock of the order panel.
     is_for_order: bool,
@@ -34,11 +31,9 @@ pub(super) struct State {
 impl State {
     pub fn new(recent: Vec<Symbol>, is_for_order: bool) -> Self {
         Self {
-            text: String::new(),
+            lookup: Lookup::new(),
             asked: String::new(),
             changed_at: 0.0,
-            chosen: 0,
-            is_new: true,
             recent,
             is_for_order,
         }
@@ -61,16 +56,9 @@ enum Line<'a> {
 
 /// Returns whether the sheet stays.
 pub(super) fn show(ctx: &Context, cx: &mut Cx, state: &mut State, from: Rect) -> bool {
-    let sheet = Sheet {
-        width: 560.0,
-        from: Some(from),
-        is_new: std::mem::take(&mut state.is_new),
-        keeps_input: false,
-        top: Some((ctx.content_rect().height() * 0.11).round()),
-    };
     ask(ctx, cx, state);
     let store = cx.store;
-    let (wanted, recent) = (state.text.trim().to_owned(), state.recent.clone());
+    let (wanted, recent) = (state.lookup.text.trim().to_owned(), state.recent.clone());
     let lines = lines(store, &wanted, &recent);
     let stocks: Vec<&Symbol> = lines
         .iter()
@@ -79,23 +67,15 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx, state: &mut State, from: Rect) ->
             Line::Title(_) => None,
         })
         .collect();
-    let moved = ctx.input_mut(|i| {
-        let mut count = |key| i.count_and_consume_key(Modifiers::NONE, key) as isize;
-        count(Key::ArrowDown) - count(Key::ArrowUp)
+    let keys = state.lookup.keys(ctx, stocks.len());
+    let shown = state.lookup.show(ctx, "search", Some(from), |ui, lookup| {
+        if lookup.field(ui, "종목 검색", "종목 이름이나 코드") {
+            state.changed_at = ui.input(|i| i.time);
+        }
+        list(ui, cx, lookup, &lines, keys.has_moved)
     });
-    let last = stocks.len().saturating_sub(1);
-    state.chosen = state.chosen.saturating_add_signed(moved).min(last);
-    let is_entered = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-    let shown = sheet::show(ctx, "search", sheet, |ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-        field(ui, state);
-        let height = (ctx.content_rect().height() * 0.62).min(470.0);
-        list(ui, cx, state, &lines, height, moved != 0)
-    });
-    if shown.inner {
-        return false;
-    }
-    if let (true, Some(symbol)) = (is_entered, stocks.get(state.chosen)) {
+    let entered = stocks.get(state.lookup.chosen).filter(|_| keys.is_entered);
+    if let Some(symbol) = shown.inner.as_ref().or(entered.copied()) {
         state.open(cx, symbol);
         return false;
     }
@@ -104,7 +84,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx, state: &mut State, from: Rect) ->
 
 /// Asks the engine once the user pauses.
 fn ask(ctx: &Context, cx: &mut Cx, state: &mut State) {
-    let wanted = state.text.trim();
+    let wanted = state.lookup.text.trim();
     if wanted == state.asked {
         return;
     }
@@ -118,27 +98,6 @@ fn ask(ctx: &Context, cx: &mut Cx, state: &mut State) {
     if !wanted.is_empty() {
         cx.send(Command::Search(state.asked.clone()));
     }
-}
-
-fn field(ui: &mut Ui, state: &mut State) {
-    let id = Id::new("search field");
-    let field = Field {
-        hint: "종목 이름이나 코드",
-        height: 46.0,
-        inset: [44.0, 14.0],
-        ..Field::new("종목 검색", ui.available_width())
-    };
-    let response = field.show(ui, id, &mut state.text);
-    if response.changed() {
-        state.chosen = 0;
-        state.changed_at = ui.input(|i| i.time);
-    }
-    // The field always has the focus here, as there is nothing else to type into.
-    if !response.has_focus() {
-        response.request_focus();
-    }
-    let at = pos2(response.rect.left() - 21.0, response.rect.center().y);
-    paint_icon(ui.painter(), at, 18.0, Icon::Search, theme::muted());
 }
 
 /// What was found, or before somebody types, what they are likely to want.
@@ -177,16 +136,15 @@ fn lines<'a>(store: &'a Store, wanted: &str, recent: &'a [Symbol]) -> Vec<Line<'
     lines
 }
 
-/// Returns whether a stock has been opened.
+/// Returns the stock that was clicked.
 fn list(
     ui: &mut Ui,
     cx: &mut Cx,
-    state: &mut State,
+    lookup: &Lookup,
     lines: &[Line],
-    height: f32,
     has_moved: bool,
-) -> bool {
-    let wanted = state.text.trim();
+) -> Option<Symbol> {
+    let wanted = lookup.text.trim();
     if lines.is_empty() {
         let is_waiting = !wanted.is_empty()
             && cx
@@ -200,33 +158,27 @@ fn list(
             _ => format!("'{wanted}'에 맞는 종목이 없습니다."),
         };
         page::empty(ui, &text, None);
-        return false;
+        return None;
     }
-    let mut is_opened = false;
+    let mut opened = None;
+    let height = lookup::height(ui.ctx());
     sheet::scroll(ui, "found", height, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut index = 0;
         for line in lines {
             match line {
-                Line::Title(title) => {
-                    let size = vec2(ui.available_width(), 34.0);
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    let at = pos2(rect.left(), rect.center().y + 3.0);
-                    let font = theme::regular(13.0);
-                    text::paint(ui, at, Align2::LEFT_CENTER, title, font, theme::muted());
-                }
+                Line::Title(title) => lookup::title(ui, title),
                 Line::Stock(symbol, stock) => {
-                    let is_chosen = index == state.chosen;
+                    let is_chosen = index == lookup.chosen;
                     if row(ui, cx, symbol, *stock, is_chosen, has_moved) {
-                        state.open(cx, symbol);
-                        is_opened = true;
+                        opened = Some((*symbol).clone());
                     }
                     index += 1;
                 }
             }
         }
     });
-    is_opened
+    opened
 }
 
 fn row(

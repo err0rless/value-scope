@@ -297,6 +297,13 @@ fn can_be_read(name: &str, hand: &mut Hand) -> bool {
     name == "messages" || hand.app().dialog.is_some()
 }
 
+/// The mark of what was found goes away by itself, and nobody may take that for a difference.
+fn let_marks_go(name: &str, hand: &mut Hand) {
+    if name.ends_with("that was found") {
+        hand.play("rest; rest");
+    }
+}
+
 /// Neither by a number nor by anything else that depends on it, such as the length of a text or
 /// the place of a mark: a much larger account looks exactly the same.
 #[test]
@@ -309,6 +316,7 @@ fn nothing_tells_how_much_there_is() {
         if WAITING.contains(&name) || has_ring {
             hand.hold_still();
         }
+        let_marks_go(name, hand);
         // The cursor in a field blinks nevertheless.
         let ctx = hand.harness.ctx.clone();
         ctx.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
@@ -392,6 +400,7 @@ fn nothing_jumps_when_it_is_switched() {
         if WAITING.contains(&name) {
             hand.hold_still();
         }
+        let_marks_go(name, hand);
         // Time goes on meanwhile, for a ticket and for the assistant.
         let is_clock =
             |(text, _): &(String, Pos2)| text.contains("초 안에") || text.ends_with('초');

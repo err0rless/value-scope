@@ -56,6 +56,7 @@ use crate::ui::motion::{self, Picture, Spring};
 use crate::ui::page;
 use crate::ui::sheet;
 use crate::ui::spoken::Spoken;
+use crate::ui::spot;
 
 /// Seconds between two looks at whether Windows wants to see animations.
 const ANIMATIONS_INTERVAL: f64 = 1.0;
@@ -117,6 +118,8 @@ pub(crate) enum Act {
     /// Opens the question to the assistant about something on the page of a stock.
     Point(String),
     Search,
+    /// Opens the search for a figure on 상세.
+    Find,
     /// Asks the engine to check an order. Its ticket opens a sheet.
     Check(OrderDraft),
     /// Asks the assistant for something.
@@ -217,6 +220,7 @@ pub struct App {
     news: news::State,
     settings: settings::State,
     search: Option<search::State>,
+    finder: Option<detail::find::State>,
     question: Option<ask::State>,
     dialog: Option<Dialog>,
     dialog_is_new: bool,
@@ -297,6 +301,7 @@ impl App {
             news,
             settings: settings::State::default(),
             search: None,
+            finder: None,
             question: None,
             dialog: None,
             dialog_is_new: false,
@@ -425,8 +430,7 @@ impl App {
     }
 
     fn open(&mut self, dialog: Dialog) {
-        self.search = None;
-        self.question = None;
+        self.put_away();
         self.dialog = Some(dialog);
         self.dialog_is_new = true;
         self.dialog_from = None;
@@ -476,6 +480,7 @@ impl App {
                 self.dialog_from = sheet::clicked_place(ctx);
             }
             Act::Search => self.open_search(),
+            Act::Find => self.open_finder(),
             Act::Check(draft) => {
                 self.order.ask(draft.clone(), ctx.input(|i| i.time));
                 self.service.send(Command::CheckOrder(draft));
@@ -620,7 +625,7 @@ impl App {
 
     fn open_question(&mut self) {
         if ai::is_on(&self.store) && self.dialog.is_none() && self.question.is_none() {
-            self.search = None;
+            self.put_away();
             let is_there = matches!(self.page, Page::Stock | Page::Detail | Page::Trade);
             self.question = Some(ask::State::new(self.symbol.clone(), is_there));
         }
@@ -628,7 +633,25 @@ impl App {
 
     /// Whether a sheet lies above the page.
     fn is_covered(&self) -> bool {
-        self.dialog.is_some() || self.search.is_some() || self.question.is_some()
+        self.dialog.is_some()
+            || self.search.is_some()
+            || self.finder.is_some()
+            || self.question.is_some()
+    }
+
+    /// Everything that lies above the page without waiting for an answer.
+    fn put_away(&mut self) {
+        self.search = None;
+        self.finder = None;
+        self.question = None;
+    }
+
+    /// The same by the wish of the user, who sees it go.
+    fn leave_sheet(&mut self, ctx: &Context) {
+        if self.is_covered() {
+            self.put_away();
+            sheet::closed(ctx);
+        }
     }
 
     fn open_search(&mut self) {
@@ -639,19 +662,27 @@ impl App {
         }
     }
 
+    /// Only on 상세, and not of a fund, which has no figures of its own.
+    fn open_finder(&mut self) {
+        let has_figures = |symbol| detail::has_more(&self.store, symbol);
+        let is_there = self.page == Page::Detail && self.symbol.as_ref().is_some_and(has_figures);
+        if is_there && !self.is_covered() {
+            self.finder = Some(detail::find::State::new());
+        }
+    }
+
     /// Stops everything, from wherever the user is.
     fn stop_all(&mut self) {
         self.service.send(Command::StopAll);
         self.dialog = None;
-        self.search = None;
-        self.question = None;
+        self.put_away();
     }
 
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
     /// the previous one. The buttons at the side of a mouse, or Alt with an arrow, go back to where
     /// the user was and forward again, and Escape leads up from a page below another one. Ctrl+F
-    /// or Ctrl+K finds a stock, Ctrl+J asks a question, Ctrl+H hides what the user has, and Ctrl
-    /// with a comma opens the settings.
+    /// or Ctrl+K finds a stock, and G alone a figure on 상세. Ctrl+J asks a question, Ctrl+H hides
+    /// what the user has, and Ctrl with a comma opens the settings.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; PAGES.len()] = [
             Key::Num1,
@@ -684,28 +715,21 @@ impl App {
             return;
         }
         if pressed(Modifiers::COMMAND, Key::F) || pressed(Modifiers::COMMAND, Key::K) {
-            let was_open = self.search.take().is_some();
-            if self.question.take().is_some() || was_open {
-                sheet::closed(ctx);
-            }
+            let was_open = self.search.is_some();
+            self.leave_sheet(ctx);
             if !was_open {
                 self.open_search();
             }
         }
         if pressed(Modifiers::COMMAND, Key::J) {
-            let was_open = self.question.take().is_some();
-            if self.search.take().is_some() || was_open {
-                sheet::closed(ctx);
-            }
+            let was_open = self.question.is_some();
+            self.leave_sheet(ctx);
             if !was_open {
                 self.open_question();
             }
         }
         if pressed(Modifiers::COMMAND, Key::Comma) {
-            let was_open = self.search.take().is_some();
-            if self.question.take().is_some() || was_open {
-                sheet::closed(ctx);
-            }
+            self.leave_sheet(ctx);
             self.go(Page::Settings);
         }
         let is_clicked = |button| ctx.input(|i| i.pointer.button_pressed(button));
@@ -716,9 +740,7 @@ impl App {
         if self.is_covered() {
             // What lies above the page is the last place.
             if back {
-                self.search = None;
-                self.question = None;
-                sheet::closed(ctx);
+                self.leave_sheet(ctx);
             }
             return;
         }
@@ -739,10 +761,13 @@ impl App {
             }
             self.go(place.page);
         }
-        // One level up. A list that is open takes this key for itself.
+        // One level up. A list that is open takes the keys for itself.
         let is_deeper = self.page != self.page.tab() && !Popup::is_any_open(ctx);
         if is_deeper && pressed(Modifiers::NONE, Key::Escape) {
             self.go(self.page.tab());
+        }
+        if is_deeper && self.page == Page::Detail && detail::find::is_called(ctx) {
+            self.open_finder();
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
             self.refresh(ctx);
@@ -798,6 +823,7 @@ impl App {
         self.forget_read();
         if self.page != before {
             self.turn = Turn::between(before, self.page);
+            spot::forget(ctx);
         }
         let (symbol, spot) = (self.symbol.as_ref(), self.news.spot());
         let place = Place::new(self.page, symbol, spot, self.market.part());
@@ -1013,6 +1039,18 @@ impl App {
         if let Some(mut state) = self.search.take() {
             if search::show(ctx, &mut cx, &mut state, self.search_place) {
                 self.search = Some(state);
+            } else {
+                sheet::closed(ctx);
+            }
+        }
+        if let Some(mut state) = self.finder.take() {
+            // A message may have led to another page.
+            let symbol = self.symbol.as_ref().filter(|_| self.page == Page::Detail);
+            let page = &mut self.detail;
+            let stays =
+                symbol.is_some_and(|symbol| detail::find::show(ctx, &cx, &mut state, page, symbol));
+            if stays {
+                self.finder = Some(state);
             } else {
                 sheet::closed(ctx);
             }

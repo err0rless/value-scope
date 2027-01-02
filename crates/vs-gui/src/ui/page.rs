@@ -15,6 +15,7 @@ use super::chrome;
 use super::clicks;
 use super::icons::{Icon, paint_icon};
 use super::motion::{self, Spring};
+use super::spot::{self, With};
 use super::text;
 use super::wheels::Faces;
 use super::widgets::{
@@ -338,6 +339,7 @@ pub fn label(ui: &mut Ui, rect: Rect, title: &str, about: &str, is_sample: bool)
     let response = ui.interact(rect, ui.id().with(("label", title)), Sense::hover());
     let words = format!("{title} {about}");
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words.trim_end()));
+    spot::mark(ui, spot::name(("label", title)), rect, With::Below);
     let mark = if is_sample { MARK } else { 0.0 };
     let about_width = match about {
         "" => 0.0,
@@ -631,12 +633,12 @@ pub fn choice_row(
     add: impl FnOnce(&mut Ui, Rect, f32),
 ) -> Response {
     let info = || WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name);
-    let id = ui.id().with(id);
+    let own = ui.id().with(&id);
     row_with(ui, id, (height, Sense::click()), info, |ui, rect, _| {
         if is_chosen {
-            paint_chosen(ui, id, rect);
+            paint_chosen(ui, own, rect);
         }
-        let on = motion::on(ui.ctx(), id.with("on"), is_chosen, Spring::SMOOTH);
+        let on = motion::on(ui.ctx(), own.with("on"), is_chosen, Spring::SMOOTH);
         add(ui, rect, on);
     })
 }
@@ -650,9 +652,12 @@ fn row_with(
 ) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let lit = rect.expand2(vec2(ROW_INSET, -0.5));
-    let response = ui.interact(lit, ui.id().with(id), sense);
+    let response = ui.interact(lit, ui.id().with(&id), sense);
     response.widget_info(info);
-    let touch = Touch::around(ui, &response);
+    let mut touch = Touch::around(ui, &response);
+    touch.hover = touch
+        .hover
+        .max(spot::here(ui, spot::name(&id), rect, With::Nothing));
     let round = CornerRadius::from(theme::RADIUS);
     ui.painter().rect_filled(lit, round, touch.light());
     add(ui, rect, touch);

@@ -126,6 +126,8 @@ fn a_tiny_window_does_no_harm() {
                 hand.app().go(page);
                 hand.steps(20);
             }
+            hand.app().go(Page::Detail);
+            hand.play("run 20; key G; run 20; text per; run 5; key Enter; run 20");
             hand.play("read screen words; run 20");
             hand.play("key ctrl+K; run 20; key Escape; key ctrl+J; run 20; key Escape");
         }
@@ -375,6 +377,7 @@ fn the_keyboard_gets_everywhere() {
             "detail 005930",
             &[
                 "삼성전자 종목 화면으로 돌아가기",
+                "지표 찾기 (G)",
                 "가격, ",
                 "PER 14.97배",
                 "주주환원, ",
@@ -537,6 +540,15 @@ fn a_stock_is_found_with_either_shortcut() {
         hand.rest();
         assert!(hand.app().search.is_none(), "{key:?} closes it");
     }
+}
+
+/// The same press doesn't take the first stock of the list already.
+#[test]
+fn enter_on_its_button_only_opens_the_search() {
+    let mut hand = Hand::new(World::Sample);
+    hand.play("page 홈; enter 종목 검색; rest");
+    assert!(hand.app().search.is_some());
+    assert_eq!(hand.app().page, Page::Home);
 }
 
 #[test]

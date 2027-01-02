@@ -37,6 +37,31 @@ enum Way {
     Begun(i32, bool),
 }
 
+impl<'a> Known<'a> {
+    pub fn of(
+        symbol: &'a Symbol,
+        history: &'a History,
+        payouts: Option<&'a Payouts>,
+        f: Option<&'a Fundamentals>,
+        today: NaiveDate,
+    ) -> Self {
+        // Without a single payment the years come from the reports, and so has everything else.
+        let payouts = payouts.filter(|paid| !history.is_reported || !paid.paid.is_empty());
+        Self {
+            symbol,
+            history,
+            payouts,
+            f,
+            today,
+        }
+    }
+
+    /// The payments of the last year, if anybody tells them.
+    pub fn last_year(&self) -> Option<&'a [Payout]> {
+        self.payouts?.year(self.today)
+    }
+}
+
 impl Known<'_> {
     /// Where its payments come from decides what the days of them mean.
     fn is_korean(&self) -> bool {

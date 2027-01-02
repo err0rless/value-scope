@@ -10,6 +10,7 @@ use super::glass::Look;
 use super::icons::{Icon, paint_icon};
 use super::motion;
 use super::scrolling;
+use super::spot;
 use super::text;
 use super::widgets::{Touch, focus_ring, whole_on_hover};
 use crate::theme;
@@ -143,6 +144,9 @@ fn opened(response: &Response) -> Tooltip<'_> {
 }
 
 fn explain_at(response: &Response, place: RectAlign, width: f32, add: impl FnOnce(&mut Ui)) {
+    if spot::has_slipped(&response.ctx) && !response.has_focus() {
+        return;
+    }
     let mut tooltip = opened(response);
     let id = response.id.with("explain");
     let from = Rect::from_center_size(response.rect.center(), response.rect.size() * 0.6);

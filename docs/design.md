@@ -132,6 +132,19 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 - A fund has no such button, as its own page shows all that is known. Who gets there by way of the history reads why there is nothing.
 - It is a place of its own for the way back and forward. `Esc`, the button in the upper left and the tab of `종목`, which stays lit, lead up. For who came from there that is the way back, so no place is there twice.
 
+### The way to a figure
+
+`G` on `상세`, or `지표 찾기` at the end of its first line, opens a search for everything that stands there (`app/detail/find.rs`). It looks and works like the search for stocks, with which it shares the sheet (`ui/lookup.rs`).
+
+- **What can be found comes from the lists that the page is drawn from,** so a new line is there by itself. Only what people call it besides that has a list of its own (`find/names.rs`): `P/E`, `시총`, `빚`. Tests look for everything that stands on the page, let the page go to all of it, and see to it that every other name still belongs to a line.
+- Before somebody types there are the nine figures that most people look for. Each hit says what it is now and where it stands, so nobody has to go there for the number alone.
+- What is called just that comes first, then what begins with it, then what has it somewhere, and the own name counts more than another one. Where several lines begin (`모아 보기`) comes before each of them. A figure that stands in several places leads to the list of all figures, and the others follow.
+- Only letters and digits count, and Hangul goes by the keys that write it (`find/letters.rs`). So a syllable that is half there fits, and so do the first consonants (`ㅂㄷ`) and what was typed with the other keyboard (`ㅔㄷㄱ`). A word may also be about the place: `비교 roe`.
+- The page shows first what the line belongs to, as if somebody had clicked it: years or quarters, a subject, the others with that figure. Then the line comes to the middle, and the beginning of several to the top. A line of the reports keeps its years in sight. What can be seen well already stays where it is.
+- The light of a row and the bar of something chosen mark it for two seconds (`ui/spot.rs`), without another color.
+- What nobody tells is found as well and says why: `공시에 없음`, `계산할 수 없음`, `배당 없음`, `국내 종목만`. It can't be chosen, as there is nothing to go to.
+- The key only means that while nobody types and nothing is open above the page. On a Hangul keyboard it writes `ㅎ`, so its place counts, and neither letter gets into the field, however long it is held.
+
 ### Dividends
 
 What a stock pays stands on `상세` (`app/detail/dividends.rs`), and what has come of all stocks one level below `계좌` (`app/income.rs`).
@@ -176,6 +189,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
 - When other stocks are found, or in another order, rows that stay close go over to their places. Otherwise all of them are replaced where they stand, out of half their strength: rows that cross each other can't be read, and those that come from far away leave a hole. While a slider is held they are there at once, and its bars follow softly. A condition that comes unfolds from above and pushes the others down.
 - Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. What stands beside the rows of `상세` follows the chosen one in the same way, and so does every dividend where there were only the last ones. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
+- A page that goes to a figure by itself scrolls there as it does for the keyboard. What comes to lie below the pointer on the way doesn't explain itself before the pointer moves, as nobody has pointed at it.
 - The arrow of `새로 고침`, which `홈` and `계좌` have, turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
 ## The order of stocks
@@ -231,6 +245,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | --- | --- |
 | `Ctrl+1` to `Ctrl+7`, `Ctrl+Tab` | Another page |
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
+| `G` | [Find a figure](#the-way-to-a-figure) on `상세` |
 | `Ctrl+J` | Ask the assistant |
 | `Ctrl+,` | The settings, also from a search or a question, which closes |
 | The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again. Each part of the markets and of the news, and each group that is opened there, is such a place, and looks as it was left |

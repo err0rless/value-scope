@@ -5,15 +5,21 @@
 mod dividends;
 mod everything;
 mod evidence;
+pub(super) mod find;
 mod findings;
 mod movement;
 mod peers;
 mod pressure;
 mod rivals;
 
-use eframe::egui::{Align2, Id, Layout, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
-use vs_core::{Command, Country, Fundamentals, Interval, Link, Origin, Source, Store, Symbol};
+use eframe::egui::{
+    Align2, Context, Id, Layout, Pos2, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+};
+use vs_core::{
+    Candle, Command, Country, Fundamentals, Interval, Link, Origin, Source, Store, Symbol,
+};
 
+use self::find::{Turn, Way};
 use self::findings::{Figure, Finding, Subject};
 use super::figures::{self, course::Courses};
 use super::stock::figures_of;
@@ -25,6 +31,7 @@ use crate::ui::inside;
 use crate::ui::menus;
 use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Grid, SECTION};
+use crate::ui::spot;
 use crate::ui::text;
 use crate::ui::widgets::{Button, focus_ring, icon_button, skeleton};
 
@@ -32,12 +39,16 @@ use crate::ui::widgets::{Button, focus_ring, icon_button, skeleton};
 pub(super) struct State {
     /// The one whose charts are shown.
     subject: Subject,
+    /// Another one that somebody looks for, which is like a click on it.
+    wanted: Option<Subject>,
     evidence: evidence::State,
     dividends: dividends::State,
     rivals: rivals::State,
-    by: everything::By,
+    everything: everything::State,
     courses: Courses,
     seen: Option<Seen>,
+    /// The place of what leads to the search for figures, as long as it can be seen.
+    control: Option<Rect>,
 }
 
 /// When the page was there last, and what for.
@@ -62,6 +73,18 @@ impl State {
         self.dividends.forget();
     }
 
+    /// Goes to a line of the page, and shows what it belongs to before.
+    fn go(&mut self, ctx: &Context, Way { line, turn }: Way) {
+        match turn {
+            Turn::Nothing => {}
+            Turn::Subject(subject) => self.wanted = Some(subject),
+            Turn::Metric(metric) => self.rivals.turn_to(metric),
+            Turn::By(by) => self.everything.turn_to(by),
+            Turn::Parts => self.dividends.show_parts(),
+        }
+        spot::find(ctx, line);
+    }
+
     /// Asks for what no other page shows: whenever this one is opened, and again as soon as the
     /// broker can be reached. The engine sees to it that nothing is loaded for nothing.
     fn ask(&mut self, ui: &Ui, cx: &mut Cx, symbol: &Symbol) {
@@ -76,6 +99,7 @@ impl State {
             self.evidence = evidence::State::default();
             self.dividends.start_over();
             self.rivals.start_over();
+            spot::forget(ui.ctx());
         }
         let is_open = last.is_some_and(|last| {
             let frame = now.frame;
@@ -118,9 +142,10 @@ pub(super) fn show(
     if has_more {
         state.ask(ui, cx, symbol);
     }
+    state.control = None;
     page::scroll(ui, ("detail", symbol), window, 0..3, |ui, grid| {
         if !has_more {
-            top(ui, cx, grid, symbol);
+            top(ui, cx, grid, symbol, None);
             return nothing(ui, cx, grid);
         }
         summary(ui, cx, grid, state, symbol);
@@ -137,7 +162,7 @@ pub(super) fn show(
             ui.add_space(SECTION);
             pressure::show(ui, cx.store, grid, symbol);
         }
-        everything::show(ui, cx.store, grid, &mut state.by, symbol);
+        everything::show(ui, cx.store, grid, &mut state.everything, symbol);
     });
 }
 
@@ -152,8 +177,9 @@ fn nothing(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
     }
 }
 
-/// The first line: the way back, and which stock this is.
-fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol) {
+/// The first line: the way back, which stock this is, and where there is more than a screen of it,
+/// the way to a single figure.
+fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol, control: Option<&mut Option<Rect>>) {
     let store = cx.store;
     let line = page::first_line(ui, grid);
     let title = store.name(symbol);
@@ -172,38 +198,59 @@ fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol) {
     let figures = store.fundamentals.get(symbol).and_then(|f| f.as_ref().ok());
     let is_sample = quote.is_some_and(|q| q.origin == Origin::Sample)
         || figures.is_some_and(|f| f.origin == Origin::Sample);
-    let line = line.with_min_x(line.left() + page::WAY_BACK);
+    let mut line = line.with_min_x(line.left() + page::WAY_BACK);
+    if let Some(place) = control {
+        let find = find::control(ui, line);
+        if find.clicked() {
+            cx.act(Act::Find);
+        }
+        *place = ui.is_rect_visible(find.rect).then_some(find.rect);
+        line.max.x = find.rect.left() - 20.0;
+    }
     page::label(ui, line, &format!("{title} 상세"), &about, is_sample);
+}
+
+/// What is known of the company, and its price on earlier days. What it costs can only be told
+/// together with what it has cost before.
+fn known<'a>(
+    store: &'a Store,
+    symbol: &Symbol,
+) -> (
+    Option<Result<&'a Fundamentals, &'a str>>,
+    Option<&'a [Candle]>,
+) {
+    let days = store.candles.get(&(symbol.clone(), Interval::Day));
+    let days = days.map(|(days, _)| days.as_slice());
+    let known = figures_of(store, symbol);
+    let known = known.filter(|f| f.is_err() || days.is_some() || is_cut_off(store));
+    (known, days)
 }
 
 /// What the figures say about five subjects, and the evidence for one of them beside that.
 fn summary(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &Symbol) {
-    let store = cx.store;
-    let days = store.candles.get(&(symbol.clone(), Interval::Day));
-    let known = figures_of(store, symbol);
-    // What it costs can only be told together with what it has cost before.
-    let known = known.filter(|f| f.is_err() || days.is_some() || is_cut_off(store));
+    let (known, days) = known(cx.store, symbol);
     let f = match known {
         Some(Ok(f)) => Some(f),
         Some(Err(why)) => {
-            top(ui, cx, grid, symbol);
+            top(ui, cx, grid, symbol, Some(&mut state.control));
             return page::statement(ui, grid, "이 회사의 실적은 알 수 없습니다.", why);
         }
         None => None,
     };
-    let has_days = days.is_some_and(|(days, _)| !days.is_empty());
-    if let (Some(f), Some((days, _))) = (f, days) {
+    let has_days = days.is_some_and(|days| !days.is_empty());
+    if let (Some(f), Some(days)) = (f, days) {
         state.courses.update(f, days);
     }
     let courses = has_days.then_some(&state.courses);
     page::columns(ui, grid, [2, 1], |[main, side]| {
-        top(main, cx, grid, symbol);
+        top(main, cx, grid, symbol, Some(&mut state.control));
         let Some(f) = f else {
             return waiting(main, grid);
         };
         page::statement(main, grid, &findings::headline(f, courses), "");
         main.add_space(26.0);
         let now = state.subject;
+        state.subject = state.wanted.take().unwrap_or(now);
         let has_ai = ai::is_on(cx.store);
         for subject in Subject::ALL {
             let row = row(main, f, courses, subject, (now == subject, has_ai));
@@ -231,6 +278,11 @@ const SMALL: f32 = 13.5;
 /// The places of the words in a row, whose lines stand side by side.
 fn lines(rect: Rect) -> [f32; 2] {
     [rect.top() + PAD + 9.0, rect.top() + PAD + 32.0]
+}
+
+/// What the row about a subject goes by for who looks for it.
+fn line_of(symbol: &Symbol, subject: Subject) -> Id {
+    spot::name((symbol, subject))
 }
 
 /// What somebody does with a row.
