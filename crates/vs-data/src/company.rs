@@ -44,6 +44,7 @@ const NO_FUND: &str =
 const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
 
 /// Files that can be thrown away at any time.
+#[derive(Clone)]
 pub struct Cache(PathBuf);
 
 impl Cache {

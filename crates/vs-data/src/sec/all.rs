@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration as Pause;
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -15,10 +16,13 @@ use super::*;
 use crate::census::{Measured, float};
 use crate::http::{Failure, Http};
 
-/// Requests that run at the same time, and how long each thread rests between them. The SEC
-/// allows ten in a second.
-const AT_ONCE: usize = 3;
-const REST: Pause = Pause::from_millis(400);
+/// Requests that run at the same time, and how long it is from the start of one to the next. The
+/// SEC allows ten in a second, and the stock on screen needs some of them.
+const AT_ONCE: usize = 8;
+const REST: Pause = Pause::from_millis(140);
+
+/// Before something is asked for again.
+const PAUSE: Pause = Pause::from_secs(4);
 
 /// On the last day of a period, next to what [`Book::equity`], [`Book::debt`] and
 /// [`Book::cash`] look for. The last ones only hint at debts.
@@ -156,7 +160,6 @@ fn ask(http: &Http, agent: &str, question: &Question) -> Result<Vec<Entry>, Fail
     let Question { name, unit, period } = question;
     let url = format!("https://data.sec.gov/api/xbrl/frames/us-gaap/{name}/{unit}/{period}.json");
     let found = http.get(&url, agent);
-    std::thread::sleep(REST);
     match found {
         Ok(bytes) => {
             let frame: Frame = serde_json::from_slice(&bytes).map_err(|_| Failure::Malformed)?;
@@ -201,21 +204,29 @@ pub fn everybody(
     agent: &str,
     today: NaiveDate,
     moved: &[(u32, u32)],
-    mut progress: impl FnMut(f32),
+    progress: &mut dyn FnMut(f32),
 ) -> Result<HashMap<u32, Measured>, Failure> {
     let questions = questions(today);
     let next = AtomicUsize::new(0);
+    let turn = Mutex::new(());
+    let wait = || {
+        let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::sleep(REST);
+    };
     let mut books: HashMap<u32, Book> = HashMap::new();
     let mut failure = None;
     std::thread::scope(|scope| {
         let (sender, answers) = channel();
         for _ in 0..AT_ONCE {
             let (sender, next, questions) = (sender.clone(), &next, &questions);
+            let wait = &wait;
             scope.spawn(move || {
                 while let Some(question) = questions.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    wait();
                     let mut answer = ask(http, agent, question);
                     if answer.is_err() {
-                        std::thread::sleep(10 * REST);
+                        std::thread::sleep(PAUSE);
+                        wait();
                         answer = ask(http, agent, question);
                     }
                     if sender.send((question.name, answer)).is_err() {
@@ -480,7 +491,7 @@ mod tests {
         let agent = crate::http::agent(&var("VS_SEC_CONTACT"));
         let started = std::time::Instant::now();
         let today = chrono::Utc::now().date_naive();
-        let all = everybody(&Http::new(), &agent, today, &[], |_| {}).unwrap();
+        let all = everybody(&Http::new(), &agent, today, &[], &mut |_| {}).unwrap();
         println!("{} companies in {:?}", all.len(), started.elapsed());
         type Part = (&'static str, fn(&Measured) -> Option<f64>);
         let parts: [Part; 15] = [

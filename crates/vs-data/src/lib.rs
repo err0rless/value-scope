@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use vs_core::{Command, Event, Filing, Secret, Source};
+use vs_core::{Command, Event, Filing, Link, Secret, Source};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 /// Keeps the key of a source in a safe place, or forgets it.
@@ -118,7 +118,8 @@ impl Research {
 
     /// Takes what the broker says: names, prices and which stocks count.
     pub fn observe(&self, event: &Event) {
-        if matches!(event, Event::Listed(..)) {
+        let is_connected = matches!(event, Event::Link(Source::Toss, Link::Connected));
+        if is_connected || matches!(event, Event::Listed(..)) {
             let _ = self.census.send(Input::Seen(event.clone()));
         }
         let (company, news) = match event {

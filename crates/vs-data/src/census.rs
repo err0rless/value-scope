@@ -1,11 +1,13 @@
 //! The figures of all companies, to find some by conditions.
 //!
-//! Starts when the broker tells all stocks with their prices, which it does once somebody
-//! wants to search. What was collected is good for a day, and prices are put on it anew.
+//! America starts when the broker is there, so that hardly anybody has to wait, and Korea when
+//! the broker tells all stocks with their prices, which it does once somebody wants to search or
+//! to compare. What was collected is good for a day, and prices are put on it anew.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -201,6 +203,11 @@ struct Census<'a> {
     known: HashMap<&'static str, u32>,
     /// Why something is missing, by country.
     troubles: HashMap<Country, String>,
+    /// How much is there of what is asked for, until all of it is.
+    parts: HashMap<Country, f32>,
+    results: Sender<(Country, Progress)>,
+    /// Whose other owners nobody has asked for yet, with the day of the report.
+    unowned: Vec<(String, NaiveDate)>,
 }
 
 impl Census<'_> {
@@ -307,109 +314,181 @@ impl Census<'_> {
             Input::Command(Command::DeleteDartKey) => self.setup.dart_key = None,
             Input::Command(Command::SetSecContact(contact)) => {
                 self.setup.contact = contact.trim().to_owned();
+                self.ciks.clear();
             }
             _ => {}
         }
     }
 
-    /// Everything that isn't from today.
-    fn renew(&mut self) {
-        if self.stocks.is_empty() {
-            return;
-        }
+    /// What was collected before. Nobody has to wait with figures of yesterday.
+    fn remember(&mut self) {
         if self.american.is_empty() {
             self.american = self.cache.get(AMERICAN, MONTH).unwrap_or_default();
         }
         if self.korean.is_empty() {
             self.korean = self.cache.get(KOREAN, MONTH).unwrap_or_default();
         }
-        let is_old = |name| self.cache.age(name).is_none_or(|age| age >= DAY);
-        let (is_american_old, is_korean_old) = (
-            self.american.is_empty() || is_old(AMERICAN),
-            self.setup.dart_key.is_some() && (self.korean.is_empty() || is_old(KOREAN)),
-        );
         if self.owned.is_empty() {
             self.owned = self.cache.get(OWNED, Duration::MAX).unwrap_or_default();
         }
-        self.troubles.clear();
-        if self.setup.dart_key.is_none() && self.korean.is_empty() {
-            self.troubles.insert(Country::Kr, NO_KEY.into());
+        if self.ciks.is_empty() {
+            let list = american_companies(&self.http, &self.setup.contact, &self.cache);
+            self.ciks = list.unwrap_or_default();
         }
-        let list = american_companies(&self.http, &self.setup.contact, &self.cache);
-        self.ciks = list.unwrap_or_default();
-        if !is_american_old && !is_korean_old {
-            self.tell(ScreenState::Ready);
-            return self.find_owners();
-        }
-        // With figures of yesterday nobody has to wait.
-        let is_first = self.american.is_empty() || (is_korean_old && self.korean.is_empty());
-        let state = |part| match is_first {
-            true => ScreenState::Loading(part),
-            false => ScreenState::Ready,
-        };
-        self.tell(state(0.0));
-        if is_korean_old {
-            match self.count_koreans() {
-                Ok(found) => {
-                    self.cache.put(KOREAN, &found);
-                    self.korean = found;
-                }
-                Err(why) => {
-                    self.troubles.insert(Country::Kr, why);
-                }
-            }
-        }
-        if is_american_old {
-            let moved = self.ciks.iter().filter_map(|(ticker, new)| {
-                let old = self.known.get(ticker.as_str())?;
-                (new != old).then_some((*new, *old))
-            });
-            let moved: Vec<(u32, u32)> = moved.collect();
-            let mut told = 0.0;
-            self.tell(state(0.05));
-            let found = sec::all::everybody(
-                &self.http,
-                &agent(&self.setup.contact),
-                now().date_naive(),
-                &moved,
-                |part| {
-                    // The rows are the same all the time, and there are thousands.
-                    if is_first && part - told >= 0.05 {
-                        told = part;
-                        self.tell(state(0.05 + 0.95 * part));
-                    }
-                },
-            );
-            match found {
-                Ok(found) => {
-                    self.cache.put(AMERICAN, &found);
-                    self.american = found;
-                }
-                Err(failure) => {
-                    self.troubles.insert(Country::Us, trouble("SEC", &failure));
-                }
-            }
-        }
-        self.tell(ScreenState::Ready);
-        self.find_owners();
     }
 
-    /// Asks each large Korean company once for every report. The list is there already, and only
-    /// gets better.
+    fn is_old(&self, name: &str) -> bool {
+        self.cache.age(name).is_none_or(|age| age >= DAY)
+    }
+
+    /// Asks for everything that isn't from today. The countries don't wait for each other.
+    fn renew(&mut self) {
+        self.remember();
+        let is_american_old = self.american.is_empty() || self.is_old(AMERICAN);
+        if is_american_old && !self.works_on(Country::Us) {
+            self.count_americans();
+        }
+        // The Korean list has many that aren't traded any more, so it takes the one of the broker.
+        if self.stocks.is_empty() {
+            return;
+        }
+        let is_korean_old = self.korean.is_empty() || self.is_old(KOREAN);
+        match self.setup.dart_key.clone() {
+            Some(key) if is_korean_old && !self.works_on(Country::Kr) => self.count_koreans(key),
+            None if self.korean.is_empty() => {
+                self.troubles.insert(Country::Kr, NO_KEY.into());
+            }
+            _ => {}
+        }
+        self.tell(self.state());
+        if self.parts.is_empty() {
+            self.find_owners();
+        }
+    }
+
+    fn works_on(&self, country: Country) -> bool {
+        self.parts.get(&country).is_some_and(|part| *part < 1.0)
+    }
+
+    /// Whether somebody has to wait, and how much is done of what is asked for.
+    fn state(&self) -> ScreenState {
+        let lacks = |country: &Country| match country {
+            Country::Us => self.american.is_empty(),
+            Country::Kr => self.korean.is_empty(),
+        };
+        let waits = |country: &Country| self.works_on(*country) && lacks(country);
+        match self.parts.keys().any(waits) {
+            true => {
+                let sum: f32 = self.parts.values().sum();
+                ScreenState::Loading(sum / self.parts.len() as f32)
+            }
+            false => ScreenState::Ready,
+        }
+    }
+
+    fn count_americans(&mut self) {
+        let moved = self.ciks.iter().filter_map(|(ticker, new)| {
+            let old = self.known.get(ticker.as_str())?;
+            (new != old).then_some((*new, *old))
+        });
+        let moved: Vec<(u32, u32)> = moved.collect();
+        let (http, agent) = (self.http.clone(), agent(&self.setup.contact));
+        self.count(Country::Us, move |progress| {
+            let today = now().date_naive();
+            let found = sec::all::everybody(&http, &agent, today, &moved, progress);
+            let found = found.map_err(|failure| trouble("SEC", &failure))?;
+            Ok(Figures::American(found))
+        });
+    }
+
+    fn count_koreans(&mut self, key: Secret) {
+        let (http, cache) = (self.http.clone(), self.cache.clone());
+        let stocks = self.stocks.iter().map(|s| s.symbol.as_str().to_owned());
+        let stocks: HashSet<String> = stocks.collect();
+        self.count(Country::Kr, move |progress| {
+            let dart = Dart {
+                http: &http,
+                key: &key,
+                agent: &agent(""),
+            };
+            let found = korean_companies(&dart, &cache).and_then(|mut companies| {
+                // Many aren't traded any more.
+                companies.retain(|stock, _| stocks.contains(stock));
+                dart.everybody(&companies, now().date_naive(), progress)
+            });
+            let found = found.map_err(|trouble| match trouble {
+                Trouble::Empty => "OpenDART에 재무 자료가 없습니다.".into(),
+                Trouble::Key(why) | Trouble::Other(why) => why,
+            })?;
+            Ok(Figures::Korean(found))
+        });
+    }
+
+    /// Collects in a thread of its own.
+    fn count(
+        &mut self,
+        country: Country,
+        work: impl FnOnce(&mut dyn FnMut(f32)) -> Result<Figures, String> + Send + 'static,
+    ) {
+        self.parts.insert(country, 0.0);
+        self.troubles.remove(&country);
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let mut told = 0.0;
+            // A panic may not leave anybody waiting for ever.
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                work(&mut |part| {
+                    // The rows are the same all the time, and there are thousands.
+                    if part - told >= 0.05 {
+                        told = part;
+                        let _ = results.send((country, Progress::Part(part.min(0.99))));
+                    }
+                })
+            }));
+            let found = found.unwrap_or_else(|_| Err("재무 자료를 읽지 못했습니다.".into()));
+            let _ = results.send((country, Progress::Done(found)));
+        });
+    }
+
+    fn learn(&mut self, country: Country, progress: Progress) {
+        match progress {
+            Progress::Part(part) => {
+                self.parts.insert(country, part);
+                // With figures of yesterday there is nothing to tell.
+                if self.state() == ScreenState::Ready {
+                    return;
+                }
+            }
+            Progress::Done(found) => {
+                self.parts.insert(country, 1.0);
+                match found {
+                    Ok(Figures::American(found)) => {
+                        self.cache.put(AMERICAN, &found);
+                        self.american = found;
+                    }
+                    Ok(Figures::Korean(found)) => {
+                        self.cache.put(KOREAN, &found);
+                        self.korean = found;
+                    }
+                    Err(why) => {
+                        self.troubles.insert(country, why);
+                    }
+                }
+            }
+        }
+        let is_over = self.parts.values().all(|part| *part >= 1.0);
+        if !self.stocks.is_empty() {
+            self.tell(self.state());
+        }
+        if is_over {
+            self.parts.clear();
+            self.find_owners();
+        }
+    }
+
+    /// Lines up the large Korean companies, each of which is asked once for every report. The
+    /// list is there already, and only gets better.
     fn find_owners(&mut self) {
-        /// A list that changes all the time can't be read.
-        const TOLD_EVERY: usize = 250;
-        let Some(key) = self.setup.dart_key.clone() else {
-            return;
-        };
-        let dart = Dart {
-            http: &self.http.clone(),
-            key: &key,
-            agent: &agent(""),
-        };
-        let Ok(companies) = korean_companies(&dart, &self.cache) else {
-            return;
-        };
         let mut large: Vec<(f64, String, NaiveDate)> = Vec::new();
         for stock in &self.stocks {
             let code = stock.symbol.as_str();
@@ -423,45 +502,58 @@ impl Census<'_> {
                 large.push((cap, code.to_owned(), company.end));
             }
         }
-        large.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let all = large.len();
-        for (i, (_, code, end)) in large.into_iter().enumerate() {
-            let Some(number) = companies.get(&code) else {
-                continue;
-            };
-            // A key that is used up, or no internet. The next time goes on from here.
-            let Ok(owned) = dart.owned(number, end) else {
-                break;
-            };
-            self.owned.insert(code, owned);
-            if (i + 1) % TOLD_EVERY == 0 || i + 1 == all {
-                self.cache.put(OWNED, &self.owned);
-                self.tell(ScreenState::Ready);
-            }
-        }
+        // The largest one is the last, which is the first to be taken.
+        large.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.unowned = large
+            .into_iter()
+            .map(|(_, code, end)| (code, end))
+            .collect();
     }
 
-    fn count_koreans(&self) -> Result<HashMap<String, Measured>, String> {
-        let dart = Dart {
-            http: &self.http,
-            key: self.setup.dart_key.as_ref().ok_or(NO_KEY)?,
-            agent: &agent(""),
-        };
-        let wanted = |stock: &String| self.stocks.iter().any(|s| s.symbol.as_str() == stock);
-        let found = korean_companies(&dart, &self.cache).and_then(|mut companies| {
-            // Many aren't traded any more.
-            companies.retain(|stock, _| wanted(stock));
-            dart.everybody(&companies, now().date_naive())
+    fn find_owner(&mut self, code: String, end: NaiveDate) {
+        /// A list that changes all the time can't be read.
+        const TOLD_EVERY: usize = 250;
+        let found = self.setup.dart_key.as_ref().and_then(|key| {
+            let dart = Dart {
+                http: &self.http,
+                key,
+                agent: &agent(""),
+            };
+            let companies = korean_companies(&dart, &self.cache).ok()?;
+            let number = companies.get(&code);
+            Some(number.map(|number| dart.owned(number, end)))
         });
-        found.map_err(|trouble| match trouble {
-            Trouble::Empty => "OpenDART에 재무 자료가 없습니다.".into(),
-            Trouble::Key(why) | Trouble::Other(why) => why,
-        })
+        match found {
+            Some(Some(Ok(owned))) => {
+                self.owned.insert(code, owned);
+            }
+            // It isn't in the list.
+            Some(None) => {}
+            // A key that is used up, or no internet. The next time goes on from here.
+            _ => self.unowned.clear(),
+        }
+        if self.unowned.len().is_multiple_of(TOLD_EVERY) {
+            self.cache.put(OWNED, &self.owned);
+            self.tell(self.state());
+        }
     }
+}
+
+enum Figures {
+    American(HashMap<u32, Measured>),
+    Korean(HashMap<String, Measured>),
+}
+
+enum Progress {
+    Part(f32),
+    Done(Result<Figures, String>),
 }
 
 /// Ends when nobody can ask any more.
 pub fn run(setup: Setup, inbox: &Receiver<Input>, emit: &Emit) {
+    /// How long a result lies there at most.
+    const LOOK_EVERY: Duration = Duration::from_millis(200);
+    let (results, progress) = channel();
     let mut census = Census {
         emit,
         http: Http::new(),
@@ -475,14 +567,50 @@ pub fn run(setup: Setup, inbox: &Receiver<Input>, emit: &Emit) {
         ciks: HashMap::new(),
         known: ciks::all(),
         troubles: HashMap::new(),
+        parts: HashMap::new(),
+        results,
+        unowned: Vec::new(),
     };
-    while let Ok(input) = inbox.recv() {
-        census.take(input);
+    let mut is_open = true;
+    while is_open || !census.parts.is_empty() || !census.unowned.is_empty() {
+        let is_busy = !census.parts.is_empty() || !census.unowned.is_empty();
+        let wait = match (census.unowned.is_empty(), is_busy) {
+            (false, _) => Duration::ZERO,
+            (true, true) => LOOK_EVERY,
+            (true, false) => Duration::MAX,
+        };
+        let mut has_asked = false;
+        match (is_open, is_busy) {
+            (false, _) => std::thread::sleep(wait),
+            (true, _) => match next(inbox, wait) {
+                Ok(input) => {
+                    census.take(input);
+                    has_asked = true;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => is_open = false,
+            },
+        }
         // Only the newest prices count.
         while let Ok(input) = inbox.try_recv() {
             census.take(input);
         }
-        census.renew();
+        if has_asked {
+            census.renew();
+        }
+        while let Ok((country, progress)) = progress.try_recv() {
+            census.learn(country, progress);
+        }
+        if let Some((code, end)) = census.unowned.pop() {
+            census.find_owner(code, end);
+        }
+    }
+}
+
+fn next(inbox: &Receiver<Input>, wait: Duration) -> Result<Input, RecvTimeoutError> {
+    match wait {
+        Duration::MAX => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        wait => inbox.recv_timeout(wait),
     }
 }
 
@@ -595,7 +723,7 @@ mod tests {
             }
         });
         let started = std::time::Instant::now();
-        let (sender, inbox) = std::sync::mpsc::channel();
+        let (sender, inbox) = channel();
         let listed = Event::Listed(stocks.collect(), Some(dec!(1400)));
         sender.send(Input::Seen(listed)).unwrap();
         drop(sender);

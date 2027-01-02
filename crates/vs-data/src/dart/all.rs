@@ -214,6 +214,7 @@ impl Dart<'_> {
         codes: &[&String],
         year: i32,
         report: Report,
+        step: &mut dyn FnMut(),
     ) -> Result<HashMap<String, Sheet>, Trouble> {
         let mut all = HashMap::new();
         for part in codes.chunks(MOST) {
@@ -225,6 +226,7 @@ impl Dart<'_> {
                 Err(Trouble::Empty) => {}
                 Err(trouble) => return Err(trouble),
             }
+            step();
         }
         Ok(all)
     }
@@ -245,29 +247,37 @@ impl Dart<'_> {
         &self,
         companies: &HashMap<String, String>,
         today: NaiveDate,
+        progress: &mut dyn FnMut(f32),
     ) -> Result<HashMap<String, Measured>, Trouble> {
         let numbers = |stocks: &[String]| -> Vec<&String> {
             stocks.iter().filter_map(|s| companies.get(s)).collect()
+        };
+        // Nobody knows before how many have which report. It was about this many requests.
+        let whole = (companies.len() as f32 / MOST as f32 * 7.6).max(1.0);
+        let mut done = 0.0;
+        let mut step = || {
+            done += 1.0;
+            progress(done / whole);
         };
         let mut all = HashMap::new();
         let mut left: Vec<String> = companies.keys().cloned().collect();
         left.sort();
         // The last annual report comes out in March.
         for year in [today.year() - 1, today.year() - 2] {
-            let annual = self.sheets(&numbers(&left), year, Report::Annual)?;
+            let annual = self.sheets(&numbers(&left), year, Report::Annual, &mut step)?;
             left.retain(|stock| !annual.contains_key(stock));
             if annual.is_empty() {
                 continue;
             }
             let mut stocks: Vec<String> = annual.keys().cloned().collect();
             stocks.sort();
-            let old = self.sheets(&numbers(&stocks), year - 3, Report::Annual)?;
+            let old = self.sheets(&numbers(&stocks), year - 3, Report::Annual, &mut step)?;
             let (mut current, mut before) = (HashMap::new(), HashMap::new());
             for report in [Report::Third, Report::Half, Report::First] {
-                let found = self.sheets(&numbers(&stocks), year + 1, report)?;
+                let found = self.sheets(&numbers(&stocks), year + 1, report, &mut step)?;
                 let (with, rest): (Vec<_>, Vec<_>) =
                     stocks.into_iter().partition(|s| found.contains_key(s));
-                before.extend(self.sheets(&numbers(&with), year, report)?);
+                before.extend(self.sheets(&numbers(&with), year, report, &mut step)?);
                 current.extend(found);
                 stocks = rest;
             }
