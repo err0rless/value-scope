@@ -536,12 +536,17 @@ impl Core {
         all.into_iter().filter(is_known).collect()
     }
 
+    /// Of real money or of paper.
+    fn held(&self) -> impl Iterator<Item = Symbol> {
+        let held = self.real.held().chain(self.ledger().held_symbols());
+        held.cloned()
+    }
+
     /// Stocks whose past is on the first page, as a small chart, or on that of the account.
     fn lined(&self) -> Vec<Symbol> {
         let market = &self.market;
-        let held = self.real.held().chain(self.ledger().held_symbols());
-        let all = market.watched.iter().chain(held);
-        let all: BTreeSet<Symbol> = all.cloned().chain(funds()).collect();
+        let all = market.watched.iter().cloned().chain(self.held());
+        let all: BTreeSet<Symbol> = all.chain(funds()).collect();
         let is_known = |s: &Symbol| is_askable(s) && !market.unknown.contains(s);
         all.into_iter().filter(is_known).collect()
     }
@@ -996,14 +1001,15 @@ impl Core {
                 },
             });
         }
-        // Nobody waits for the years before of the funds, so they come one by one at last.
+        // Nobody waits for the years before of the funds and of what is held, so they come one by
+        // one at last.
         if due.is_empty() {
             let lacks_years = |symbol: &Symbol| {
                 let known = market.charts.get(&(symbol.clone(), Interval::Day));
                 known.is_some_and(|c| c.depth < Depth::Whole)
             };
-            let fund = funds().find(lacks_years);
-            due.extend(fund.map(|symbol| Wish {
+            let next = funds().chain(self.held()).find(lacks_years);
+            due.extend(next.map(|symbol| Wish {
                 symbol,
                 interval: Interval::Day,
                 depth: Depth::Whole,
@@ -1017,10 +1023,8 @@ impl Core {
         let mut due = self.due_charts();
         let has_more = due.len() > CHARTS;
         due.truncate(CHARTS);
-        // The years before follow at once, and those of the next fund.
-        let is_first = due
-            .iter()
-            .any(|wish| wish.depth == Depth::Year || is_fund(&wish.symbol));
+        // The years before follow at once, one stock after the other.
+        let is_first = due.iter().any(|wish| wish.interval == Interval::Day);
         if due.is_empty() {
             self.market.awaited.clear();
             return self.settle(Task::Charts);
