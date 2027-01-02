@@ -4,9 +4,13 @@ use eframe::egui::{epaint::Primitive, pos2, vec2};
 
 use super::*;
 
-/// `company NVDA`, `filing NVDA 3`, `briefing`, `ask NVDA what?`, `rule NVDA sentence`
+/// `company NVDA`, `filing NVDA 3`, `briefing`, `ask NVDA what?`, `rule NVDA sentence`,
+/// `screen sentence`
 fn task(text: &str) -> AiTask {
     let (kind, rest) = text.split_once(' ').unwrap_or((text, ""));
+    if kind == "screen" {
+        return AiTask::Screen(rest.into());
+    }
     let (symbol, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     let symbol = Symbol::new(symbol);
     match kind {
@@ -168,6 +172,14 @@ impl Hand {
                     events.into_iter().for_each(|e| self.engine.push(e));
                     self.rest();
                 }
+                // How far the figures of all stocks are.
+                "figures" => {
+                    self.engine
+                        .push(vs_core::Event::Screening(world::screening(rest)));
+                    self.rest();
+                }
+                // From now on the assistant only thinks.
+                "think" => self.engine.think(),
                 // What goes on in the accounts that aren't on screen.
                 "elsewhere" => {
                     self.engine.push(world::elsewhere());
@@ -185,8 +197,14 @@ impl Hand {
                         "bare" => AiState::Done(Box::new(world::bare_answer())),
                         _ => AiState::Done(Box::new(world::long_answer())),
                     };
-                    self.app().asked += 1;
-                    let id = self.app().asked;
+                    let app = self.app();
+                    let is_open = |job: &&AiJob| job.task == task && job.state == AiState::Working;
+                    // It is about what was asked for before, or about something new.
+                    let id = app.store.ai_jobs.iter().find(is_open).map(|job| job.id);
+                    let id = id.unwrap_or_else(|| {
+                        app.asked += 1;
+                        app.asked
+                    });
                     let asked = crate::now() - passed;
                     self.engine.push(vs_core::Event::Ai(AiJob {
                         id,
@@ -209,7 +227,7 @@ impl Hand {
     }
 
     /// Of something with that name, or else with one that contains it.
-    fn focus(&mut self, label: &str) {
+    pub fn focus(&mut self, label: &str) {
         match self.harness.query_all_by_label(label).next() {
             Some(node) => node.focus(),
             None => self.harness.get_by_label_contains(label).focus(),

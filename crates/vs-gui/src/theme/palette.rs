@@ -139,6 +139,8 @@ mixed! {
         knob: Color32,
         /// The knob of a switch that is off, and of one that is on.
         switch: [Color32; 2],
+        /// The knobs of a slider, on a line with the color of the text.
+        slider: Color32,
 
         /// Bars, small lines and marks. They are as neutral as the text.
         data: Color32,
@@ -300,6 +302,7 @@ pub const LIGHT: Palette = Palette {
     track: thinned(INK, 0x26),
     knob: rgb(0xf0efec),
     switch: [rgb(0xf0efec); 2],
+    slider: rgb(0xf0efec),
 
     data: rgb(0x66676c),
     parts: [rgb(0x303135), rgb(0x707177), rgb(0x9c9ca1), rgb(0xeeedea)],
@@ -410,6 +413,7 @@ pub const DARK: Palette = Palette {
     track: thinned(CHALK, 0x26),
     knob: rgb(0x373635),
     switch: [rgb(0xb0aea9), rgb(0x2d2c2b)],
+    slider: PORCELAIN,
 
     data: rgb(0x8f8d8a),
     parts: [rgb(0xdad8d5), rgb(0x9e9c99), rgb(0x706e6c), rgb(0x4f4d4b)],

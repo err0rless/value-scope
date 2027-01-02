@@ -142,7 +142,7 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     let is_ready = !question.is_empty();
     let place =
         Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(34.0, 34.0));
-    let is_sent = send_button(ui, place, is_ready);
+    let is_sent = send_button(ui, place, "질문 보내기", is_ready);
     if is_ready && (is_entered || is_sent) {
         state.ask(cx, &question);
         state.text.clear();
@@ -153,10 +153,11 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     }
 }
 
-fn send_button(ui: &mut Ui, rect: Rect, is_ready: bool) -> bool {
+/// At the end of a field whose words go to the assistant.
+pub(super) fn send_button(ui: &mut Ui, rect: Rect, name: &str, is_ready: bool) -> bool {
     let sense = crate::ui::widgets::sense(is_ready);
-    let response = ui.interact(rect, Id::new("send question"), sense);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, is_ready, "질문 보내기"));
+    let response = ui.interact(rect, Id::new(("send", name)), sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, is_ready, name));
     let touch = Touch::of(ui, &response);
     let (fill, color) = match is_ready {
         true => (

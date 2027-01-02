@@ -1,8 +1,11 @@
-//! The markets: indices, exchange rates, yields, materials and statistics. One of them is
-//! shown large, and the stocks that stand out today are beside it.
+//! The markets in two parts. The first has indices, exchange rates, yields, materials and
+//! statistics: one of them is shown large, and the stocks that stand out today are beside it. The
+//! second finds stocks by conditions.
+
+mod find;
 
 use eframe::egui::style::ScrollAnimation;
-use eframe::egui::{Align, Align2, Layout, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{Align, Align2, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
 use vs_core::{
     Country, Currency, Decimal, INDICATORS, Indicator, IndicatorGroup, IndicatorKind,
@@ -16,10 +19,12 @@ use crate::chart::spark;
 use crate::format;
 use crate::theme;
 use crate::ui::inside;
+use crate::ui::motion;
 use crate::ui::page::{self, Grid, Hero};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Choice, Trend, more, paint_fitted_change, strong_change, whole_on_hover, words, words_width,
+    Choice, Trend, more, paint_fitted_change, parts, strong_change, whole_on_hover, words,
+    words_width,
 };
 
 /// A part of the page, with the names that are enough below its title.
@@ -134,7 +139,19 @@ enum View {
     Months(u32),
 }
 
+/// What the page is divided into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Part {
+    #[default]
+    Indicators,
+    Find,
+}
+
 pub(super) struct State {
+    part: Part,
+    /// The user goes back to this one with the next frame.
+    next: Option<Part>,
+    find: find::State,
     chosen: &'static str,
     view: View,
     /// Whether all stocks that stand out are listed.
@@ -146,6 +163,9 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            part: Part::default(),
+            next: None,
+            find: find::State::default(),
             chosen: "SPY",
             view: View::Months(12),
             has_all: false,
@@ -155,10 +175,24 @@ impl Default for State {
 }
 
 impl State {
-    /// Shows one of [`INDICATORS`] large.
+    /// Shows one of [`INDICATORS`] large. Another page leads to it, so nothing moves here.
     pub fn choose(&mut self, id: &'static str) {
+        (self.part, self.next) = (Part::Indicators, None);
         self.chosen = id;
         self.is_opened = true;
+    }
+
+    /// Where the user is, to come back to.
+    pub fn part(&self) -> Part {
+        self.next.unwrap_or(self.part)
+    }
+
+    /// Goes to where they have been before. What isn't on the screen yet has nothing to move.
+    pub fn go(&mut self, part: Part, is_there: bool) {
+        match is_there {
+            true => self.next = Some(part),
+            false => (self.part, self.next) = (part, None),
+        }
     }
 }
 
@@ -166,12 +200,49 @@ impl State {
 const LONGEST: f32 = 14.0;
 const ROW: f32 = 24.0;
 /// Between the chart and the tables.
-const BELOW_TOP: f32 = 26.0;
+const BELOW_TOP: f32 = 22.0;
 /// Between the three lines at the top and the chart.
-const BELOW_HERO: f32 = 22.0;
-const CHART: f32 = 126.0;
+const BELOW_HERO: f32 = 18.0;
+const CHART: f32 = 98.0;
+
+/// Between the words for the parts and what belongs to them.
+const BELOW_PARTS: f32 = 8.0;
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
+    // What the user leaves is painted once more, for the picture of it that fades.
+    let now = state.part;
+    if let Some(next) = state.next.take() {
+        state.part = next;
+    }
+    match now {
+        Part::Indicators => indicators(ui, cx, state, window),
+        Part::Find => find::show(ui, cx, &mut state.find, &mut state.part, window),
+    }
+}
+
+/// The words for both parts. They stand at the same place in both, and the ground of the chosen
+/// one goes over although only the first part scrolls as a whole.
+fn choose_part(ui: &mut Ui, grid: &Grid, part: &mut Part) {
+    let line = page::first_line(ui, grid);
+    ui.add_space(BELOW_PARTS);
+    let choices = [
+        Choice::new(Part::Indicators, "지표"),
+        Choice::new(Part::Find, "종목 찾기"),
+    ];
+    let builder = UiBuilder::new().id(Id::new("parts of the market"));
+    let mut ui = ui.new_child(builder.max_rect(line));
+    if let Some(chosen) = parts(&mut ui, "parts", line, *part, &choices) {
+        *part = chosen;
+    }
+}
+
+/// The contents of `now`, which those of the next part take the place of.
+fn turn<R>(ui: &mut Ui, now: Part, next: Part, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = Id::new("part of the market");
+    motion::swap(ui, id, [now as usize, next as usize], add)
+}
+
+fn indicators(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     page::scroll(ui, "market", window, 0..3, |ui, grid| {
         let spare = grid.spare.max(0.0);
         let row = (ROW + spare * 0.45 / LONGEST).min(34.0).round();
@@ -183,22 +254,27 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
             let way = ScrollAnimation::none();
             ui.scroll_to_rect_animation(line, Some(Align::Min), way);
         }
+        let now = Part::Indicators;
         page::columns(ui, grid, [2, 1], |[main, side]| {
-            chosen(main, cx, state, grid, height);
-            notable(side, cx, state);
+            choose_part(main, grid, &mut state.part);
+            let next = state.part;
+            turn(main, now, next, |ui| chosen(ui, cx, state, grid, height));
+            turn(side, now, next, |ui| notable(ui, cx, state));
         });
-        ui.add_space(BELOW_TOP);
-        // The groups of a row begin at the same height.
-        for line in 0..2 {
-            page::columns(ui, grid, [1, 1, 1], |columns| {
-                for (ui, groups) in columns.into_iter().zip(&GROUPS) {
-                    group(ui, cx, state, &groups[line], row);
+        turn(ui, now, state.part, |ui| {
+            ui.add_space(BELOW_TOP);
+            // The groups of a row begin at the same height.
+            for line in 0..2 {
+                page::columns(ui, grid, [1, 1, 1], |columns| {
+                    for (ui, groups) in columns.into_iter().zip(&GROUPS) {
+                        group(ui, cx, state, &groups[line], row);
+                    }
+                });
+                if line == 0 {
+                    ui.add_space(16.0);
                 }
-            });
-            if line == 0 {
-                ui.add_space(20.0);
             }
-        }
+        });
     });
 }
 

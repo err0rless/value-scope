@@ -1,6 +1,7 @@
 //! Numbers, money and times as Korean investors read them. What the user has is written by
-//! [`own`].
+//! [`own`], and the figures that stocks are found by are written and read by [`metric`].
 
+pub mod metric;
 pub mod own;
 
 use vs_core::chrono::{Datelike, NaiveDate, Timelike};

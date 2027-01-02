@@ -7,7 +7,7 @@ use super::*;
 const SOON: Duration = Duration::from_millis(30);
 
 /// Two words of every place that has some.
-const PLACES: [(&str, &str, &str); 11] = [
+const PLACES: [(&str, &str, &str); 14] = [
     ("page 계좌", "원화로 보기", "달러로 보기"),
     ("open NVDA", "6개월, 일봉", "1개월, 일봉"),
     ("open NVDA", "6개월, 일봉", "3년, 종가"),
@@ -15,6 +15,18 @@ const PLACES: [(&str, &str, &str); 11] = [
     ("page 매매", "보유 종목에서 고르기", "관심 종목에서 고르기"),
     ("trade NVDA", "지정가", "금액으로 주문"),
     ("page 매매; enter 규칙 만들기; rest", "3개월", "1년"),
+    ("page 시장", "지표", "종목 찾기"),
+    (
+        "page 시장; click 종목 찾기; rest",
+        "모든 나라",
+        "미국 종목만",
+    ),
+    (
+        "page 시장; click 종목 찾기; rest; click 싸고 잘 버는 회사; rest",
+        // The first one is the title of what was found.
+        "싸고 잘 버는 회사#2",
+        "흑자로 돌아선 회사",
+    ),
     ("page 뉴스", "시장 전체", "분야별"),
     ("page 뉴스", "시장 전체", "종목별"),
     ("page 뉴스", "중요한 순", "최신순"),

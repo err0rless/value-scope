@@ -2,22 +2,30 @@
 
 use vs_core::Symbol;
 
-use super::{Page, news};
+use super::{Page, market, news};
 
-/// A page, with the stock if it is the page of one, and with what of the news is on theirs.
+/// A page, with the stock if it is the page of one, and with what of the news or the markets is
+/// on theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub page: Page,
     pub symbol: Option<Symbol>,
     pub news: Option<news::Spot>,
+    pub market: Option<market::Part>,
 }
 
 impl Place {
-    pub fn new(page: Page, symbol: Option<&Symbol>, news: &news::Spot) -> Self {
+    pub fn new(
+        page: Page,
+        symbol: Option<&Symbol>,
+        news: &news::Spot,
+        market: market::Part,
+    ) -> Self {
         Self {
             page,
             symbol: symbol.filter(|_| page == Page::Stock).cloned(),
             news: (page == Page::News).then(|| news.clone()),
+            market: (page == Page::Market).then_some(market),
         }
     }
 }
@@ -79,7 +87,8 @@ mod tests {
 
     fn page(page: Page, symbol: Option<&str>) -> Place {
         let symbol = symbol.map(Symbol::new);
-        Place::new(page, symbol.as_ref(), &news::Spot::default())
+        let (news, market) = (news::Spot::default(), market::Part::default());
+        Place::new(page, symbol.as_ref(), &news, market)
     }
 
     fn stock(symbol: &str) -> Place {

@@ -266,6 +266,22 @@ pub fn lag(ctx: &Context, id: Id, place: f32, spring: Spring) -> f32 {
     follow(ctx, id, place, spring) - place
 }
 
+/// The same where the place alone doesn't tell, as everything around it moves as well. `jump` is
+/// how far it was from here in the last frame, for no other reason than that it belongs here now.
+pub fn arrive(ctx: &Context, id: Id, jump: f32, spring: Spring) -> f32 {
+    let frame = ctx.cumulative_frame_nr();
+    let known: Option<(Bob, u64)> = ctx.data(|data| data.get_temp(id));
+    let known = known.filter(|(_, last)| last + 1 >= frame);
+    let (mut bob, last) = known.unwrap_or((Bob::default(), frame));
+    bob.place += jump;
+    if last != frame {
+        bob.follow(spring.step(ctx));
+    }
+    bob.rest(ctx, 0.1);
+    ctx.data_mut(|data| data.insert_temp(id, (bob, frame)));
+    bob.place
+}
+
 /// Where the mark of the chosen one of several is. It goes over when another one is chosen, and
 /// the edge in front runs ahead, so it stretches like a drop. Otherwise it stays with its
 /// place, wherever that goes and however wide it gets.
@@ -326,6 +342,27 @@ pub fn moved<R>(ui: &mut Ui, way: TSTransform, add: impl FnOnce(&mut Ui) -> R) -
     ctx.graphics_mut(|graphics| {
         let list = graphics.entry(layer);
         list.transform_range(start, list.next_idx(), way);
+    });
+    result
+}
+
+/// Paints something that is still that far from its place, and only so much of it there. It is
+/// cut off at the same edges as if it were there.
+pub fn coming<R>(ui: &mut Ui, way: Vec2, shown: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if way == Vec2::ZERO && shown >= 1.0 {
+        return add(ui);
+    }
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let start = painted(&ctx, layer);
+    let result = add(ui);
+    ctx.graphics_mut(|graphics| {
+        let list = graphics.entry(layer);
+        for i in start..list.next_idx().0 {
+            list.mutate_shape(ShapeIdx(i), |part| {
+                part.shape.translate(way);
+                thin(&mut part.shape, shown);
+            });
+        }
     });
     result
 }

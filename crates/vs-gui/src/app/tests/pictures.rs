@@ -139,6 +139,46 @@ fn time_for_a_frame() {
     }
 }
 
+/// The same among as many stocks as there really are, with many conditions: at rest, while the
+/// list scrolls, and while a limit follows the pointer, so each frame looks for them again.
+#[test]
+#[ignore = "a measurement"]
+fn time_to_find_stocks() {
+    const FRAMES: usize = 200;
+    fn measure(hand: &mut Hand, what: &str, act: impl Fn(&mut Hand, usize)) {
+        let times = (0..FRAMES).map(|i| {
+            let start = Instant::now();
+            act(hand, i);
+            start.elapsed()
+        });
+        let mut times: Vec<_> = times.collect();
+        times.sort_unstable();
+        let (usual, most) = (times[FRAMES / 2], times[FRAMES - 1]);
+        println!("{what}: {usual:?}, {most:?} at most");
+    }
+    let many = "click PBR 조건; click PSR 조건; click EV/EBITDA 조건; click 영업이익률 조건; \
+                click 부채비율 조건; click 유동비율 조건; rest";
+    for (name, script) in [("one condition", ""), ("seven conditions", many)] {
+        let mut hand = Hand::with(World::Sample, [1360.0, 860.0], 1.5, None);
+        hand.play("page 시장; click 종목 찾기; rest; figures large; click 시가총액 조건; rest");
+        hand.play(script);
+        let knobs = ["최소", "최대"].map(|end| hand.place(&format!("시가총액 {end}")).center());
+        measure(&mut hand, &format!("{name}, at rest"), |hand, _| {
+            hand.steps(1);
+        });
+        measure(&mut hand, &format!("{name}, scrolling"), |hand, i| {
+            hand.point(pos2(300.0, 600.0));
+            hand.wheel(if i % 100 < 50 { -9.0 } else { 9.0 });
+        });
+        hand.point(knobs[0]);
+        hand.button(knobs[0], true);
+        measure(&mut hand, &format!("{name}, pulled"), |hand, i| {
+            let way = (i % 50) as f32 / 50.0;
+            hand.point(knobs[0] + way * (knobs[1] - knobs[0]));
+        });
+    }
+}
+
 /// The logo in the sizes of the icon.
 #[test]
 #[ignore = "writes pictures, for people"]

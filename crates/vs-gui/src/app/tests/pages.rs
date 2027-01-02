@@ -120,6 +120,7 @@ fn a_tiny_window_does_no_harm() {
                 hand.app().go(page);
                 hand.steps(20);
             }
+            hand.play("read screen words; run 20");
             hand.play("key ctrl+K; run 20; key Escape; key ctrl+J; run 20; key Escape");
         }
     }
@@ -132,6 +133,8 @@ fn samples_are_marked_everywhere() {
         "page 계좌",
         "open NVDA",
         "page 매매",
+        "page 시장",
+        "page 시장; click 종목 찾기; rest",
         "page 뉴스",
     ] {
         let mut hand = Hand::new(World::Sample);
@@ -367,6 +370,24 @@ fn the_keyboard_gets_everywhere() {
                 "매도",
                 "주문 수량",
                 "주문 가능 금액의 50%",
+            ],
+        ),
+        (
+            "page 시장; click 종목 찾기; rest; click 싸고 잘 버는 회사; rest",
+            &[
+                "지표",
+                "빠르게 크는 회사",
+                "국내 종목만",
+                "찾는 조건을 말로 적기",
+                "PER 숫자로 적기, 12배 이하",
+                "PER 조건 빼기",
+                "PER 최소 제한 없음",
+                "PER 최대 12배",
+                "모두 지우기",
+                "흑자 전환 조건",
+                "유동비율 조건",
+                "ROE 높은 순",
+                "현재가 $174.38",
             ],
         ),
         (

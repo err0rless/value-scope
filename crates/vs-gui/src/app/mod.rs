@@ -233,6 +233,8 @@ impl App {
 
     /// Without what belongs to a real window.
     fn with_service(service: Box<dyn Service>) -> Self {
+        let (news, market) = (news::State::default(), market::State::default());
+        let here = Place::new(Page::Home, None, news.spot(), market.part());
         Self {
             service,
             store: Store::default(),
@@ -240,7 +242,7 @@ impl App {
             choices: Choices::default(),
             dir: None,
             page: Page::Home,
-            places: Places::new(Place::new(Page::Home, None, &news::Spot::default())),
+            places: Places::new(here),
             turn: 0.0,
             symbol: None,
             recent: Vec::new(),
@@ -249,8 +251,8 @@ impl App {
             stock: stock::State::default(),
             order: order::State::default(),
             trade: trade::State::default(),
-            market: market::State::default(),
-            news: news::State::default(),
+            market,
+            news,
             settings: settings::State::default(),
             search: None,
             question: None,
@@ -333,8 +335,11 @@ impl App {
             }
             AiTask::Briefing => self.page == Page::News && self.news.has_briefing(),
             AiTask::Ask(..) => self.question.as_ref().is_some_and(|q| q.shows(task)),
+            AiTask::Screen(_) => {
+                self.page == Page::Market && self.market.part() == market::Part::Find
+            }
             // The form takes it over.
-            AiTask::Rule(..) | AiTask::Screen(_) => true,
+            AiTask::Rule(..) => true,
         }
     }
 
@@ -489,7 +494,13 @@ impl App {
                 self.open_question();
                 self.question = self.question.take().map(|q| q.with(task));
             }
-            AiTask::Ask(..) | AiTask::Rule(..) | AiTask::Screen(_) => {}
+            // The conditions are taken over there.
+            AiTask::Screen(_) => {
+                self.market
+                    .go(market::Part::Find, self.page == Page::Market);
+                self.go(Page::Market);
+            }
+            AiTask::Ask(..) | AiTask::Rule(..) => {}
         }
     }
 
@@ -642,6 +653,9 @@ impl App {
             if let Some(spot) = place.news {
                 self.news.go(spot, !back);
             }
+            if let Some(part) = place.market {
+                self.market.go(part, self.page == Page::Market);
+            }
             self.go(place.page);
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
@@ -696,7 +710,8 @@ impl App {
         }
         self.forget_read();
         let (symbol, spot) = (self.symbol.as_ref(), self.news.spot());
-        self.places.visit(Place::new(self.page, symbol, spot));
+        let place = Place::new(self.page, symbol, spot, self.market.part());
+        self.places.visit(place);
         motion::fade(ctx, Order::Foreground);
     }
 

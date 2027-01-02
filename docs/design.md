@@ -72,7 +72,8 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | 계좌 | What everything is worth, in won or dollars | How that came about, the cash, what it all consists of, my stocks. Nothing else |
 | 종목 | The price | Chart, what I have of it, filings, news, results and flows. The company in numbers is the third column |
 | 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
-| 시장 | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
+| 시장, `지표` | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
+| 시장, `종목 찾기` | How many stocks meet the conditions | All of them in a table, and what is ready-made beside the number. The conditions are the third column |
 | 뉴스 | The most important article | The others by theme, by field or by stock, and how many there are of each |
 | 설정 | How the account is connected | Light or dark, the assistant, keys, limits, paper trading. What is kept where is told on a sheet behind `저장과 전송 안내` |
 
@@ -87,6 +88,12 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Only in `내 종목` and `관심 종목` can the user turn that around. American prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
 - On `시장` a span is offered only if the history reaches back that far, up to five years. What was chosen stays the choice: an indicator with less shows the next shorter span.
+- `시장` has two parts, the large words at its top: `지표` and `종목 찾기`. Its tab shows the one that was there last, as it was left.
+- `종목 찾기` is for somebody who knows none of the figures and for somebody who knows all of them. A ready-made choice, a few words for the assistant and a click on a figure all lead to the same conditions in the same column, where each can be changed, so nobody has to choose a way first. What they find is never called good: the number says how many there are, the line below it of which month most figures are, and the last line of the conditions that this is no advice.
+- Above the slider of a condition stands how many stocks there are at each place, of those that meet all others. So one sees what a limit takes away before moving it. Its stops are values that people use, and its ends are no limit. A click on the limits turns the slider into two fields for exact numbers, at the same place.
+- If no stock meets all conditions, the page names the one without which most would, and takes it away with a click. What only American companies tell says so at the condition.
+- The number and the conditions stay in view, and only the table scrolls below its heads. It has the figures of the conditions first and then the usual ones, as many as there is room for, and always the one that decides the order. The others are told at the row. What isn't known comes last in both directions.
+- A country of which no figures are there has `–` stocks and not 0, and a word about why.
 - `뉴스` has three parts, the large words at its top: `시장 전체`, `분야별` and `종목별`. In each of them what belongs together stands together, at most three articles of a theme, a field or a stock. The group with the most important article comes first, or the one with the newest. No headline is there twice.
 - The list beside the large article has every group, also those without a place of their own because another one has their only article, and one line names what nobody writes about. Of stocks it has nine at most, and a menu for the others.
 - An article is about the market, a field or a company, but may name stocks in any case. `종목별` has all that name one, so nothing about a stock of the user is missed there. First come those that they have, then those that they watch, then others. The name of each leads to its page, and `모두 보기` above the news there leads back to all about it.
@@ -129,6 +136,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 - Everything that can be pressed gives way a little under the finger. A button that becomes available fades into its colour.
 - A row stays lit while the pointer is on one of its own buttons, and so does what only shows under the pointer, such as `요약` of a filing.
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
+- When other stocks are found, or in another order, rows that stay close go over to their places. Otherwise all of them are replaced where they stand, out of half their strength: rows that cross each other can't be read, and those that come from far away leave a hole. While a slider is held they are there at once, and its bars follow softly. A condition that comes unfolds from above and pushes the others down.
 - Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
 - The arrow of `새로 고침`, which `홈` and `계좌` have, turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
@@ -176,6 +184,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 - Every answer names the tool and its model, and says that it may be wrong and is no investment advice. The numbers behind a point are its sources.
 - That name opens the models of the tool in use, like `모델` in the settings. What is chosen counts from the next answer on, and nothing is asked again because of it. An answer keeps the name of its own model, its version and its effort, followed by `다음부터 Opus 5.6` while the next one comes from another. Nothing says how good a model is.
 - Answers are plain text. Only the addresses of the sources open, in the browser.
+- In `종목 찾기` a sentence becomes conditions, and below it stands what of it couldn't. They take the place of the ones before, and `이전 조건으로` brings those back that somebody has put together.
 - A sentence only fills in the rule form. The user checks it and creates the rule as always. What a live rule is confirmed with no longer changes: going on from the form ends the question, and an answer that comes later is ignored.
 
 ## Keyboard
@@ -185,14 +194,15 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+1` to `Ctrl+7`, `Ctrl+Tab` | Another page |
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
-| The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again. Each part of the news and each group that is opened there is such a place, and looks as it was left |
+| The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again. Each part of the markets and of the news, and each group that is opened there, is such a place, and looks as it was left |
 | `F5`, `Ctrl+R` | Get everything again |
 | `Ctrl+H` | Hide how much the user has, or show it again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |
 | `Alt+↑`, `Alt+↓` | Move the stock or the country with the focus in `내 종목` and `관심 종목` |
-| Arrows, `+`, `-` | Move and zoom the chart, move a slider |
+| Arrows, `+`, `-` | Move and zoom the chart, move a slider, go through the stocks that were found |
+| `Page↑`, `Page↓`, `Home`, `End` | Go through the stocks that were found by pages, and to the first and the last |
 
-`Tab` reaches every control and scrolls to it, and passes over what only scrolls. A menu hands the focus back to its button. Each control has a name for screen readers, which the tests use as well. No button that orders has the focus by default.
+`Tab` reaches every control and scrolls to it, and passes over what only scrolls. In the table of the stocks that were found it stops at one row and its star, or nobody would get to what follows. A menu hands the focus back to its button. Each control has a name for screen readers, which the tests use as well. No button that orders has the focus by default.
 
 ## Looking at it without a window
 
@@ -203,4 +213,4 @@ VS_SHOTS=$PWD/shots VS_SCRIPT='page 종목; move 400 330; rest; shot chart' \
   cargo test -p vs-gui --lib -- --ignored --exact app::tests::pictures::pictures
 ```
 
-`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`), `VS_HIDDEN` (`1`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest and keeps hidden amounts to itself. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls; run it with `--release`.
+`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`), `VS_HIDDEN` (`1`) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest and keeps hidden amounts to itself. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls, and `time_to_find_stocks` the same among as many stocks as there really are, also while a limit moves; run them with `--release`.

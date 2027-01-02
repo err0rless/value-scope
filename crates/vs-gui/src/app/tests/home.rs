@@ -133,8 +133,9 @@ fn an_indicator_opens_on_the_page_of_the_markets() {
         }
         assert_eq!(hand.app().page, Page::Market, "{name}");
         hand.rest();
+        // Right below the words for both parts of the page.
         let at = hand.stands(name);
-        assert!(at.x < 50.0 && at.y < 50.0, "{name} is at {at:?}");
+        assert!(at.x < 50.0 && at.y < 80.0, "{name} is at {at:?}");
     }
 }
 

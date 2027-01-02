@@ -23,10 +23,17 @@ struct Words {
     text: String,
     place: Rect,
     color: Color32,
+    /// Where the part of the page begins that they scroll with.
+    top: f32,
 }
 
 /// What of the text can be seen.
-fn words(shape: &TextShape, clip: Rect, found: &mut Vec<Words>) {
+fn words(shape: &TextShape, clip: Rect, window: Rect, found: &mut Vec<Words>) {
+    // Whatever scrolls goes on down to the end of the window.
+    let top = match clip.bottom() >= window.bottom() {
+        true => clip.top(),
+        false => window.top(),
+    };
     for placed in &shape.galley.rows {
         let origin = shape.pos + placed.pos.to_vec2();
         let mesh = &placed.row.visuals.mesh;
@@ -57,8 +64,12 @@ fn words(shape: &TextShape, clip: Rect, found: &mut Vec<Words>) {
                     words.place = words.place.union(place);
                 }
                 _ => {
-                    let text = glyph.chr.to_string();
-                    let words = Words { text, place, color };
+                    let words = Words {
+                        text: glyph.chr.to_string(),
+                        place,
+                        color,
+                        top,
+                    };
                     found.extend(last.replace(words));
                 }
             }
@@ -68,11 +79,14 @@ fn words(shape: &TextShape, clip: Rect, found: &mut Vec<Words>) {
 }
 
 /// Takes all text out of the shape.
-fn take_words(shape: &mut Shape, clip: Rect, found: &mut Vec<Words>) {
+fn take_words(shape: &mut Shape, clip: Rect, window: Rect, found: &mut Vec<Words>) {
     match shape {
-        Shape::Vec(list) => list.iter_mut().for_each(|s| take_words(s, clip, found)),
+        Shape::Vec(list) => {
+            let list = list.iter_mut();
+            list.for_each(|shape| take_words(shape, clip, window, found));
+        }
         Shape::Text(text) => {
-            words(text, clip, found);
+            words(text, clip, window, found);
             *shape = Shape::Noop;
         }
         _ => {}
@@ -101,11 +115,8 @@ fn read(hand: &Hand, screen: &Screen) -> Vec<(Words, Color32, bool)> {
         let mut part = shapes[..end].to_vec();
         let mut found = Vec::new();
         for clipped in &mut part[start..] {
-            take_words(
-                &mut clipped.shape,
-                clipped.clip_rect.intersect(window),
-                &mut found,
-            );
+            let clip = clipped.clip_rect.intersect(window);
+            take_words(&mut clipped.shape, clip, window, &mut found);
         }
         start = end;
         if found.is_empty() {
@@ -140,9 +151,7 @@ fn read(hand: &Hand, screen: &Screen) -> Vec<(Words, Color32, bool)> {
 /// Words that stand where a page fades out, above and below.
 fn is_fading(words: &Words, window: Rect) -> bool {
     let rest = window.with_max_y(window.bottom() - chrome::COVERED - 8.0);
-    !rest
-        .with_min_y(window.top() + 26.0)
-        .contains_rect(words.place)
+    !rest.with_min_y(words.top + 26.0).contains_rect(words.place)
 }
 
 #[test]

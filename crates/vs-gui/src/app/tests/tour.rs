@@ -230,6 +230,126 @@ pub const TOUR: &[Stop] = &[
         World::Extreme,
         "page 시장; enter 미국 국채 5년; rest",
     ),
+    (
+        "stocks by conditions",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest",
+    ),
+    (
+        "stocks that meet ready-made conditions",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 싸고 잘 버는 회사; rest",
+    ),
+    (
+        "the end of what was found",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 현금을 잘 버는 회사; rest; scroll -99",
+    ),
+    (
+        "the end of the conditions",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 꾸준히 크는 회사; rest; move 900 400; wheel -30; rest",
+    ),
+    (
+        "a stock that was found",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 흑자로 돌아선 회사; rest; move 300 390; rest; run 60",
+    ),
+    (
+        "an exact limit",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 싸고 잘 버는 회사; rest; click 시가총액 숫자로 적기; rest; text 2조 5,000억; rest",
+    ),
+    (
+        "a figure to look for",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; hover EV/EBITDA 조건; rest; run 60",
+    ),
+    (
+        "the head of a figure",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click ROE 높은 순; rest; run 60",
+    ),
+    (
+        "a figure that Korean companies don't have",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click FCF 수익률 조건; rest; focus FCF 수익률 최소; key ArrowRight; rest",
+    ),
+    (
+        "Korean companies by such a figure",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 현금을 잘 버는 회사; rest; click 국내 종목만; rest",
+    ),
+    (
+        "conditions that no stock meets",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 싸고 잘 버는 회사; rest; click PER 숫자로 적기; rest; text 0.01; key Enter; rest",
+    ),
+    (
+        "a way back to own conditions",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; click 흑자 전환 조건; rest; click 빠르게 크는 회사; rest",
+    ),
+    (
+        "a wish on its way",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; think; focus 찾는 조건을 말로 적기; text PER 15 아래인데 매출이 20% 넘게 크는 회사; key Enter; rest",
+    ),
+    (
+        "a wish that became conditions",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; focus 찾는 조건을 말로 적기; text PER 15 아래인데 매출이 20% 넘게 크는 회사; key Enter; rest",
+    ),
+    (
+        "a wish that failed",
+        World::Sample,
+        "page 시장; click 종목 찾기; rest; think; focus 찾는 조건을 말로 적기; text 좋은 회사; key Enter; failed 9 screen 좋은 회사; rest",
+    ),
+    (
+        "stocks by conditions in live mode",
+        World::Live,
+        "page 시장; click 종목 찾기; rest; click 빚 적은 배당주; rest",
+    ),
+    (
+        "no figures of Korean companies",
+        World::Live,
+        "page 시장; click 종목 찾기; rest; figures without Korea",
+    ),
+    (
+        "only Korean companies without their figures",
+        World::Live,
+        "page 시장; click 종목 찾기; rest; figures without Korea; click 국내 종목만; rest",
+    ),
+    (
+        "figures from before",
+        World::Live,
+        "page 시장; click 종목 찾기; rest; figures stale",
+    ),
+    (
+        "figures on their way",
+        World::Empty,
+        "page 시장; click 종목 찾기; rest; figures loading",
+    ),
+    (
+        "some of the figures",
+        World::Empty,
+        "page 시장; click 종목 찾기; rest; figures partial",
+    ),
+    (
+        "no figures at all",
+        World::Broken,
+        "page 시장; click 종목 찾기; rest",
+    ),
+    (
+        "the strangest figures",
+        World::Extreme,
+        "page 시장; click 종목 찾기; rest",
+    ),
+    (
+        "strange figures and what they mean",
+        World::Extreme,
+        "page 시장; click 종목 찾기; rest; click 빠르게 크는 회사; rest; scroll -9; move 300 500; rest; run 60",
+    ),
     ("news", World::Sample, "page 뉴스"),
     (
         "the headline under the pointer",
@@ -502,11 +622,12 @@ pub const TOUR: &[Stop] = &[
 ];
 
 /// Where something is on its way, so that a light passes over its place until it arrives.
-pub const WAITING: [&str; 7] = [
+pub const WAITING: [&str; 8] = [
     "a question on its way",
     "a stock without anything",
     "a summary on its way",
     "an account on its way",
+    "figures on their way",
     "home before the first price",
     "orders without anything",
     "the market without anything",

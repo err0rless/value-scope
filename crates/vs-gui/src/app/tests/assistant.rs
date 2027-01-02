@@ -8,7 +8,7 @@ use super::*;
 
 impl Hand {
     /// Whether somebody who looks at the screen can read that.
-    fn sees(&self, words: &str) -> bool {
+    pub(super) fn sees(&self, words: &str) -> bool {
         self.texts().iter().any(|text| text.contains(words))
     }
 }
@@ -40,6 +40,7 @@ fn nothing_mentions_it_while_it_is_off() {
             "page 계좌",
             "open NVDA",
             "page 매매",
+            "page 시장; click 종목 찾기; rest",
             "page 뉴스",
         ] {
             hand.play(page);

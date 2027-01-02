@@ -8,6 +8,7 @@ pub mod icons;
 pub mod menus;
 pub mod motion;
 pub mod page;
+pub mod range;
 pub mod sheet;
 pub mod spoken;
 pub mod text;

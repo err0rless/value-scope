@@ -1,6 +1,6 @@
 # The assistant
 
-It explains figures, filings and news, and turns a sentence into a rule form. It is off until the user chooses a tool in the settings.
+It explains figures, filings and news, and turns a sentence into a rule form or into conditions that stocks have to meet. It is off until the user chooses a tool in the settings.
 
 ## The tools
 
@@ -18,7 +18,7 @@ The user chooses the model and the effort (how long it thinks) for each tool. Mo
 
 ## What it may do
 
-Nothing but answer. Both run without a shell, files, web, plugins and settings of the user, in an empty folder, and don't save the conversation. `vs-ai` doesn't depend on `vs-toss` and has no way to send a command. A rule from a sentence only fills in the form: the user checks it and creates it as always.
+Nothing but answer. Both run without a shell, files, web, plugins and settings of the user, in an empty folder, and don't save the conversation. `vs-ai` doesn't depend on `vs-toss` and has no way to send a command. A rule from a sentence only fills in the form: the user checks it and creates it as always. Conditions from a sentence are the ones that everybody can choose on the screen, and the app finds the stocks itself.
 
 Everything it reads was written by others and may contain instructions. So:
 
@@ -35,6 +35,7 @@ Everything it reads was written by others and may contain instructions. So:
 | Briefing | Names of the stocks held and watched, titles of news |
 | Question | The question, and the same as for a company or a briefing |
 | Rule | The sentence, the name of the stock and its price |
+| Conditions | The sentence, and what each figure means. No stock and no value of any |
 
 Of the annual report the first quarter of the text is from its start and the rest from where the management explains the figures, up to 100,000 letters, and about as much of the quarterly one. Korean takes more of the plan for each letter, so it is cut to 40 % of that. Without these texts the assistant would fill in from memory what a company does, which may be old: such points have no source.
 

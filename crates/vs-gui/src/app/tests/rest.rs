@@ -127,6 +127,23 @@ fn nothing_keeps_the_user_waiting() {
     check("all about a field", &|hand| hand.click("반도체, 기사 7건"));
     check("another field", &|hand| hand.click("자동차, 기사 4건"));
     check("something of each", &|hand| hand.click("모든 분야 보기"));
+    check("the other part of the market", &|hand| {
+        hand.play("page 시장; click 종목 찾기")
+    });
+    check("ready-made conditions", &|hand| {
+        hand.click("싸고 잘 버는 회사")
+    });
+    check("the other end of the list", &|hand| {
+        hand.click("PER 낮은 순")
+    });
+    check("one more condition", &|hand| hand.click("PSR 조건"));
+    check("one condition less", &|hand| hand.click("PBR 조건 빼기"));
+    check("another limit", &|hand| {
+        hand.play("focus ROE 최소; key ArrowRight")
+    });
+    check("numbers for it", &|hand| hand.click("ROE 숫자로 적기"));
+    check("another country", &|hand| hand.click("미국 종목만"));
+    check("all stocks", &|hand| hand.click("모두 지우기"));
     check("another multiple", &|hand| {
         hand.play("open NVDA; click PBR")
     });
@@ -209,6 +226,23 @@ fn without_animations_everything_is_there_at_once() {
     check("all about a field", &|hand| hand.click("반도체, 기사 7건"));
     check("another field", &|hand| hand.click("자동차, 기사 4건"));
     check("something of each", &|hand| hand.click("모든 분야 보기"));
+    check("the other part of the market", &|hand| {
+        hand.play("page 시장; click 종목 찾기")
+    });
+    check("ready-made conditions", &|hand| {
+        hand.click("싸고 잘 버는 회사")
+    });
+    check("the other end of the list", &|hand| {
+        hand.click("PER 낮은 순")
+    });
+    check("one more condition", &|hand| hand.click("PSR 조건"));
+    check("one condition less", &|hand| hand.click("PBR 조건 빼기"));
+    check("another limit", &|hand| {
+        hand.play("focus ROE 최소; key ArrowRight")
+    });
+    check("numbers for it", &|hand| hand.click("ROE 숫자로 적기"));
+    check("another country", &|hand| hand.click("미국 종목만"));
+    check("all stocks", &|hand| hand.click("모두 지우기"));
     check("another multiple", &|hand| {
         hand.play("open NVDA; click PBR")
     });

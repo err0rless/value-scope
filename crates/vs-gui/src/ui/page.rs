@@ -162,58 +162,117 @@ pub fn scroll<R>(
     columns: Range<usize>,
     add: impl FnOnce(&mut Ui, &Grid) -> R,
 ) -> R {
-    const FADE: f32 = 30.0;
-    let grid = Grid::of(window);
-    let column = grid.span(columns.clone());
-    // What lies beside it has its own glass, and the bar of a page belongs to its edge.
-    let end = if columns.end == 3 {
-        window.right()
-    } else {
-        grid.span(columns.end..3).min - grid.gap / 2.0
+    let pane = Pane {
+        columns,
+        top: window.top(),
+        wheel: window,
+        is_new: false,
     };
-    let area = window.with_max_x(end);
-    let is_beside = ui.rect_contains_pointer(window) && !ui.rect_contains_pointer(area);
-    let builder = UiBuilder::new().id_salt("scrolling").max_rect(area);
-    ui.scope_builder(builder, |ui| {
-        let adjust = |area: ScrollArea| area.auto_shrink([false, false]);
-        let scrolled = scrolling(ui, salt, adjust, |ui| {
-            let top = ui.available_rect_before_wrap().top();
-            let column = Rect::from_x_y_ranges(column, top..=top);
-            let builder = UiBuilder::new().max_rect(column);
-            ui.scope_builder(builder, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-                ui.add_space(grid.top);
-                let result = add(ui, &grid);
-                clicks::watch_height(ui.ctx(), ui.id(), ui.min_rect().height());
-                ui.add_space(chrome::COVERED + 12.0);
-                // Not before the contents, where a list would take it for itself.
-                if is_beside {
-                    let way = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
-                    ui.scroll_with_delta_animation(vec2(0.0, way), ScrollAnimation::none());
+    let scrolled = pane.scroll(ui, salt, window, |ui, grid| {
+        ui.add_space(grid.top);
+        add(ui, grid)
+    });
+    scrolled.inner
+}
+
+/// A part of a page that scrolls while the rest stays where it is.
+pub struct Pane {
+    /// Those of the grid that its contents stand in.
+    pub columns: Range<usize>,
+    /// Where it begins. It goes on down to the end of the window, below the bar.
+    pub top: f32,
+    /// From where the wheel turns it, also if something else is there.
+    pub wheel: Rect,
+    /// Whether it shows something else from now on, which begins at the top.
+    pub is_new: bool,
+}
+
+/// What a [`Pane`] returns.
+pub struct Scrolled<R> {
+    pub inner: R,
+    /// Whether there is more than can be seen at once.
+    pub is_longer: bool,
+}
+
+impl Pane {
+    /// Up to the edges of the window, or to the middle between two columns. What lies beside it
+    /// has its own glass, and the bar of a page belongs to its edge.
+    fn area(&self, window: Rect, grid: &Grid) -> Rect {
+        let columns = grid.span(self.columns.clone());
+        let left = match self.columns.start {
+            0 => window.left(),
+            _ => columns.min - grid.gap / 2.0,
+        };
+        let right = match self.columns.end {
+            3 => window.right(),
+            _ => columns.max + grid.gap / 2.0,
+        };
+        let top = super::within(self.top, window.top(), window.bottom());
+        Rect::from_min_max(pos2(left, top), pos2(right, window.bottom()))
+    }
+
+    pub fn scroll<R>(
+        self,
+        ui: &mut Ui,
+        salt: impl Hash,
+        window: Rect,
+        add: impl FnOnce(&mut Ui, &Grid) -> R,
+    ) -> Scrolled<R> {
+        const FADE: f32 = 30.0;
+        let grid = Grid::of(window);
+        let column = grid.span(self.columns.clone());
+        let area = self.area(window, &grid);
+        let is_beside = ui.rect_contains_pointer(self.wheel) && !ui.rect_contains_pointer(area);
+        let builder = UiBuilder::new().id_salt(("scrolling", self.columns.start));
+        ui.scope_builder(builder.max_rect(area), |ui| {
+            let adjust = |area: ScrollArea| {
+                let area = area.auto_shrink([false, false]);
+                match self.is_new {
+                    true => area.vertical_scroll_offset(0.0),
+                    false => area,
                 }
-                result
-            })
-            .inner
-        });
-        // What goes on above or below the window fades out.
-        let hidden = (scrolled.state.offset.y / FADE).min(1.0);
-        let painter = ui.painter();
-        if hidden > 0.0 {
-            let heights = [window.top(), window.top() + 0.4 * FADE, window.top() + FADE];
-            wash(painter, window, area, 8, &heights, |y| {
-                hidden * (1.0 - (y - window.top()) / FADE).powf(0.7)
+            };
+            let scrolled = scrolling(ui, salt, adjust, |ui| {
+                let top = ui.available_rect_before_wrap().top();
+                let column = Rect::from_x_y_ranges(column, top..=top);
+                let builder = UiBuilder::new().max_rect(column);
+                ui.scope_builder(builder, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                    let result = add(ui, &grid);
+                    clicks::watch_height(ui.ctx(), ui.id(), ui.min_rect().height());
+                    ui.add_space(chrome::COVERED + 12.0);
+                    // Not before the contents, where a list would take it for itself.
+                    if is_beside {
+                        let way = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+                        ui.scroll_with_delta_animation(vec2(0.0, way), ScrollAnimation::none());
+                    }
+                    result
+                })
+                .inner
             });
-        }
-        // Little is left of it below the bar, whose glass would mix it with the names there.
-        let below = Rangef::new(window.bottom() - chrome::COVERED - 8.0, window.bottom());
-        let heights = [0.0, 0.2, 0.4, 0.6, 1.0].map(|way| lerp(below.min..=below.max, way));
-        wash(painter, window, area, 8, &heights, |y| {
-            let way = (y - below.min) / below.span();
-            0.97 * (1.0 - (1.0 - way).powf(2.2))
-        });
-        scrolled.inner
-    })
-    .inner
+            // What goes on above or below the place that can be seen fades out.
+            let hidden = (scrolled.state.offset.y / FADE).min(1.0);
+            let painter = ui.painter();
+            if hidden > 0.0 {
+                let heights = [area.top(), area.top() + 0.4 * FADE, area.top() + FADE];
+                wash(painter, window, area, 8, &heights, |y| {
+                    hidden * (1.0 - (y - area.top()) / FADE).powf(0.7)
+                });
+            }
+            // Little is left of it below the bar, whose glass would mix it with the names there.
+            let below = Rangef::new(window.bottom() - chrome::COVERED - 8.0, window.bottom());
+            let heights = [0.0, 0.2, 0.4, 0.6, 1.0].map(|way| lerp(below.min..=below.max, way));
+            wash(painter, window, area, 8, &heights, |y| {
+                let way = (y - below.min) / below.span();
+                0.97 * (1.0 - (1.0 - way).powf(2.2))
+            });
+            Scrolled {
+                is_longer: scrolled.content_size.y > scrolled.inner_rect.height() + 0.5,
+                inner: scrolled.inner,
+            }
+        })
+        .inner
+    }
 }
 
 /// Parts of a page next to each other, each as wide as that many columns. The highest one
@@ -505,7 +564,26 @@ pub fn row(
     add: impl FnOnce(&mut Ui, Rect, Touch),
 ) -> Response {
     let info = || WidgetInfo::labeled(WidgetType::Button, true, name);
-    row_with(ui, id, height, info, add)
+    row_with(ui, id, (height, Sense::click()), info, add)
+}
+
+/// The same in a list that the arrow keys go through. Tab stops at only one of its rows, or
+/// nobody would get to what follows.
+pub fn list_row(
+    ui: &mut Ui,
+    id: impl Hash,
+    height: f32,
+    name: &str,
+    is_stop: bool,
+    add: impl FnOnce(&mut Ui, Rect, Touch),
+) -> Response {
+    let info = || WidgetInfo::labeled(WidgetType::Button, true, name);
+    let sense = if is_stop {
+        Sense::click()
+    } else {
+        Sense::CLICK
+    };
+    row_with(ui, id, (height, sense), info, add)
 }
 
 /// One of several rows of which one is chosen. That one has a mark of ink, which goes over to
@@ -520,7 +598,7 @@ pub fn choice_row(
 ) -> Response {
     let info = || WidgetInfo::selected(WidgetType::RadioButton, true, is_chosen, name);
     let id = ui.id().with(id);
-    row_with(ui, id, height, info, |ui, rect, _| {
+    row_with(ui, id, (height, Sense::click()), info, |ui, rect, _| {
         if is_chosen {
             paint_chosen(ui, id, rect);
         }
@@ -532,13 +610,13 @@ pub fn choice_row(
 fn row_with(
     ui: &mut Ui,
     id: impl Hash,
-    height: f32,
+    (height, sense): (f32, Sense),
     info: impl Fn() -> WidgetInfo,
     add: impl FnOnce(&mut Ui, Rect, Touch),
 ) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let lit = rect.expand2(vec2(ROW_INSET, -0.5));
-    let response = ui.interact(lit, ui.id().with(id), Sense::click());
+    let response = ui.interact(lit, ui.id().with(id), sense);
     response.widget_info(info);
     let touch = Touch::around(ui, &response);
     let round = CornerRadius::from(theme::RADIUS);
@@ -586,21 +664,22 @@ fn paint_chosen(ui: &Ui, id: Id, row: Rect) {
 /// Rows of the same height. Of many only those are laid out that can be seen, and a few
 /// around them, which the keyboard can reach.
 pub fn rows(ui: &mut Ui, count: usize, height: f32, mut add: impl FnMut(&mut Ui, usize)) {
-    const MANY: usize = 60;
-    const AROUND: usize = 4;
-    if count <= MANY {
-        for i in 0..count {
-            add(ui, i);
-        }
-        return;
-    }
-    let top = ui.cursor().top();
-    let Range { start, end } = seen(ui.clip_rect(), top, height, count, AROUND);
+    let Range { start, end } = near(ui, count, height);
     ui.add_space(start as f32 * height);
     for i in start..end {
         add(ui, i);
     }
     ui.add_space((count - end) as f32 * height);
+}
+
+/// Those that [`rows`] lays out if they come next.
+pub fn near(ui: &Ui, count: usize, height: f32) -> Range<usize> {
+    const MANY: usize = 60;
+    const AROUND: usize = 4;
+    match count {
+        0..=MANY => 0..count,
+        _ => seen(ui.clip_rect(), ui.cursor().top(), height, count, AROUND),
+    }
 }
 
 fn seen(clip: Rect, top: f32, height: f32, count: usize, around: usize) -> Range<usize> {

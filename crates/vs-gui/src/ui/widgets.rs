@@ -527,8 +527,8 @@ pub fn close_button(ui: &mut Ui) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The round end of a switch. It turns into a drop while it is held.
-fn knob(ui: &Ui, rect: Rect, held: f32, color: Color32) {
+/// The round end of a switch or a slider. It turns into a drop while it is held.
+pub(super) fn knob(ui: &Ui, rect: Rect, held: f32, color: Color32) {
     let rect = rect.expand2(vec2(4.0, 3.0) * held);
     let radius = rect.height() / 2.0;
     let painter = ui.painter();
@@ -699,31 +699,80 @@ fn put_words<T: Copy + PartialEq>(
     ui: &mut Ui,
     salt: impl Hash,
     (place, align): (Rect, Align),
-    mut current: T,
+    current: T,
     choices: &[Choice<T>],
     look: &Words,
 ) -> Option<T> {
-    let id = ui.id().with(salt);
-    let slot = ui.painter().add(Shape::Noop);
-    let mut clicked = None;
-    let mut chosen = None;
-    let mut grounds = Vec::with_capacity(choices.len());
     let mut left = match align {
         Align::Max => place.right() - look.whole(ui, choices),
         _ => place.left(),
     };
-    for (i, choice) in choices.iter().enumerate() {
+    let places = choices.iter().map(|choice| {
         let width = look.width(ui, choice.text);
         let word = Rect::from_x_y_ranges(left..=left + width, place.y_range());
         left += width + 2.0 * look.around;
-        let size = vec2(width + 2.0 * look.around, look.height);
+        word
+    });
+    let places: Vec<Rect> = places.collect();
+    place_words(ui, salt, (&places, align), Some(current), choices, look).clicked
+}
+
+/// What somebody does with words to choose from.
+pub struct Pointed<T> {
+    pub clicked: Option<T>,
+    /// The one that the pointer is on, or else the one with the focus.
+    pub at: Option<T>,
+}
+
+/// The same in columns of the same width, each from the top to the bottom. It may be that none
+/// of them is chosen.
+pub fn words_in_columns<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    salt: impl Hash,
+    place: Rect,
+    columns: usize,
+    current: Option<T>,
+    choices: &[Choice<T>],
+) -> Pointed<T> {
+    let rows = choices.len().div_ceil(columns.max(1)).max(1);
+    let size = vec2(
+        place.width() / columns.max(1) as f32,
+        place.height() / rows as f32,
+    );
+    let places = choices.iter().enumerate().map(|(i, choice)| {
+        let cell = vec2((i / rows) as f32, (i % rows) as f32);
+        let corner = place.min + cell * size;
+        let width = WORDS.width(ui, choice.text);
+        Rect::from_min_size(corner, vec2(width, size.y))
+    });
+    let places: Vec<Rect> = places.collect();
+    place_words(ui, salt, (&places, Align::Min), current, choices, &WORDS)
+}
+
+/// Each word at its place.
+fn place_words<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    salt: impl Hash,
+    (places, align): (&[Rect], Align),
+    mut current: Option<T>,
+    choices: &[Choice<T>],
+    look: &Words,
+) -> Pointed<T> {
+    let id = ui.id().with(salt);
+    let slot = ui.painter().add(Shape::Noop);
+    let mut clicked = None;
+    let (mut hovered, mut focused) = (None, None);
+    let mut chosen = None;
+    let mut grounds = Vec::with_capacity(choices.len());
+    for (i, (choice, &word)) in choices.iter().zip(places).enumerate() {
+        let size = vec2(word.width() + 2.0 * look.around, look.height);
         let area = Rect::from_center_size(word.center(), size);
         let response = ui.interact(area, id.with(i), Sense::click());
         if response.clicked() {
-            current = choice.value;
-            clicked = Some(current);
+            current = Some(choice.value);
+            clicked = current;
         }
-        let is_chosen = current == choice.value;
+        let is_chosen = current == Some(choice.value);
         response.widget_info(|| {
             let kind = WidgetType::RadioButton;
             WidgetInfo::selected(kind, ui.is_enabled(), is_chosen, choice.name)
@@ -731,34 +780,70 @@ fn put_words<T: Copy + PartialEq>(
         if is_chosen {
             chosen = Some(i);
         }
-        let touch = Touch::of(ui, &response);
+        hovered = hovered.or(response.hovered().then_some(choice.value));
+        focused = focused.or(response.has_focus().then_some(choice.value));
         let on = motion::on(ui.ctx(), response.id, is_chosen, Spring::SMOOTH);
-        let plain = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
-        let (at, anchor) = match align {
-            Align::Max => (word.right_center(), Align2::RIGHT_CENTER),
-            _ => (word.left_center(), Align2::LEFT_CENTER),
-        };
-        motion::scaled(ui, area.center(), 1.0 - 0.06 * touch.press, |ui| {
-            // The stronger letters grow out of the plain ones.
-            if on < 1.0 {
-                let galley = text::line(ui, choice.text, theme::regular(look.size));
-                let color = plain.lerp_to_gamma(choice.color, on);
-                let color = color.gamma_multiply(1.0 - on * on);
-                text::put(ui.painter(), at, anchor, galley, color);
-            }
-            if on > 0.0 {
-                let galley = text::line(ui, choice.text, theme::semibold(look.size));
-                let color = choice.color.gamma_multiply(on);
-                text::put(ui.painter(), at, anchor, galley, color);
-            }
-        });
+        paint_word(ui, &response, (word, align), choice, on, look);
         let ground = area.shrink2(vec2(0.0, 3.0));
         focus_ring(ui, &response, ground, ground.height() / 2.0);
         grounds.push(ground);
         response.on_hover_cursor(CursorIcon::PointingHand);
     }
     paint_choice(ui, id.with("ground"), slot, &grounds, chosen);
-    clicked
+    Pointed {
+        clicked,
+        at: hovered.or(focused),
+    }
+}
+
+/// A word at its place. The stronger letters of the chosen one grow out of the plain ones.
+fn paint_word<T>(
+    ui: &mut Ui,
+    response: &Response,
+    (word, align): (Rect, Align),
+    choice: &Choice<T>,
+    on: f32,
+    look: &Words,
+) {
+    let touch = Touch::of(ui, response);
+    let plain = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
+    let (at, anchor) = match align {
+        Align::Max => (word.right_center(), Align2::RIGHT_CENTER),
+        _ => (word.left_center(), Align2::LEFT_CENTER),
+    };
+    motion::scaled(ui, word.center(), 1.0 - 0.06 * touch.press, |ui| {
+        if on < 1.0 {
+            let galley = text::line(ui, choice.text, theme::regular(look.size));
+            let color = plain.lerp_to_gamma(choice.color, on);
+            let color = color.gamma_multiply(1.0 - on * on);
+            text::put(ui.painter(), at, anchor, galley, color);
+        }
+        if on > 0.0 {
+            let galley = text::line(ui, choice.text, theme::semibold(look.size));
+            let color = choice.color.gamma_multiply(on);
+            text::put(ui.painter(), at, anchor, galley, color);
+        }
+    });
+}
+
+/// A word that is chosen or not, whatever the others around it are. It has a ground of its own
+/// then. `word` is the place of its letters, which are as wide as [`words_width`] says.
+pub fn toggle<T>(ui: &mut Ui, id: Id, word: Rect, choice: &Choice<T>, is_on: bool) -> Response {
+    let size = vec2(word.width() + 2.0 * WORDS.around, WORDS.height);
+    let area = Rect::from_center_size(word.center(), size);
+    let response = ui.interact(area, id, Sense::click());
+    response.widget_info(|| {
+        let kind = WidgetType::Checkbox;
+        WidgetInfo::selected(kind, ui.is_enabled(), is_on, choice.name)
+    });
+    let on = motion::on(ui.ctx(), id.with("on"), is_on, Spring::QUICK);
+    let ground = area.shrink2(vec2(0.0, 3.0));
+    let round = ground.height() / 2.0;
+    let fill = theme::fill().gamma_multiply(on);
+    ui.painter().rect_filled(ground, round, fill);
+    paint_word(ui, &response, (word, Align::Min), choice, on, &WORDS);
+    focus_ring(ui, &response, ground, round);
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// The ground below the chosen word. Without one it fades where it was.
@@ -774,7 +859,7 @@ fn paint_choice(ui: &Ui, id: Id, slot: ShapeIdx, places: &[Rect], chosen: Option
     }
     ctx.data_mut(|data| data.insert_temp(id, i));
     let drop = motion::slide(ctx, id.with("drop"), i, target);
-    let way = (drop.center().x - target.center().x).abs();
+    let way = drop.center().distance(target.center());
     let round = CornerRadius::from(drop.height() / 2.0);
     let fill = theme::fill().gamma_multiply(shown.min(1.0));
     ui.painter()

@@ -151,7 +151,16 @@ impl Service for Engine {
                 self.push(Event::NoFundamentals(symbol.clone(), OFFLINE.into()));
                 self.push(Event::Filings(symbol.clone(), Vec::new()));
             }
+            (World::Broken, Command::LoadScreening) => {
+                self.push(Event::Screening(screening("failed")));
+            }
             (World::Empty | World::Broken, _) => {}
+            (World::Extreme, Command::LoadScreening) => {
+                self.push(Event::Screening(screening("strange")));
+            }
+            (World::Live, Command::LoadScreening) => {
+                self.push(Event::Screening(screening("live")));
+            }
             (_, Command::CheckOrder(_) | Command::CheckRule(_) | Command::SortWatched(_))
                 if self.0.is_thinking.get() => {}
             (World::Live, Command::CheckRule(draft)) => {
@@ -298,6 +307,80 @@ pub fn awaited() -> Vec<Event> {
         Event::Link(Source::Toss, Link::Connecting),
         Event::Watched(sample::watched()),
     ]
+}
+
+/// The figures of all stocks: on their way, or without everything that belongs to them.
+pub fn screening(which: &str) -> Screening {
+    let all = sample::screening();
+    let of = |state, rows: Vec<Row>| Screening {
+        state,
+        rows: rows.into(),
+        origin: Origin::Live,
+        ..Screening::default()
+    };
+    let rows = || all.rows.to_vec();
+    let american = || {
+        rows()
+            .into_iter()
+            .filter(|r| r.symbol.country() == Country::Us)
+    };
+    match which {
+        "live" => of(ScreenState::Ready, rows()),
+        "loading" => of(ScreenState::Loading(0.42), Vec::new()),
+        "partial" => of(ScreenState::Loading(0.42), american().take(300).collect()),
+        "failed" => of(ScreenState::Failed(OFFLINE.into()), Vec::new()),
+        "stale" => of(ScreenState::Failed(OFFLINE.into()), rows()),
+        "without Korea" => Screening {
+            notes: vec![
+                "국내 기업의 재무 정보는 OpenDART 키를 등록하면 볼 수 있습니다. 설정에서 등록해 주세요."
+                    .into(),
+            ],
+            ..of(ScreenState::Ready, american().collect())
+        },
+        "none" => of(ScreenState::Ready, Vec::new()),
+        "strange" => Screening {
+            notes: vec![LONG.repeat(2), "환율을 몰라 시가총액을 비워 두었습니다.".into()],
+            ..of(ScreenState::Ready, strange(rows()))
+        },
+        // As many as there really are.
+        "large" => {
+            let rows = rows();
+            let copies = (0..8).flat_map(|copy| {
+                rows.iter().map(move |row| Row {
+                    symbol: Symbol::new(format!("{}{copy}", row.symbol)),
+                    ..row.clone()
+                })
+            });
+            of(ScreenState::Ready, copies.collect())
+        }
+        other => panic!("unknown state of the figures: {other}"),
+    }
+}
+
+/// Everything that a figure can be.
+fn strange(mut rows: Vec<Row>) -> Vec<Row> {
+    const VALUES: [Option<f64>; 7] = [
+        Some(1e300),
+        Some(-1e300),
+        None,
+        Some(0.0),
+        Some(-0.000001),
+        Some(123_456.789),
+        Some(f64::MIN_POSITIVE),
+    ];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.name = match i % 3 {
+            0 => format!("{LONG} {i}"),
+            1 => format!("i{i}"),
+            _ => continue,
+        };
+        row.price = [dec!(987_654_321_012), dec!(0.000123), Decimal::ZERO][i % 7 % 3];
+        for (j, metric) in Metric::ALL.into_iter().enumerate() {
+            row.values.set(metric, VALUES[(i + j) % VALUES.len()]);
+        }
+        row.as_of = None;
+    }
+    rows
 }
 
 /// One of them trades with real money.
