@@ -346,19 +346,19 @@ fn sec(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
 fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let link = cx.store.link(Source::Tiingo);
-    section(ui, ["Tiingo", "미국 ETF의 분배율"], Some(link), |ui| {
+    section(ui, ["Tiingo", "미국 배당 기록"], Some(link), |ui| {
         if let Link::Failed(why) = link {
             note(ui, why, Note::Problem);
         }
         if matches!(link, Link::Connected | Link::Connecting) {
-            let text = "미국 ETF의 분배금 기록을 받고 있습니다.";
+            let text = "미국 주식의 배당과 ETF의 분배금을 받고 있습니다.";
             text::paragraph(ui, text, 14.0, theme::muted());
             if forget_button(ui, "Tiingo 토큰 삭제") {
                 cx.act(Act::Ask(Dialog::ForgetTiingo));
             }
             return;
         }
-        let text = "무료로 가입해 받은 토큰을 넣으면 미국 ETF의 분배율과 지난 분배금이 보입니다.";
+        let text = "무료로 가입해 받은 토큰을 넣으면 미국 주식의 배당과 ETF의 분배금이 보입니다.";
         text::paragraph(ui, text, 14.0, theme::muted());
         let id = Id::new("tiingo token");
         let field = Field {
@@ -708,7 +708,8 @@ pub(super) fn ask(
                 question(ui, cx, "OpenDART 키를 삭제할까요?", text, action, command)
             }
             Dialog::ForgetTiingo => {
-                let text = "이 컴퓨터에서 토큰을 지웁니다. 미국 ETF의 분배율을 더는 받지 않습니다.";
+                let text =
+                    "이 컴퓨터에서 토큰을 지웁니다. 미국 주식과 ETF의 배당을 더는 받지 않습니다.";
                 let command = Command::DeleteFundKey;
                 let action = (Icon::Trash, "토큰 삭제");
                 question(ui, cx, "Tiingo 토큰을 삭제할까요?", text, action, command)
@@ -754,11 +755,11 @@ fn storage(ui: &mut Ui, cx: &Cx) -> bool {
         ],
         [
             "공시와 재무제표",
-            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다. ETF 분배금은 약관에 따라 저장하지 않고 볼 때마다 받습니다.",
+            "같은 폴더에 12시간 동안 보관해 다시 받지 않습니다. 미국 주식과 ETF의 배당은 약관에 따라 저장하지 않고 볼 때마다 받습니다.",
         ],
         [
             "밖으로 나가는 것",
-            "시세와 계좌는 토스증권, 공시는 DART와 SEC, ETF 분배금은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
+            "시세와 계좌는 토스증권, 공시는 DART와 SEC, 미국 주식과 ETF의 배당은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
         ],
     ];
     let assistant = assistant.as_deref().map(|text| ["AI가 읽는 것", text]);
