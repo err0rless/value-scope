@@ -28,7 +28,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
 const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Goes up when more is made of the reports, as what was kept lacks it.
-const REPORTS: u32 = 2;
+const REPORTS: u32 = 3;
 const FOREVER: Duration = Duration::MAX;
 const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
@@ -186,6 +186,8 @@ struct Desk<'a> {
 #[derive(Clone)]
 struct American {
     cik: u32,
+    /// The number of the company that this one goes on from.
+    before: Option<u32>,
     filings: Vec<Filing>,
     reports: Vec<sec::Report>,
     releases: Vec<sec::Release>,
@@ -480,14 +482,19 @@ impl Desk<'_> {
         found.map(|(_, code)| code.clone()).ok_or(Trouble::Empty)
     }
 
-    fn cik(&self, symbol: &Symbol) -> Result<u32, String> {
+    /// The number of a company, and another one that the ticker had before. The list of the SEC
+    /// is newer than the one that comes with the app, but it takes an address to get it.
+    fn cik(&self, symbol: &Symbol) -> Result<(u32, Option<u32>), String> {
         let wanted = plain(symbol.as_str());
-        if let Some(cik) = known(&wanted) {
-            return Ok(cik);
-        }
-        let listed = american_companies(&self.http, &self.kept.sec_contact, &self.cache)?;
+        let known = known(&wanted);
+        let listed = american_companies(&self.http, &self.kept.sec_contact, &self.cache);
         let why = "SEC 목록에 없는 종목입니다. ETF이거나 해외 기업일 수 있습니다.";
-        listed.get(&wanted).copied().ok_or(why.into())
+        match (listed.map(|list| list.get(&wanted).copied()), known) {
+            (Ok(Some(new)), known) => Ok((new, known.filter(|old| *old != new))),
+            (_, Some(known)) => Ok((known, None)),
+            (Ok(None), None) => Err(why.into()),
+            (Err(why), None) => Err(why),
+        }
     }
 
     fn ask_sec<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
@@ -510,17 +517,34 @@ impl Desk<'_> {
         {
             return Ok(company.clone());
         }
-        let cik = self.cik(symbol)?;
-        let found: sec::Submissions = self.ask_sec(&format!("submissions/CIK{cik:010}.json"))?;
+        let today = now().date_naive();
+        let ask = |cik: u32| -> Result<sec::Submissions, String> {
+            self.ask_sec(&format!("submissions/CIK{cik:010}.json"))
+        };
+        let (cik, old) = self.cik(symbol)?;
+        let found = ask(cik)?;
         if !found.is_of(symbol) {
             return Err(NO_CIK.into());
         }
-        let company = American {
+        let before = old.and_then(|old| Some((old, ask(old).ok()?)));
+        let before = before.filter(|(_, before)| found.follows(before, today));
+        let mut company = American {
             cik,
+            before: before.as_ref().map(|(old, _)| *old),
             reports: found.reports(cik),
-            releases: found.releases(cik, now().date_naive()),
+            releases: found.releases(cik, today),
             filings: sec::filings(found, symbol, cik),
         };
+        if let Some((old, before)) = before {
+            let is_new = |r: &sec::Report| company.reports.iter().all(|other| other.end != r.end);
+            let reports: Vec<_> = before.reports(old).into_iter().filter(is_new).collect();
+            company.reports.extend(reports);
+            let is_new = |f: &Filing| company.filings.iter().all(|other| other.id != f.id);
+            let filings = sec::filings(before, symbol, old).into_iter();
+            let filings: Vec<_> = filings.filter(is_new).collect();
+            company.filings.extend(filings);
+            company.filings.sort_by_key(|f| Reverse(f.date));
+        }
         self.american
             .insert(symbol.clone(), (Instant::now(), company.clone()));
         Ok(company)
@@ -530,12 +554,25 @@ impl Desk<'_> {
     fn american_statements(&mut self, symbol: &Symbol) -> Result<Statements, String> {
         let American {
             cik,
+            before,
             reports,
             releases,
             ..
         } = self.american(symbol)?;
-        let path = format!("api/xbrl/companyfacts/CIK{cik:010}.json");
-        let mut facts: sec::Facts = self.ask_sec(&path)?;
+        let ask = |cik: u32| -> Result<sec::Facts, String> {
+            self.ask_sec(&format!("api/xbrl/companyfacts/CIK{cik:010}.json"))
+        };
+        let facts = ask(cik);
+        let mut facts = match before.map(ask) {
+            // A new company may not have told any figures yet.
+            Some(before) if facts.is_err() => before?,
+            Some(before) => {
+                let mut facts = facts?;
+                facts.follow(before?);
+                facts
+            }
+            None => facts?,
+        };
         let mut unread = None;
         for report in facts.missing(&reports) {
             let file = self.sec_document(&report.url);

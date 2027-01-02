@@ -5,7 +5,7 @@
 
 pub(crate) mod all;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use rust_decimal::Decimal;
@@ -239,6 +239,37 @@ impl Facts {
         let last = concept.units.values().flatten().max_by_key(|f| f.end)?;
         let ratio: Decimal = last.val.to_string().parse().ok()?;
         (ratio > Decimal::ZERO).then_some(ratio)
+    }
+
+    /// Takes what the company told under its number before. Nothing is taken if both
+    /// have told a profit, but never the same one for the same time. What is told anew counts.
+    pub fn follow(&mut self, before: Facts) {
+        let income = |facts: &Facts| -> HashSet<(NaiveDate, NaiveDate, String)> {
+            let kinds = facts.facts.values();
+            let concepts = kinds.flat_map(|kind| INCOME.iter().filter_map(|name| kind.get(*name)));
+            let all = concepts.flat_map(|concept| concept.units.values().flatten());
+            let all = all.filter(|fact| fact.val.as_f64() != Some(0.0));
+            all.filter_map(|fact| Some((fact.start?, fact.end, fact.val.to_string())))
+                .collect()
+        };
+        let own = income(self);
+        if !own.is_empty() && own.is_disjoint(&income(&before)) {
+            return;
+        }
+        for (kind, concepts) in before.facts {
+            let known = self.facts.entry(kind).or_default();
+            for (name, concept) in concepts {
+                let known = known.entry(name).or_insert_with(|| Concept {
+                    units: HashMap::new(),
+                });
+                for (unit, facts) in concept.units {
+                    let known = known.units.entry(unit).or_default();
+                    let times: HashSet<_> = known.iter().map(|f| (f.start, f.end)).collect();
+                    let is_new = |f: &Fact| !times.contains(&(f.start, f.end));
+                    known.extend(facts.into_iter().filter(is_new));
+                }
+            }
+        }
     }
 
     /// Reports that the collection of the SEC lacks, newest first. It has gone without those
@@ -1292,6 +1323,18 @@ impl Submissions {
         self.tickers.is_empty() || tickers.any(|t| plain(t) == plain(symbol.as_str()))
     }
 
+    /// Whether the company goes on from that one, like a holding company that was put on top.
+    /// The old one isn't traded any more, and both have signed some papers.
+    pub fn follows(&self, before: &Submissions, today: NaiveDate) -> bool {
+        let first = self.filings.recent.filing_date.iter().min();
+        let first: Option<NaiveDate> = first.and_then(|day| day.parse().ok());
+        // After some years the new one has a history of its own.
+        let is_young = first.is_some_and(|day| (today - day).num_days() < 5 * 366);
+        let papers: HashSet<&String> = self.filings.recent.accession_number.iter().collect();
+        let mut others = before.filings.recent.accession_number.iter();
+        is_young && before.tickers.is_empty() && others.any(|number| papers.contains(number))
+    }
+
     /// The latest annual and quarterly reports, newest first.
     pub fn reports(&self, cik: u32) -> Vec<Report> {
         let all = &self.filings.recent;
@@ -1869,6 +1912,41 @@ mod tests {
         // The fourth quarter is never reported alone.
         let quarter = s.quarters.iter().find(|q| q.period == "2025.12").unwrap();
         assert_eq!(quarter.net_income, Some(dec!(30)));
+    }
+
+    #[test]
+    fn a_company_goes_on_under_its_new_number() {
+        let company = |tickers: &[&str], papers: &[&str], first: &str| -> Submissions {
+            let days = vec![first; papers.len()];
+            let forms = vec!["8-K"; papers.len()];
+            let recent = json!({ "accessionNumber": papers, "filingDate": days, "form": forms });
+            let all = json!({ "tickers": tickers, "filings": { "recent": recent } });
+            serde_json::from_value(all).unwrap()
+        };
+        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let old = company(&[], &["1-26-1", "1-26-2"], "2001-01-01");
+        let new = company(&["XOM"], &["1-26-2", "2-26-1"], "2026-07-01");
+        assert!(new.follows(&old, today));
+        // It may be somebody else who has the ticker now, or a part that is traded on its own.
+        assert!(!company(&["XOM"], &["2-26-1"], "2026-07-01").follows(&old, today));
+        assert!(!new.follows(&company(&["BN"], &["1-26-2"], "2001-01-01"), today));
+        assert!(!company(&["XOM"], &["1-26-2"], "2014-07-01").follows(&old, today));
+
+        let year = flow("2025-01-01", "2025-12-31", 100);
+        let spring = flow("2026-04-01", "2026-06-30", 30);
+        let told = |income: Vec<_>| facts(json!({ "NetIncomeLoss": usd(income) }));
+        let before = told(vec![year, spring.clone()]);
+        let count = |facts: &Facts| facts.facts[AMERICAN]["NetIncomeLoss"].units["USD"].len();
+        let summer = flow("2026-07-01", "2026-09-30", 40);
+        let mut same = told(vec![spring, summer.clone()]);
+        same.follow(before.clone());
+        assert_eq!(count(&same), 3);
+        let mut silent = told(Vec::new());
+        silent.follow(before.clone());
+        assert_eq!(count(&silent), 2);
+        let mut other = told(vec![flow("2026-04-01", "2026-06-30", 31), summer]);
+        other.follow(before);
+        assert_eq!(count(&other), 2);
     }
 
     #[test]
