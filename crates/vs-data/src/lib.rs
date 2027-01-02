@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
-use vs_core::{Command, Event, Filing, Link, Secret, Source};
+use vs_core::{Command, Event, Filing, Link, Secret, Source, Symbol};
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 /// Keeps the key of a source in a safe place, or forgets it.
@@ -42,6 +42,9 @@ enum Input {
     Command(Command),
     /// What the broker said.
     Seen(Event),
+    /// What the page of a stock knows about the company, which may be newer than what all are
+    /// compared by.
+    Measured(Symbol, census::Measured),
     /// Asks for the text of a filing, up to a number of letters.
     Read(Box<Filing>, usize, Sender<Result<String, String>>),
 }
@@ -61,8 +64,8 @@ impl Research {
         let (setup, teller) = (census::Setup::of(&settings), emit.clone());
         std::thread::spawn(move || census::run(setup, &inbox, &teller));
         let (company, inbox) = channel();
-        let teller = emit.clone();
-        std::thread::spawn(move || company::run(settings, &inbox, &teller));
+        let (teller, others) = (emit.clone(), census.clone());
+        std::thread::spawn(move || company::run(settings, &inbox, &others, &teller));
         let (news, inbox) = channel();
         let teller = emit.clone();
         std::thread::spawn(move || newsroom::run(&inbox, &teller));

@@ -15,8 +15,8 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use vs_core::{
-    Command, Country, Event, Listed, Metric, Origin, ScreenState, Screening, Secret, Symbol,
-    Values, screen,
+    Command, Country, Event, Figures, Listed, Metric, Origin, ScreenState, Screening, Secret,
+    Symbol, Values, screen,
 };
 
 use crate::company::{Cache, american_companies, korean_companies, plain, sec_contact, trouble};
@@ -24,6 +24,7 @@ use crate::dart::all::Owned;
 use crate::dart::{Dart, Trouble};
 use crate::http::{Http, agent};
 use crate::newsroom::now;
+use crate::statements::Statements;
 use crate::{Emit, Input, Settings, ciks, sec, statements};
 
 const DAY: Duration = Duration::from_secs(20 * 3600);
@@ -39,6 +40,9 @@ const NO_CONTACT: &str =
 const NO_RATE: &str = "환율을 받지 못해 미국 종목의 시가총액을 원화로 바꾸지 못했습니다.";
 const MINORITIES: &str = "시가총액 3,000억 원 미만인 국내 종목의 순이익과 자본에는 자회사의 다른 주주 몫도 들어 있어, 지주회사는 PER와 PBR이 실제보다 낮을 수 있습니다.";
 const OWNED: &str = "census-owned-1";
+const NEWER: &str = "census-newer-1";
+/// The last day of a quarter isn't always told as the same one.
+const SAME_QUARTER: i64 = 20;
 /// In won. Who belongs to whom takes a request for each company, so only for those that
 /// somebody may look for.
 const LARGE: f64 = 3e11;
@@ -94,6 +98,46 @@ impl Measured {
             shares: None,
             long_growth: None,
         }
+    }
+
+    /// The same of one company, from all that it told. `None` without a day.
+    pub fn of(s: &Statements, symbol: &Symbol) -> Option<Self> {
+        let now = &s.latest;
+        let before = |part: fn(&Figures) -> Option<Decimal>| {
+            let quarters = (s.quarters.len() == 8).then(|| &s.quarters[..4])?;
+            float(quarters.iter().map(part).sum::<Option<Decimal>>())
+        };
+        let long_growth = || {
+            let [.., then, _, _, now] = s.years.as_slice() else {
+                return None;
+            };
+            let (now, then) = (float(now.revenue)?, float(then.revenue)?);
+            (now > 0.0 && then > 0.0).then(|| (now / then).cbrt() - 1.0)
+        };
+        // Here the shares behind receipts count, as the others tell those.
+        let each = match s.is_depositary {
+            true => sec::known_receipt(symbol),
+            false => Some(Decimal::ONE),
+        };
+        let shares = s.shares.zip(each).and_then(|(n, each)| n.checked_mul(each));
+        Some(Self {
+            end: s.as_of?,
+            revenue: float(now.revenue),
+            revenue_before: before(|f| f.revenue),
+            income: float(now.net_income),
+            income_before: before(|f| f.net_income),
+            operating: float(now.operating_income),
+            ebitda: float(now.ebitda),
+            free_cash: float(now.free_cash_flow),
+            dividends: float(now.dividends),
+            equity: float(s.equity),
+            liabilities: float(s.liabilities),
+            current_assets: float(s.current_assets),
+            current_liabilities: float(s.current_liabilities),
+            net_debt: float(statements::subtract(s.debt, s.cash)),
+            shares: float(shares),
+            long_growth: long_growth(),
+        })
     }
 }
 
@@ -195,6 +239,9 @@ struct Census<'a> {
     /// How many won a dollar is.
     rate: Option<f64>,
     american: HashMap<u32, Measured>,
+    /// Of stocks that somebody has looked at. The SEC is late with some of the others, or has
+    /// nothing at all because they aren't told in dollars.
+    newer: HashMap<Symbol, Measured>,
     korean: HashMap<String, Measured>,
     /// By the code of the stock.
     owned: HashMap<String, Owned>,
@@ -210,7 +257,28 @@ struct Census<'a> {
     unowned: Vec<(String, NaiveDate)>,
 }
 
-impl Census<'_> {
+impl<'a> Census<'a> {
+    fn new(setup: Setup, emit: &'a Emit, results: Sender<(Country, Progress)>) -> Self {
+        Self {
+            emit,
+            http: Http::new(),
+            cache: Cache::new(&setup.dir),
+            setup,
+            stocks: Vec::new(),
+            rate: None,
+            american: HashMap::new(),
+            newer: HashMap::new(),
+            korean: HashMap::new(),
+            owned: HashMap::new(),
+            ciks: HashMap::new(),
+            known: ciks::all(),
+            troubles: HashMap::new(),
+            parts: HashMap::new(),
+            results,
+            unowned: Vec::new(),
+        }
+    }
+
     fn cik(&self, symbol: &Symbol) -> Option<u32> {
         let ticker = plain(symbol.as_str());
         let told = self.ciks.get(&ticker).copied();
@@ -236,7 +304,13 @@ impl Census<'_> {
 
     fn company(&self, symbol: &Symbol) -> Option<&Measured> {
         match symbol.country() {
-            Country::Us => self.american.get(&self.cik(symbol)?),
+            Country::Us => {
+                let found = self.cik(symbol).and_then(|cik| self.american.get(&cik));
+                let newer = self.newer.get(symbol).filter(|newer| {
+                    found.is_none_or(|found| (newer.end - found.end).num_days() > SAME_QUARTER)
+                });
+                newer.or(found)
+            }
             // Preferred shares have a price of their own, which says nothing about the company.
             Country::Kr => self.korean.get(symbol.as_str()),
         }
@@ -316,7 +390,24 @@ impl Census<'_> {
                 self.setup.contact = contact.trim().to_owned();
                 self.ciks.clear();
             }
+            Input::Measured(symbol, measured) => self.compare_anew(symbol, measured),
             _ => {}
+        }
+    }
+
+    /// Takes what the page of a stock knows.
+    fn compare_anew(&mut self, symbol: Symbol, measured: Measured) {
+        /// Who tells nothing for so long is gone.
+        const OLD: i64 = 560;
+        if self.newer.get(&symbol) == Some(&measured) {
+            return;
+        }
+        self.newer.insert(symbol, measured);
+        let today = now().date_naive();
+        self.newer.retain(|_, m| (today - m.end).num_days() < OLD);
+        self.cache.put(NEWER, &self.newer);
+        if !self.stocks.is_empty() && !self.american.is_empty() {
+            self.tell(self.state());
         }
     }
 
@@ -397,7 +488,7 @@ impl Census<'_> {
             let today = now().date_naive();
             let found = sec::all::everybody(&http, &agent, today, &moved, progress);
             let found = found.map_err(|failure| trouble("SEC", &failure))?;
-            Ok(Figures::American(found))
+            Ok(Found::American(found))
         });
     }
 
@@ -420,7 +511,7 @@ impl Census<'_> {
                 Trouble::Empty => "OpenDART에 재무 자료가 없습니다.".into(),
                 Trouble::Key(why) | Trouble::Other(why) => why,
             })?;
-            Ok(Figures::Korean(found))
+            Ok(Found::Korean(found))
         });
     }
 
@@ -428,7 +519,7 @@ impl Census<'_> {
     fn count(
         &mut self,
         country: Country,
-        work: impl FnOnce(&mut dyn FnMut(f32)) -> Result<Figures, String> + Send + 'static,
+        work: impl FnOnce(&mut dyn FnMut(f32)) -> Result<Found, String> + Send + 'static,
     ) {
         self.parts.insert(country, 0.0);
         self.troubles.remove(&country);
@@ -462,11 +553,11 @@ impl Census<'_> {
             Progress::Done(found) => {
                 self.parts.insert(country, 1.0);
                 match found {
-                    Ok(Figures::American(found)) => {
+                    Ok(Found::American(found)) => {
                         self.cache.put(AMERICAN, &found);
                         self.american = found;
                     }
-                    Ok(Figures::Korean(found)) => {
+                    Ok(Found::Korean(found)) => {
                         self.cache.put(KOREAN, &found);
                         self.korean = found;
                     }
@@ -539,14 +630,14 @@ impl Census<'_> {
     }
 }
 
-enum Figures {
+enum Found {
     American(HashMap<u32, Measured>),
     Korean(HashMap<String, Measured>),
 }
 
 enum Progress {
     Part(f32),
-    Done(Result<Figures, String>),
+    Done(Result<Found, String>),
 }
 
 /// Ends when nobody can ask any more.
@@ -554,23 +645,10 @@ pub fn run(setup: Setup, inbox: &Receiver<Input>, emit: &Emit) {
     /// How long a result lies there at most.
     const LOOK_EVERY: Duration = Duration::from_millis(200);
     let (results, progress) = channel();
-    let mut census = Census {
-        emit,
-        http: Http::new(),
-        cache: Cache::new(&setup.dir),
-        setup,
-        stocks: Vec::new(),
-        rate: None,
-        american: HashMap::new(),
-        korean: HashMap::new(),
-        owned: HashMap::new(),
-        ciks: HashMap::new(),
-        known: ciks::all(),
-        troubles: HashMap::new(),
-        parts: HashMap::new(),
-        results,
-        unowned: Vec::new(),
-    };
+    let mut census = Census::new(setup, emit, results);
+    census.newer = census.cache.get(NEWER, Duration::MAX).unwrap_or_default();
+    // What another page has found is no reason to ask for anything.
+    let is_wish = |input: &Input| !matches!(input, Input::Measured(..));
     let mut is_open = true;
     while is_open || !census.parts.is_empty() || !census.unowned.is_empty() {
         let is_busy = !census.parts.is_empty() || !census.unowned.is_empty();
@@ -584,8 +662,8 @@ pub fn run(setup: Setup, inbox: &Receiver<Input>, emit: &Emit) {
             (false, _) => std::thread::sleep(wait),
             (true, _) => match next(inbox, wait) {
                 Ok(input) => {
+                    has_asked = is_wish(&input);
                     census.take(input);
-                    has_asked = true;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => is_open = false,
@@ -593,6 +671,7 @@ pub fn run(setup: Setup, inbox: &Receiver<Input>, emit: &Emit) {
         }
         // Only the newest prices count.
         while let Ok(input) = inbox.try_recv() {
+            has_asked |= is_wish(&input);
             census.take(input);
         }
         if has_asked {
@@ -702,6 +781,77 @@ mod tests {
         let plain = stock("ABC", dec!(10), dec!(100));
         assert_eq!(value(&plain, &loss, Metric::Per), None);
         assert_eq!(value(&plain, &loss, Metric::Pbr), Some(2.0));
+    }
+
+    #[test]
+    fn a_company_that_was_looked_at_is_compared_by_what_is_newer() {
+        let quarter = |income: i64| Figures {
+            revenue: Some(dec!(100)),
+            net_income: Some(income.into()),
+            ..Figures::default()
+        };
+        let statements = Statements {
+            currency: vs_core::Currency::Usd,
+            latest: Figures {
+                revenue: Some(dec!(440)),
+                net_income: Some(dec!(40)),
+                ..Figures::default()
+            },
+            years: Vec::new(),
+            quarters: [5; 4].into_iter().chain([10; 4]).map(quarter).collect(),
+            history: Vec::new(),
+            equity: Some(dec!(200)),
+            assets: None,
+            liabilities: None,
+            current_assets: None,
+            current_liabilities: None,
+            debt: None,
+            cash: None,
+            dividend_per_share: None,
+            shares: Some(dec!(10)),
+            source: "SEC EDGAR".into(),
+            as_of: Some("2026-09-30".parse().unwrap()),
+            notes: Vec::new(),
+            is_behind: false,
+            is_depositary: false,
+        };
+        let citi = Symbol::new("C");
+        let new = Measured::of(&statements, &citi).unwrap();
+        assert_eq!(new.revenue_before, Some(400.0));
+        assert_eq!(new.income_before, Some(20.0));
+
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = told.clone();
+        let emit: Emit = std::sync::Arc::new(move |event| heard.lock().unwrap().push(event));
+        let dir = std::env::temp_dir().join(format!("vs-census-newer-{}", std::process::id()));
+        let setup = Setup {
+            dir: dir.clone(),
+            contact: String::new(),
+            dart_key: None,
+        };
+        let mut census = Census::new(setup, &emit, channel().0);
+        census.stocks = vec![stock("C", dec!(50), dec!(10))];
+        let cik = census.cik(&citi).unwrap();
+        let old = Measured {
+            end: "2025-12-31".parse().unwrap(),
+            ..company()
+        };
+        census.american.insert(cik, old);
+        let end = |census: &Census| census.company(&citi).unwrap().end.to_string();
+        assert_eq!(end(&census), "2025-12-31");
+        census.take(Input::Measured(citi.clone(), new.clone()));
+        census.take(Input::Measured(citi.clone(), new));
+        assert_eq!(end(&census), "2026-09-30");
+        // It is told at once, and only once.
+        let told = told.lock().unwrap();
+        let [Event::Screening(screening)] = told.as_slice() else {
+            panic!("{}", told.len());
+        };
+        assert_eq!(screening.rows[0].values.get(Metric::Per), Some(12.5));
+        // As soon as everybody has the same quarter, all are made in the same way again.
+        census.american.get_mut(&cik).unwrap().end = "2026-09-26".parse().unwrap();
+        assert_eq!(end(&census), "2026-09-26");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Everything without the broker, for stocks with made-up prices and numbers of shares:

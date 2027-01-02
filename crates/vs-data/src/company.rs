@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::NaiveDate;
@@ -15,6 +15,7 @@ use vs_core::{
     Tone, sample,
 };
 
+use crate::census::Measured;
 use crate::ciks::known;
 use crate::dart::{Dart, Trouble};
 use crate::document;
@@ -175,6 +176,7 @@ struct Desk<'a> {
     companies: Option<HashMap<String, String>>,
     /// Or why there are none.
     statements: HashMap<Symbol, (Instant, Result<Statements, String>)>,
+    others: Option<Sender<Input>>,
     /// What funds pay, or why that isn't known.
     funds: HashMap<Symbol, (Instant, Result<Fund, String>)>,
     filings: HashMap<Symbol, (Instant, Vec<Filing>)>,
@@ -236,6 +238,7 @@ impl<'a> Desk<'a> {
             filings: HashMap::new(),
             american: HashMap::new(),
             shown: None,
+            others: None,
         }
     }
 }
@@ -787,6 +790,13 @@ impl Desk<'_> {
         };
         if !self.statements.get(symbol).is_some_and(is_fresh) {
             let found = self.load_statements(symbol);
+            // DART gives the same figures for one company as for all.
+            if let (Ok(statements), Country::Us, Some(others)) =
+                (&found, symbol.country(), &self.others)
+                && let Some(measured) = Measured::of(statements, symbol)
+            {
+                let _ = others.send(Input::Measured(symbol.clone(), measured));
+            }
             self.statements
                 .insert(symbol.clone(), (Instant::now(), found));
         }
@@ -826,8 +836,10 @@ impl Desk<'_> {
     }
 }
 
-pub fn run(settings: Settings, inbox: &Receiver<Input>, emit: &Emit) {
+/// `others` gets to know what is newer than what it compares companies by.
+pub fn run(settings: Settings, inbox: &Receiver<Input>, others: &Sender<Input>, emit: &Emit) {
     let mut desk = Desk::new(settings, emit);
+    desk.others = Some(others.clone());
     match desk.settings.dart_key.clone() {
         Some(key) => {
             desk.link(Source::Dart, Link::Connecting);
