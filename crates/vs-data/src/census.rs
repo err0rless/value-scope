@@ -28,7 +28,7 @@ const DAY: Duration = Duration::from_secs(20 * 3600);
 /// Old figures are better than none while new ones are on the way.
 const MONTH: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Go up when more is made of the reports, as what was kept lacks it.
-const AMERICAN: &str = "census-us-1";
+const AMERICAN: &str = "census-us-2";
 const KOREAN: &str = "census-kr-1";
 
 const NO_KEY: &str = "국내 종목의 재무 지표를 보려면 설정에서 OpenDART 인증키를 입력해 주세요.";
@@ -360,12 +360,18 @@ impl Census<'_> {
             }
         }
         if is_american_old {
+            let moved = self.ciks.iter().filter_map(|(ticker, new)| {
+                let old = self.known.get(ticker.as_str())?;
+                (new != old).then_some((*new, *old))
+            });
+            let moved: Vec<(u32, u32)> = moved.collect();
             let mut told = 0.0;
             self.tell(state(0.05));
             let found = sec::all::everybody(
                 &self.http,
                 &agent(&self.setup.contact),
                 now().date_naive(),
+                &moved,
                 |part| {
                     // The rows are the same all the time, and there are thousands.
                     if is_first && part - told >= 0.05 {
@@ -570,19 +576,21 @@ mod tests {
         assert_eq!(value(&plain, &loss, Metric::Pbr), Some(2.0));
     }
 
-    /// Everything without the broker, for stocks with made-up prices: `VS_SEC_CONTACT=…
-    /// VS_DART_KEY=… VS_STOCKS="KO=70,AAPL=250" cargo test -p vs-data real_census -- --ignored --nocapture`
+    /// Everything without the broker, for stocks with made-up prices and numbers of shares:
+    /// `VS_SEC_CONTACT=… VS_DART_KEY=… VS_STOCKS="KO=70:4300000000,AAPL=250"
+    /// cargo test -p vs-data real_census -- --ignored --nocapture`. `VS_STOCKS` can also be a file.
     #[test]
     #[ignore = "needs a key and the internet"]
     fn real_census() {
         let var = |name| std::env::var(name).unwrap();
         let dir = std::env::temp_dir().join("value-scope-census");
         let stocks = var("VS_STOCKS");
-        let stocks = stocks.split(',').map(|text| {
+        let stocks = std::fs::read_to_string(&stocks).unwrap_or(stocks);
+        let stocks = stocks.trim().split(',').map(|text| {
             let (symbol, price) = text.split_once('=').unwrap();
+            let (price, shares) = price.split_once(':').unwrap_or((price, ""));
             Listed {
-                // Large enough for the owners in Korea, and unknown in America.
-                shares: symbol.parse::<u32>().ok().map(|_| dec!(100000000)),
+                shares: shares.parse().ok(),
                 ..stock(symbol, price.parse().unwrap(), Decimal::ONE)
             }
         });
@@ -610,7 +618,19 @@ mod tests {
                 return;
             }
             println!("{} rows", found.rows.len());
-            for row in found.rows.iter().take(40) {
+            for preset in vs_core::Preset::ALL {
+                let (by, is_rising) = preset.order();
+                let chosen = preset.filter().choose(&found.rows, by, is_rising);
+                println!("-- {} {}", preset.name(), chosen.len());
+                for row in chosen.iter().take(12) {
+                    let values = Metric::ALL.iter().filter_map(|metric| {
+                        let value = row.values.get(*metric)?;
+                        Some(format!("{metric:?} {value:.3}"))
+                    });
+                    println!("{} {}", row.symbol, values.collect::<Vec<_>>().join(" "));
+                }
+            }
+            for row in found.rows.iter().take(12) {
                 println!("== {} {:?} turned {}", row.symbol, row.as_of, row.is_turned);
                 for metric in Metric::ALL {
                     print!("{metric:?} {:.3?} ", row.values.get(metric));

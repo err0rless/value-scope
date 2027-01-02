@@ -105,7 +105,7 @@ fn questions(today: NaiveDate) -> Vec<Question> {
         }
     };
     // Revenue before 2019 has names of its own, which nobody uses now.
-    let revenue = &REVENUE[..3];
+    let revenue = &REVENUE[..4];
     for ago in 0..12 {
         let quarter = last.before(ago);
         add(revenue, "USD", quarter.name());
@@ -168,12 +168,39 @@ fn ask(http: &Http, agent: &str, question: &Question) -> Result<Vec<Entry>, Fail
     }
 }
 
-/// Every company by its number. `progress` gets to know which part is done, and is called
+/// Takes what a company told under its number before, if it has got a new one. Exxon did when it
+/// put a holding company on top. A ticker may also have moved to somebody else, so both must
+/// have told the same profit for some period.
+fn succeed(books: &mut HashMap<u32, Book>, new: u32, old: u32) {
+    let (Some(book), Some(before)) = (books.get(&new), books.get(&old)) else {
+        return;
+    };
+    let is_same = INCOME.iter().any(|name| {
+        let (Some(a), Some(b)) = (book.series(name), before.series(name)) else {
+            return false;
+        };
+        let mut flows = a.flows.iter().filter(|(_, value)| !value.is_zero());
+        flows.any(|(span, value)| b.flows.get(span) == Some(value))
+    });
+    if !is_same {
+        return;
+    }
+    let Some(before) = books.remove(&old) else {
+        return;
+    };
+    let book = books.entry(new).or_insert_with(|| Book(HashMap::new()));
+    for (name, series) in before.0 {
+        book.0.entry(name).or_default().fill(series);
+    }
+}
+
+/// Every company by its number. `moved` are new numbers with the ones before. `progress` gets to know which part is done, and is called
 /// on the thread of the caller.
 pub fn everybody(
     http: &Http,
     agent: &str,
     today: NaiveDate,
+    moved: &[(u32, u32)],
     mut progress: impl FnMut(f32),
 ) -> Result<HashMap<u32, Measured>, Failure> {
     let questions = questions(today);
@@ -214,6 +241,9 @@ pub fn everybody(
     if let Some(failure) = failure {
         return Err(failure);
     }
+    for (new, old) in moved {
+        succeed(&mut books, *new, *old);
+    }
     let measured = books
         .into_iter()
         .filter_map(|(cik, book)| Some((cik, book.measured(today)?)));
@@ -244,7 +274,7 @@ fn add(books: &mut HashMap<u32, Book>, name: &str, entries: Vec<Entry>) {
 impl Book {
     /// Of twelve months and the ones before, by the same name if there is one for both.
     fn revenues(&self, end: NaiveDate, before: NaiveDate) -> (Option<Decimal>, Option<Decimal>) {
-        let names = &REVENUE[..3];
+        let names = &REVENUE[..4];
         let both = names.iter().find_map(|name| {
             let series = self.series(name)?;
             Some((series.four_quarters(end)?, series.four_quarters(before)?))
@@ -284,7 +314,7 @@ impl Book {
         // The day of a quarter moves by a few days in companies that count weeks.
         let before = end - Duration::days(365);
         let (revenue, revenue_before) = self.revenues(end, before);
-        let years: BTreeMap<NaiveDate, Decimal> = REVENUE[..3]
+        let years: BTreeMap<NaiveDate, Decimal> = REVENUE[..4]
             .iter()
             .rev()
             .filter_map(|name| self.series(name))
@@ -412,6 +442,36 @@ mod tests {
         assert!(books[&7].measured(day("2029-01-02")).is_none());
     }
 
+    #[test]
+    fn a_new_number_goes_on_from_the_old_one() {
+        let entry = |cik, start, end, val| Entry {
+            cik,
+            start: Some(day(start)),
+            end: day(end),
+            val,
+        };
+        let books = || {
+            let mut books = HashMap::new();
+            let all = vec![
+                entry(1, "2025-01-01", "2025-12-31", 100.0),
+                entry(1, "2026-01-01", "2026-03-31", 20.0),
+                entry(2, "2026-01-01", "2026-03-31", 20.0),
+                entry(3, "2026-01-01", "2026-03-31", 7.0),
+            ];
+            add(&mut books, "NetIncomeLoss", all);
+            books
+        };
+        let count = |books: &HashMap<u32, Book>, cik| books[&cik].0["NetIncomeLoss"].flows.len();
+        let mut same = books();
+        succeed(&mut same, 2, 1);
+        assert_eq!(count(&same, 2), 2);
+        assert!(!same.contains_key(&1));
+        // Another company has the ticker now.
+        let mut other = books();
+        succeed(&mut other, 3, 1);
+        assert_eq!((count(&other, 3), count(&other, 1)), (1, 2));
+    }
+
     /// `VS_SEC_CONTACT=… cargo test -p vs-data real_everybody -- --ignored --nocapture`
     #[test]
     #[ignore = "uses the internet"]
@@ -420,7 +480,7 @@ mod tests {
         let agent = crate::http::agent(&var("VS_SEC_CONTACT"));
         let started = std::time::Instant::now();
         let today = chrono::Utc::now().date_naive();
-        let all = everybody(&Http::new(), &agent, today, |_| {}).unwrap();
+        let all = everybody(&Http::new(), &agent, today, &[], |_| {}).unwrap();
         println!("{} companies in {:?}", all.len(), started.elapsed());
         type Part = (&'static str, fn(&Measured) -> Option<f64>);
         let parts: [Part; 15] = [
