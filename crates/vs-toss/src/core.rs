@@ -528,7 +528,9 @@ impl Core {
             Command::Search(text) => self.search(text),
             Command::LoadScreening => self.list_all(),
             Command::LoadDetail(symbol) => self.load_detail(symbol),
-            Command::LoadIncome(symbols) => self.load_income(&symbols),
+            Command::LoadIncome(Some(_)) => self.load_income(),
+            // It comes from the broker, and may stay.
+            Command::LoadIncome(None) => {}
             Command::Watch(symbol, is_on) => self.watch(symbol, is_on),
             Command::SortWatched(order) => self.sort_watched(&order),
             Command::Refresh => self.refresh(),

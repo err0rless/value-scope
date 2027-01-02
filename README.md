@@ -57,7 +57,7 @@ The app starts without any keys: prices and holdings are samples then, while new
 | [Toss Securities Open API](https://developers.tossinvest.com) | Your account and live prices | Client id and secret, and your public IP address on its list of allowed ones |
 | [OpenDART](https://opendart.fss.or.kr) | Korean filings and financial statements | Free key |
 | [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | The text of American filings, and some figures that are only there | A contact address, which the SEC asks for |
-| [Tiingo](https://www.tiingo.com) | Dividend yields of American ETFs | Free token |
+| [Tiingo](https://www.tiingo.com) | Dividends of American stocks and ETFs | Free token |
 | Claude Code or Codex | The assistant | The tool installed and signed in |
 
 ### Shortcuts

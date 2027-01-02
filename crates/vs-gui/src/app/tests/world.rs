@@ -164,12 +164,12 @@ impl Service for Engine {
                 self.push(Event::Screening(screening("failed")));
             }
             (World::Empty | World::Broken, _) => {}
-            (_, Command::LoadPayouts(Some(_)) | Command::LoadIncome(_))
+            (_, Command::LoadPayouts(Some(_)) | Command::LoadIncome(Some(_)))
                 if self.0.is_stalled.get() => {}
             (World::Extreme, Command::LoadPayouts(Some(symbol))) => {
                 self.push(payouts("strange", symbol));
             }
-            (World::Extreme, Command::LoadIncome(owned)) if !owned.is_empty() => {
+            (World::Extreme, Command::LoadIncome(Some(_))) => {
                 income("strange").into_iter().for_each(|e| self.push(e));
             }
             (World::Extreme, Command::LoadScreening) => {

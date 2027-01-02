@@ -293,6 +293,7 @@ impl Desk<'_> {
                 self.paying = symbol.map(|symbol| (symbol, false));
             }
             Input::Command(Command::LoadIncome(owned)) => {
+                let owned = owned.unwrap_or_default();
                 // Nothing of Tiingo stays when nobody looks at it any more.
                 self.yearly.retain(|symbol, _| owned.contains(symbol));
                 self.owned = owned;
@@ -1117,7 +1118,7 @@ mod tests {
         do_it(&mut desk, Command::LoadPayouts(Some(ko.clone())));
         do_it(
             &mut desk,
-            Command::LoadIncome(vec![ko.clone(), korean.clone()]),
+            Command::LoadIncome(Some(vec![ko.clone(), korean.clone()])),
         );
         // Nobody knows yet whether it is a fund.
         desk.work_on_payouts();
@@ -1136,7 +1137,7 @@ mod tests {
             assert!(store.yearly.len() == 2 && store.yearly.values().all(Result::is_ok));
         }
         do_it(&mut desk, Command::LoadPayouts(None));
-        do_it(&mut desk, Command::LoadIncome(Vec::new()));
+        do_it(&mut desk, Command::LoadIncome(None));
         desk.work_on_payouts();
         let store = told.lock().unwrap();
         assert!(store.payouts.is_none() && store.yearly.is_empty() && desk.yearly.is_empty());

@@ -17,7 +17,7 @@ use vs_core::{
     Currency, Decimal, Link, Origin, Portfolio, Received, Source, Store, Symbol, TradeMode,
 };
 
-use self::sums::{Book, Both, Expected, Span, held, share};
+use self::sums::{Book, Both, Expected, Span, share};
 use super::account::{self, BELOW_HERO, BOTH, money_in, worth};
 use super::{Act, Cx, Page, figures};
 use crate::chart::bars::{self, About, Figure, Unit};
@@ -134,10 +134,6 @@ pub(super) fn show(
     let found = match &store.received {
         Some(Ok(all)) => Found::Known(Book::keep(book, store, portfolio, all, today), all),
         Some(Err(why)) => Found::Unknown(why),
-        // Nobody asks for it then.
-        None if held(portfolio).next().is_none() => {
-            Found::Unknown("가진 주식이 없어 받은 배당을 불러오지 않았습니다.")
-        }
         None => Found::Waiting,
     };
     let now = *has_all;

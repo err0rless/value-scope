@@ -47,11 +47,8 @@ fn read(client: &Client, account: i64) -> Result<Vec<Received>, Failure> {
 }
 
 impl Core {
-    /// `owned` is what the page is about. None means that it has been left.
-    pub(super) fn load_income(&mut self, owned: &[Symbol]) {
-        if owned.is_empty() {
-            return;
-        }
+    /// Everything that has come, no matter whether the stock is still owned.
+    pub(super) fn load_income(&mut self) {
         if self.is_sample {
             return self.tell(Event::Received(Ok(sample::received())));
         }

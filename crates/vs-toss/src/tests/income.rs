@@ -39,7 +39,7 @@ fn every_dividend_of_the_account_is_told_once() {
         ];
     }
     let owned = vec![Symbol::new("AAPL"), Symbol::new("005930")];
-    screen.send(Command::LoadIncome(owned.clone()));
+    screen.send(Command::LoadIncome(Some(owned.clone())));
     screen.wait("the dividends", |s| s.store.received.is_some());
     let found = screen.seen().store.received.clone().unwrap().unwrap();
     let days: Vec<String> = found.iter().map(|r| r.day.to_string()).collect();
@@ -56,8 +56,8 @@ fn every_dividend_of_the_account_is_told_once() {
     let count = asked(&screen);
     assert_eq!(count, 3);
     // Coming back soon asks nothing, and leaving doesn't either.
-    screen.send(Command::LoadIncome(Vec::new()));
-    screen.send(Command::LoadIncome(owned));
+    screen.send(Command::LoadIncome(None));
+    screen.send(Command::LoadIncome(Some(owned)));
     screen.rest();
     assert_eq!(asked(&screen), count);
 }
@@ -68,7 +68,7 @@ fn another_account_has_dividends_of_its_own() {
     let paid = dividend("AAPL", "2026-05-14", "2.73", "0", "2.73");
     screen.server.world().dividends = vec![paid];
     let owned = vec![Symbol::new("AAPL")];
-    screen.send(Command::LoadIncome(owned.clone()));
+    screen.send(Command::LoadIncome(Some(owned.clone())));
     let count = |s: &super::screen::Seen| match &s.store.received {
         Some(Ok(all)) => Some(all.len()),
         _ => None,
@@ -77,6 +77,18 @@ fn another_account_has_dividends_of_its_own() {
     let other = screen.seen().store.accounts[1].id;
     screen.turn_to(other);
     assert_eq!(screen.seen().store.received, None);
-    screen.send(Command::LoadIncome(owned));
+    screen.send(Command::LoadIncome(Some(owned)));
     screen.wait("none", |s| count(s) == Some(0));
+}
+
+#[test]
+fn who_has_sold_everything_still_sees_what_has_come() {
+    let screen = Screen::connected();
+    let paid = dividend("AAPL", "2026-05-14", "2.73", "0", "2.73");
+    screen.server.world().dividends = vec![paid];
+    screen.send(Command::LoadIncome(Some(Vec::new())));
+    screen.wait(
+        "the dividend",
+        |s| matches!(&s.store.received, Some(Ok(all)) if all.len() == 1),
+    );
 }

@@ -1410,8 +1410,8 @@ impl Service for SampleService {
                 inner.events.push(Event::Payouts(found));
             }
             Command::LoadIncome(symbols) => {
-                let is_wanted = !symbols.is_empty();
-                let all = symbols.into_iter().map(|symbol| {
+                let is_wanted = symbols.is_some();
+                let all = symbols.into_iter().flatten().map(|symbol| {
                     let found = yearly(&symbol);
                     (symbol, found.ok_or("예시 데이터에 없는 종목입니다.".into()))
                 });

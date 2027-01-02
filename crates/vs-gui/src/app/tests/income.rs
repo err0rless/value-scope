@@ -46,13 +46,13 @@ fn many_ways_lead_there_and_back() {
         let tab = hand.harness.get_by_label("계좌").accesskit_node();
         let is_on = Some(eframe::egui::accesskit::Toggled::True);
         assert_eq!(tab.toggled(), is_on, "{what}");
-        assert_eq!(hand.looks(), [Command::LoadIncome(owned())], "{what}");
+        assert_eq!(hand.looks(), [Command::LoadIncome(Some(owned()))], "{what}");
         assert!(!hand.app().store.yearly.is_empty(), "{what}");
         way(&mut hand);
         hand.steps(2);
         assert_eq!(hand.app().page, Page::Account, "{what}");
         // What the stocks pay goes together with who looks at it.
-        assert_eq!(hand.looks(), [Command::LoadIncome(Vec::new())], "{what}");
+        assert_eq!(hand.looks(), [Command::LoadIncome(None)], "{what}");
         assert!(hand.app().store.yearly.is_empty(), "{what}");
         for (key, page) in [
             (Key::ArrowRight, Page::Income),
@@ -73,8 +73,8 @@ fn every_other_page_ends_it_as_well() {
         let mut hand = Hand::new(World::Sample);
         hand.play(&format!("income; page {page}"));
         let asked = [
-            Command::LoadIncome(owned()),
-            Command::LoadIncome(Vec::new()),
+            Command::LoadIncome(Some(owned())),
+            Command::LoadIncome(None),
         ];
         assert_eq!(hand.looks(), asked, "{page}");
     }
@@ -132,13 +132,13 @@ fn it_is_asked_for_again_only_when_something_else_is_owned() {
     hand.rest();
     let mut left = owned();
     left.retain(|symbol| ![&sold, &gone].contains(&symbol));
-    assert_eq!(hand.looks(), [Command::LoadIncome(left.clone())]);
+    assert_eq!(hand.looks(), [Command::LoadIncome(Some(left.clone()))]);
     hand.play("key F5; rest");
-    assert_eq!(hand.looks(), [Command::LoadIncome(left.clone())]);
+    assert_eq!(hand.looks(), [Command::LoadIncome(Some(left.clone()))]);
     // The broker can only tell what has come as soon as it is there.
     hand.engine.push(Told::Link(Source::Toss, Link::Connected));
     hand.rest();
-    assert_eq!(hand.looks(), [Command::LoadIncome(left)]);
+    assert_eq!(hand.looks(), [Command::LoadIncome(Some(left))]);
 }
 
 /// Won of the day on which it came, and only what has arrived.
@@ -225,11 +225,11 @@ fn it_says_why_there_is_nothing() {
     );
     // What the stocks pay is known nevertheless.
     assert!(hand.has("1년 예상 배당, 보유 종목 6개 "));
-    // Nobody is asked then, so nothing is awaited either.
+    // Who has sold everything has still received some.
     let mut hand = Hand::new(World::Sample);
     hand.play("without stocks; income");
-    assert_eq!(hand.looks(), [Command::LoadIncome(Vec::new())]);
-    assert!(hand.has("가진 주식이 없어 받은 배당을 불러오지 않았습니다."));
+    assert_eq!(hand.looks(), [Command::LoadIncome(Some(Vec::new()))]);
+    assert!(hand.has("받은 내역") && !hand.has(UNKNOWN) && !hand.has(NOTHING));
     assert!(hand.has("가진 주식이 없습니다."));
 }
 

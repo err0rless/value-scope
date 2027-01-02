@@ -46,10 +46,10 @@ pub enum Command {
     /// What a stock has paid, for as long as somebody looks at it. `None` when they don't any
     /// more, as the terms of Tiingo let nobody keep it. Answered with [`Event::Payouts`].
     LoadPayouts(Option<Symbol>),
-    /// The dividends of the account, and what these stocks pay in a year. Empty when nobody looks
-    /// at it any more. Answered with [`Event::Received`] and, one after the other, with
+    /// The dividends of the account, and what these stocks pay in a year. Who has sold everything
+    /// has still received some. `None` when nobody looks at it any more. Answered with [`Event::Received`] and, one after the other, with
     /// [`Event::Yearly`].
-    LoadIncome(Vec<Symbol>),
+    LoadIncome(Option<Vec<Symbol>>),
     Watch(Symbol, bool),
     /// The stocks that are watched, in the order that the user has put them in. Nothing comes or
     /// goes by that, see [`put_in_order`].

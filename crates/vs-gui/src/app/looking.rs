@@ -69,9 +69,9 @@ impl Looking {
         payouts.into_iter().chain(income).collect()
     }
 
-    /// Nothing at all says that nobody looks any more.
+    /// `None` says that nobody looks any more.
     fn ask_for_income(&self) -> Command {
         let owned = self.income.as_ref().map(|income| income.owned.clone());
-        Command::LoadIncome(owned.unwrap_or_default())
+        Command::LoadIncome(owned)
     }
 }
