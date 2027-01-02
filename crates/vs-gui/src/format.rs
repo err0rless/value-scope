@@ -1,4 +1,4 @@
-//! Numbers, money and times as Korean investors read them. What the user has is written by
+//! Numbers, money and times as investors read them in the language that is spoken. What the user has is written by
 //! [`own`], and the figures that stocks are found by are written and read by [`metric`].
 
 pub mod metric;
@@ -6,7 +6,9 @@ pub mod own;
 
 use vs_core::chrono::{Datelike, NaiveDate, Timelike};
 use vs_core::rust_decimal::prelude::ToPrimitive;
-use vs_core::{Country, Currency, Decimal, OrderPrice, Side, Symbol, Time};
+use vs_core::{
+    Country, Currency, Decimal, Language, OrderPrice, Side, Symbol, Time, language, tr, trf,
+};
 
 /// Instead of a hyphen, which is too short for a sign.
 pub const MINUS: &str = "\u{2212}";
@@ -84,12 +86,12 @@ fn places(currency: Currency, value: Decimal) -> u32 {
 fn unsigned(currency: Currency, value: Decimal, places: u32) -> String {
     let number = grouped(value, places, true);
     match currency {
-        Currency::Krw => format!("{number}원"),
+        Currency::Krw => trf!("{number}원", "₩{number}"),
         Currency::Usd => format!("${number}"),
     }
 }
 
-/// A price, `84,300원` or `$231.42`. Very low ones have more places.
+/// A price, `84,300원` (`₩84,300`) or `$231.42`. Very low ones have more places.
 pub fn money(currency: Currency, value: Decimal) -> String {
     let places = places(currency, value);
     let number = unsigned(currency, value, places);
@@ -140,22 +142,33 @@ pub fn per_share_at(currency: Currency, value: Decimal, places: u32) -> String {
 pub fn parse(text: &str) -> Option<Decimal> {
     let text: String = text
         .chars()
-        .filter(|c| !matches!(c, ',' | ' ' | '원' | '$' | '주' | '%'))
+        .filter(|c| !matches!(c, ',' | ' ' | '원' | '₩' | '$' | '주' | '%'))
         .collect();
     let value: Decimal = text.parse().ok()?;
     (!value.is_sign_negative() || value.is_zero()).then_some(value.abs())
 }
 
-/// A large number with its unit: `499조`, `3,251억`, `12.4만`.
+/// A large number with its unit: `499조`, `3,251억`, `12.4만`, or `499T`, `325B`, `124K`.
 fn with_unit(value: Decimal) -> String {
-    const UNITS: [(u128, &str); 4] = [
+    const KOREAN: [(u128, &str); 4] = [
         (10_000_000_000_000_000, "경"),
         (1_000_000_000_000, "조"),
         (100_000_000, "억"),
         (10_000, "만"),
     ];
+    const ENGLISH: [(u128, &str); 4] = [
+        (1_000_000_000_000, "T"),
+        (1_000_000_000, "B"),
+        (1_000_000, "M"),
+        (1_000, "K"),
+    ];
+    // How many of a unit are one of the next.
+    let (units, step) = match language() {
+        Language::Korean => (KOREAN, 10_000),
+        Language::English => (ENGLISH, 1_000),
+    };
     let size = value.abs();
-    for (i, (unit, name)) in UNITS.into_iter().enumerate() {
+    for (i, (unit, name)) in units.into_iter().enumerate() {
         let unit = Decimal::from(unit);
         if size < unit {
             continue;
@@ -168,8 +181,8 @@ fn with_unit(value: Decimal) -> String {
             _ => 2,
         };
         // 9,999.6억 is 1조.
-        if share.round_dp(places) >= Decimal::from(10_000) && i > 0 {
-            return format!("1{}", UNITS[i - 1].1);
+        if share.round_dp(places) >= Decimal::from(step) && i > 0 {
+            return format!("1{}", units[i - 1].1);
         }
         return format!("{}{name}", grouped(share, places, false));
     }
@@ -181,7 +194,7 @@ fn with_unit(value: Decimal) -> String {
 pub fn amount(currency: Currency, value: Decimal) -> String {
     let minus = sign(value, 2);
     match currency {
-        Currency::Krw => format!("{minus}{}원", with_unit(value)),
+        Currency::Krw => trf!("{minus}{}원", "{minus}₩{}", with_unit(value)),
         Currency::Usd => format!("{minus}${}", with_unit(value)),
     }
 }
@@ -256,7 +269,8 @@ pub fn times(value: Decimal) -> String {
     } else {
         2
     };
-    format!("{}{}배", sign(value, places), grouped(value, places, true))
+    let number = number(value, places);
+    trf!("{number}배", "{number}x")
 }
 
 pub fn index(value: Decimal) -> String {
@@ -280,10 +294,13 @@ pub fn ago(now: Time, at: Time) -> String {
     let days = (now.date_naive() - at.date_naive()).num_days();
     match passed.num_minutes() {
         ..0 => format!("{} {}", day(now.date_naive(), at.date_naive()), clock(at)),
-        0 => "방금".into(),
-        minutes @ 1..60 => format!("{minutes}분 전"),
-        minutes if days == 0 || minutes < 6 * 60 => format!("{}시간 전", minutes / 60),
-        _ if days == 1 => format!("어제 {}", clock(at)),
+        0 => tr!("방금", "Just now").into(),
+        minutes @ 1..60 => trf!("{minutes}분 전", "{minutes} min ago"),
+        minutes if days == 0 || minutes < 6 * 60 => {
+            let hours = minutes / 60;
+            trf!("{hours}시간 전", "{hours} h ago")
+        }
+        _ if days == 1 => trf!("어제 {}", "Yesterday {}", clock(at)),
         _ => day(now.date_naive(), at.date_naive()),
     }
 }
@@ -295,10 +312,10 @@ pub fn clock(at: Time) -> String {
 /// `오늘`, `어제`, `12월 3일`, `2025년 12월 3일`.
 pub fn day(today: NaiveDate, date: NaiveDate) -> String {
     match (today - date).num_days() {
-        0 => "오늘".into(),
-        1 => "어제".into(),
+        0 => tr!("오늘", "Today").into(),
+        1 => tr!("어제", "Yesterday").into(),
         _ if today.year() == date.year() || (0..180).contains(&(today - date).num_days()) => {
-            format!("{}월 {}일", date.month(), date.day())
+            month_day(date)
         }
         _ => full_day(date),
     }
@@ -312,46 +329,80 @@ pub fn duration(from: NaiveDate, to: NaiveDate) -> String {
     let rest = i32::from(days > 15) - i32::from(days < -15);
     let all = (months(to) - months(from) + rest).max(1);
     match (all / 12, all % 12) {
-        (0, months) => format!("{months}개월"),
-        (years, 0) => format!("{years}년"),
-        (years, months) => format!("{years}년 {months}개월"),
+        (0, months) => trf!("{months}개월", "{months} mo"),
+        (years, 0) => trf!("{years}년", "{years} yr"),
+        (years, months) => trf!("{years}년 {months}개월", "{years} yr {months} mo"),
     }
 }
 
-pub fn full_day(date: NaiveDate) -> String {
-    format!("{}년 {}월 {}일", date.year(), date.month(), date.day())
+/// `12월 3일`, `Dec 3`.
+pub fn month_day(date: NaiveDate) -> String {
+    let (month, day) = (date.month(), date.day());
+    match language() {
+        Language::Korean => format!("{month}월 {day}일"),
+        Language::English => format!("{} {day}", self::month(month)),
+    }
 }
 
-/// `2026.12.31`
+/// `12월`, `Dec`.
+pub fn month(month: u32) -> String {
+    const NAMES: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match language() {
+        Language::Korean => format!("{month}월"),
+        Language::English => NAMES[(month.clamp(1, 12) - 1) as usize].into(),
+    }
+}
+
+/// `2026년 12월`, `Dec 2026`.
+pub fn year_month(date: NaiveDate) -> String {
+    let (year, month) = (date.year(), month(date.month()));
+    trf!("{year}년 {month}", "{month} {year}")
+}
+
+/// `2026년 12월 3일`, `Dec 3, 2026`.
+pub fn full_day(date: NaiveDate) -> String {
+    let (year, day) = (date.year(), month_day(date));
+    trf!("{year}년 {day}", "{day}, {year}")
+}
+
+/// `2026.12.31`, `2026-12-31`.
 pub fn short_day(date: NaiveDate) -> String {
-    format!("{}.{:02}.{:02}", date.year(), date.month(), date.day())
+    let (year, month, day) = (date.year(), date.month(), date.day());
+    trf!("{year}.{month:02}.{day:02}", "{year}-{month:02}-{day:02}")
+}
+
+/// `s` behind what there isn't exactly one of: `1 share`, `2 shares`. Korean needs nothing.
+pub fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
 }
 
 /// What people call the exchange that the broker names. One that is new stays as it is.
 pub fn exchange(market: &str) -> &str {
     match market {
-        "KOSPI" => "코스피",
-        "KOSDAQ" => "코스닥",
-        "KR_ETC" => "국내 기타",
-        "NASDAQ" => "나스닥",
-        "NYSE" => "뉴욕증권거래소",
-        "AMEX" => "아멕스",
-        "US_ETC" => "미국 기타",
+        "KOSPI" => tr!("코스피", "KOSPI"),
+        "KOSDAQ" => tr!("코스닥", "KOSDAQ"),
+        "KR_ETC" => tr!("국내 기타", "Other Korean"),
+        "NASDAQ" => tr!("나스닥", "Nasdaq"),
+        "NYSE" => tr!("뉴욕증권거래소", "NYSE"),
+        "AMEX" => tr!("아멕스", "NYSE American"),
+        "US_ETC" => tr!("미국 기타", "Other US"),
         other => other,
     }
 }
 
 pub fn side(side: Side) -> &'static str {
     match side {
-        Side::Buy => "매수",
-        Side::Sell => "매도",
+        Side::Buy => tr!("매수", "Buy"),
+        Side::Sell => tr!("매도", "Sell"),
     }
 }
 
 pub fn order_price(currency: Currency, price: OrderPrice) -> String {
     match price {
         OrderPrice::Limit(price) => money(currency, price),
-        OrderPrice::Market => "시장가".into(),
+        OrderPrice::Market => tr!("시장가", "Market").into(),
     }
 }
 
@@ -472,6 +523,25 @@ mod tests {
         assert_eq!(amount(Currency::Krw, dec!(-123400)), "−12.3만원");
         assert_eq!(count(Decimal::MAX), "7,922,816,251,426경");
         assert_eq!(count(dec!(0)), "0");
+    }
+
+    #[test]
+    fn everything_has_an_english_form() {
+        vs_core::speak_here(Language::English);
+        assert_eq!(money(Currency::Krw, dec!(-84300)), "−₩84,300");
+        assert_eq!(amount(Currency::Krw, dec!(498971700000000)), "₩499T");
+        assert_eq!(amount(Currency::Usd, dec!(999960000000)), "$1T");
+        assert_eq!(amount(Currency::Usd, dec!(-123400)), "−$123K");
+        assert_eq!(count(dec!(1234)), "1.23K");
+        assert_eq!(times(dec!(-2.9)), "−2.90x");
+        assert_eq!(parse("₩84,300"), Some(dec!(84300)));
+        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+        let (from, to) = (day("2022-10-03"), day("2026-12-31"));
+        assert_eq!(duration(from, to), "4 yr 3 mo");
+        assert_eq!(self::day(to, from), "Oct 3, 2022");
+        assert_eq!(self::day(to, day("2026-12-03")), "Dec 3");
+        assert_eq!(year_month(to), "Dec 2026");
+        assert_eq!(short_day(to), "2026-12-31");
     }
 
     #[test]

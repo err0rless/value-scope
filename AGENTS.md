@@ -19,6 +19,6 @@ This file is the map of [docs/](docs). Read only what the task needs.
 - **Never ask for, print, log or commit keys, tokens, account numbers or holdings.** The repository is public.
 - Commits have an English Conventional Commits title only, with no body or trailers. Never credit an AI agent in commits, pull requests, code or documents.
 - Before a commit, `cargo fmt`, clippy (`-D warnings`) and the tests must pass, for Windows too if `cfg(windows)` code changed.
-- Code, comments and documents are in English. Texts on screen are in Korean.
+- Code, comments and documents are in English. Texts on screen are in Korean and English, next to each other in the code: `tr!`, `trf!` and `phrase` of `vs-core`.
 - A number that is unknown is shown as unknown. Never guess, and always mark samples as samples.
 - When behavior changes, update the documents in the same commit.

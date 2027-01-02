@@ -19,7 +19,7 @@ Building for Windows from WSL needs the Visual Studio C++ tools and the Windows 
 - Comments give the reasons that the code can't. The purpose of a file is in the `//!` at its top.
 - Test names are sentences about the behavior to keep: `a_ticket_counts_once`.
 - Every `unsafe` has a `// SAFETY:` comment.
-- Texts on screen are in Korean, in polite style (존댓말), short and plain. An error says what is wrong and what the user can do.
+- Texts on screen are in Korean and English. Both stand next to each other: `tr!("저장", "Save")`, `trf!("{n}개", "{n} items")` with values, and `phrase(…)` for constants. The language is chosen before anything starts, and a test has one of its own with `speak_here`. Korean is in polite style (존댓말), English in sentence case, both short and plain. An error says what is wrong and what the user can do.
 - Anything from outside (server, feeds, saved files) can be missing, late or malformed. It must not cause a panic.
 
 ## Commits

@@ -58,7 +58,7 @@ fn folder() -> PathBuf {
 }
 
 /// `VS_APPEARANCE` is `light`, which is also what it is without it, or `dark`. With `VS_HIDDEN`
-/// nobody can see how much the user has. With `VS_TRADES=0` nothing can be ordered.
+/// nobody can see how much the user has. `VS_LANGUAGE=english` is the other language. With `VS_TRADES=0` nothing can be ordered.
 fn choices() -> Choices {
     let appearance = match variable("VS_APPEARANCE").as_deref() {
         None | Some("light") => Appearance::Light,
@@ -67,6 +67,10 @@ fn choices() -> Choices {
     };
     Choices {
         appearance,
+        language: match variable("VS_LANGUAGE").as_deref() {
+            Some("english") => vs_core::Language::English,
+            _ => vs_core::Language::Korean,
+        },
         hides_money: variable("VS_HIDDEN").is_some(),
         ..Choices::default()
     }
@@ -77,6 +81,8 @@ fn choices() -> Choices {
 #[ignore = "writes pictures, for people"]
 fn pictures() {
     let folder = folder();
+    let language = choices().language;
+    vs_core::speak_here(language);
     let script = variable("VS_SCRIPT").expect("VS_SCRIPT");
     let size = variable("VS_SIZE").unwrap_or("1360x860".into());
     let size = size.split_once('x').expect("WIDTHxHEIGHT");

@@ -12,26 +12,38 @@ mod platform;
 mod theme;
 mod ui;
 
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use app::{App, Page};
 use eframe::egui::{Context, IconData, OpenUrl, ViewportBuilder};
 use vs_core::chrono::{FixedOffset, Utc};
-use vs_core::{APP_NAME, Service, Time};
+use vs_core::{APP_NAME, Service, Time, trf};
 
 /// The size of the window at the start, and the smallest one in which everything fits.
 const SIZE: [f32; 2] = [1360.0, 860.0];
 pub const LEAST: [f32; 2] = [1080.0, 680.0];
 
+/// Speaks the language that the user has chosen for the window of `dir`. It has to come before
+/// everything else, see [`vs_core::language`].
+pub fn speak(dir: &Path) {
+    vs_core::speak(choices::Choices::read(dir).language);
+}
+
 /// Opens the window and returns when it has been closed. What the user chooses for it is kept in
 /// `dir`. `engine` gets the context, as it wakes the window with `request_repaint` when there are
 /// events. Unless the app `trades`, nothing leads to an order.
+///
+/// Returns whether the user wants the app to start again.
 pub fn run(
     dir: PathBuf,
     trades: bool,
     engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static,
-) -> eframe::Result {
+) -> eframe::Result<bool> {
+    let again = Rc::new(Cell::new(false));
+    let wish = again.clone();
     // Windows gets sharp ones of its own in `dress`, and without one here nothing replaces them.
     let icon = if cfg!(windows) {
         IconData::default()
@@ -57,13 +69,16 @@ pub fn run(
         options,
         Box::new(|cc| {
             let service = engine(&cc.egui_ctx);
-            Ok(Box::new(App::new(cc, service, dir, trades)))
+            Ok(Box::new(App::new(cc, service, dir, trades, wish)))
         }),
     );
     if let Err(e) = &result {
-        show_error(&format!("창을 열지 못했습니다.\n{e}"));
+        show_error(&trf!(
+            "창을 열지 못했습니다.\n{e}",
+            "The window could not be opened.\n{e}"
+        ));
     }
-    result
+    result.map(|()| again.get())
 }
 
 /// Tells why there is no window.

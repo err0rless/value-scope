@@ -6,7 +6,7 @@ use std::{fs, io};
 
 use eframe::egui::Theme;
 use serde::{Deserialize, Serialize};
-use vs_core::Symbol;
+use vs_core::{Language, Symbol};
 
 const FILE: &str = "window.json";
 
@@ -36,6 +36,8 @@ impl Appearance {
 #[serde(default)]
 pub struct Choices {
     pub appearance: Appearance,
+    /// Spoken from the next start on.
+    pub language: Language,
     /// Nobody can see how much the user has.
     pub hides_money: bool,
     /// What the user has, in the order that they have put it in. Without one it is sorted by its

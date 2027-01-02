@@ -28,7 +28,9 @@ mod timeline;
 mod trade;
 mod turn;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -129,6 +131,8 @@ pub(crate) enum Act {
     Tell(Tone, String, String),
     /// Changes the window itself.
     Arrange(Choices),
+    /// Ends the app and starts it again, as another language needs.
+    Restart,
 }
 
 /// What is asked or explained on a sheet.
@@ -196,6 +200,8 @@ pub struct App {
     /// How the user has put what they watch, until the engine says the same.
     sorted: Option<Vec<Symbol>>,
     choices: Choices,
+    /// Whether the app starts again after its end.
+    again: Rc<Cell<bool>>,
     /// Where they are kept. Missing in tests.
     dir: Option<PathBuf>,
     page: Page,
@@ -254,10 +260,12 @@ impl App {
         service: Box<dyn Service>,
         dir: PathBuf,
         trades: bool,
+        again: Rc<Cell<bool>>,
     ) -> Self {
         prepare(&cc.egui_ctx);
         let mut app = Self::with_service(service);
         app.trades = trades;
+        app.again = again;
         app.choices = Choices::read(&dir);
         app.dir = Some(dir);
         // What Windows is like is not known before the first frame, and that one is in time.
@@ -283,6 +291,7 @@ impl App {
             store: Store::default(),
             sorted: None,
             choices: Choices::default(),
+            again: Rc::default(),
             dir: None,
             page: Page::Home,
             places: Places::new(here),
@@ -489,6 +498,10 @@ impl App {
             Act::Read(task) => self.read(task),
             Act::Tell(tone, title, detail) => self.notices.add(ctx, tone, title, detail),
             Act::Arrange(choices) => self.arrange(ctx, choices),
+            Act::Restart => {
+                self.again.set(true);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 

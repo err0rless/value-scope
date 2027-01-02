@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 
-use vs_core::{Currency, Decimal, OrderSize};
+use vs_core::{Currency, Decimal, OrderSize, is_english};
 
 use super::{amount, money, plus, quantity, sign, unsigned};
 
@@ -84,9 +84,16 @@ pub fn price(currency: Currency, value: Decimal) -> String {
     text(|| money(currency, value))
 }
 
-/// `42주`, `1.2345주`.
+/// `42주`, `1.2345주`, or `42 shares`.
 pub fn shares(value: Decimal) -> String {
-    text(|| quantity(value) + "주")
+    text(|| {
+        let unit = match is_english() {
+            false => "주",
+            true if value.abs() == Decimal::ONE => " share",
+            true => " shares",
+        };
+        quantity(value) + unit
+    })
 }
 
 pub fn order_size(size: OrderSize) -> String {
@@ -115,7 +122,7 @@ fn covered(text: &str) -> String {
     let mut rest = text;
     while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
         let (before, number) = rest.split_at(start);
-        let (words, has_sign) = match before.strip_suffix('$') {
+        let (words, has_sign) = match before.strip_suffix(['$', '₩']) {
             Some(words) => (words, true),
             None => (before, false),
         };
@@ -151,17 +158,36 @@ fn after_unit(text: &str) -> Option<(&str, bool)> {
     if let Some(end) = unit.strip_prefix("원").or(unit.strip_prefix("달러")) {
         return Some((end, true));
     }
+    if let Some(end) = unit.strip_prefix("shares").or(unit.strip_prefix("share")) {
+        return Some((end, false));
+    }
     let end = unit.strip_prefix('주')?;
     (!end.starts_with(OTHERS)).then_some((end, false))
 }
 
-/// Whether the words around a sum say that it is the price of a share.
+/// Whether the words around a sum say that it is the price of a share. Whoever writes an English
+/// one has to use these words.
 fn is_price(before: &str, after: &str) -> bool {
-    const NAMES: [&str; 6] = ["현재가", "현재가가", "기준", "지정가", "상한가", "하한가"];
-    const LIMITS: [&str; 2] = ["이하", "이상"];
+    const NAMES: [&str; 9] = [
+        "현재가",
+        "현재가가",
+        "기준",
+        "지정가",
+        "상한가",
+        "하한가",
+        "price",
+        "trigger",
+        "limit",
+    ];
+    const LIMITS: [&str; 4] = ["이하", "이상", "or lower", "or higher"];
     let (before, after) = (before.trim_end(), after.trim_start());
-    NAMES.iter().any(|name| before.ends_with(name))
-        || LIMITS.iter().any(|limit| after.starts_with(limit))
+    let ends = |name: &&str| {
+        let start = before.len().checked_sub(name.len());
+        start
+            .and_then(|start| before.get(start..))
+            .is_some_and(|end| end.eq_ignore_ascii_case(name))
+    };
+    NAMES.iter().any(ends) || LIMITS.iter().any(|limit| after.starts_with(limit))
 }
 
 #[cfg(test)]
@@ -241,6 +267,14 @@ mod tests {
             ("12주 이상 팔면", "•••• 이상 팔면"),
             ("애플 $150.00 이하 매수", "애플 $150.00 이하 매수"),
             ("애플 200달러 10주 매수", "애플 •••• •••• 매수"),
+            (
+                "Price $172.10, trigger $150.00 or lower. Paper buy of 1,234 shares filled.",
+                "Price $172.10, trigger $150.00 or lower. Paper buy of •••• filled.",
+            ),
+            (
+                "This order is about ₩50,001, and 1 share is left.",
+                "This order is about ••••, and •••• is left.",
+            ),
         ] {
             assert_eq!(hidden(|| told(text).into_owned()), seen);
             assert_eq!(told(text), text);

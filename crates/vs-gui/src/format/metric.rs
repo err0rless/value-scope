@@ -1,14 +1,18 @@
 //! The figures that stocks are found by: how they are shown, and what somebody types.
 
-use vs_core::{Decimal, Metric, MetricGroup, Range, Unit};
+use vs_core::{Decimal, Metric, MetricGroup, Range, Unit, is_english, tr, trf};
 
 use super::{UNKNOWN, grouped, growth, percent, plain, sign, times, with_unit};
 
 const HUNDRED_MILLION: i64 = 100_000_000;
+const BILLION: i64 = 1_000_000_000;
 const TRILLION: i64 = 1_000_000_000_000;
 
 /// A sum in won with two units where one alone would say too little, in steps of so many won.
 fn won(value: Decimal, step: Decimal) -> String {
+    if is_english() {
+        return format!("{}₩{}", sign(value, 0), with_unit(value));
+    }
     let trillion = Decimal::from(TRILLION);
     let size = value.abs();
     if size < trillion || size >= Decimal::from(10_000) * trillion {
@@ -56,8 +60,20 @@ pub fn value(metric: Metric, value: Option<f64>) -> String {
 pub fn limit(metric: Metric, value: f64) -> String {
     let value = decimal(value);
     match metric.unit() {
+        Unit::Won if is_english() => {
+            // Exactly what was typed.
+            let (unit, name) = match value.abs() >= Decimal::from(TRILLION) {
+                true => (TRILLION, "T"),
+                false => (BILLION, "B"),
+            };
+            format!(
+                "{}₩{}{name}",
+                sign(value, 0),
+                plain(value.abs() / Decimal::from(unit))
+            )
+        }
         Unit::Won => won(value, HUNDRED_MILLION.into()) + "원",
-        Unit::Times => plain(value) + "배",
+        Unit::Times => plain(value) + tr!("배", "x"),
         Unit::Percent => plain(value * Decimal::ONE_HUNDRED) + "%",
     }
 }
@@ -66,9 +82,9 @@ pub fn limit(metric: Metric, value: f64) -> String {
 pub fn range(metric: Metric, range: Range) -> String {
     let limit = |value| limit(metric, value);
     match (range.least, range.most) {
-        (None, None) => "제한 없음".into(),
-        (Some(least), None) => format!("{} 이상", limit(least)),
-        (None, Some(most)) => format!("{} 이하", limit(most)),
+        (None, None) => tr!("제한 없음", "No limit").into(),
+        (Some(least), None) => trf!("{} 이상", "≥ {}", limit(least)),
+        (None, Some(most)) => trf!("{} 이하", "≤ {}", limit(most)),
         (Some(least), Some(most)) => format!("{}–{}", limit(least), limit(most)),
     }
 }
@@ -76,8 +92,8 @@ pub fn range(metric: Metric, range: Range) -> String {
 /// What stands behind a number that is typed.
 pub fn unit(metric: Metric) -> &'static str {
     match metric.unit() {
-        Unit::Won => "억원",
-        Unit::Times => "배",
+        Unit::Won => tr!("억원", "₩B"),
+        Unit::Times => tr!("배", "x"),
         Unit::Percent => "%",
     }
 }
@@ -85,6 +101,7 @@ pub fn unit(metric: Metric) -> &'static str {
 /// How much one of that unit is.
 fn size(metric: Metric) -> f64 {
     match metric.unit() {
+        Unit::Won if is_english() => BILLION as f64,
         Unit::Won => HUNDRED_MILLION as f64,
         Unit::Times => 1.0,
         Unit::Percent => 0.01,
@@ -99,12 +116,21 @@ pub fn typed(metric: Metric, value: Option<f64>) -> String {
 
 /// What somebody has typed. It may have another unit: `1.5조` is as good as `15,000`.
 pub fn parse(metric: Metric, text: &str) -> Option<f64> {
-    let is_space = |c: char| matches!(c, ',' | ' ' | '+' | '원' | '배' | '%');
+    let is_space = |c: char| matches!(c, ',' | ' ' | '+' | '원' | '₩' | '배' | '%');
     let text: String = text.chars().filter(|c| !is_space(*c)).collect();
     let text = text.replace(super::MINUS, "-");
     let number = |text: &str| text.parse::<f64>().ok().filter(|v| v.is_finite());
     if metric.unit() != Unit::Won {
-        return Some(number(&text)? * size(metric));
+        let text = text.strip_suffix(['x', 'X']).unwrap_or(&text);
+        return Some(number(text)? * size(metric));
+    }
+    if is_english() {
+        let units = [('T', TRILLION), ('B', BILLION), ('M', 1_000_000)];
+        let text = text.to_ascii_uppercase();
+        let found = units
+            .into_iter()
+            .find_map(|(name, unit)| Some(number(text.strip_suffix(name)?)? * unit as f64));
+        return found.or_else(|| Some(number(&text)? * size(metric)));
     }
     // `1조2300억`, where each part may be missing.
     let (trillions, rest) = match text.split_once('조') {
@@ -162,6 +188,25 @@ mod tests {
         };
         assert_eq!(range(Metric::DividendYield, between), "3%–10%");
         assert_eq!(range(Metric::Roe, Range::default()), "제한 없음");
+    }
+
+    #[test]
+    fn english_limits_are_in_billions() {
+        vs_core::speak_here(vs_core::Language::English);
+        let worth = Metric::MarketCap;
+        assert_eq!(value(worth, Some(1.2345e12)), "₩1.23T");
+        assert_eq!(range(worth, Range::from(1.2345e12)), "≥ ₩1.2345T");
+        assert_eq!(range(Metric::Per, Range::up_to(12.5)), "≤ 12.5x");
+        for (text, wanted) in [("500", 5e11), ("₩1.5t", 1.5e12), ("300M", 3e8)] {
+            assert_eq!(parse(worth, text), Some(wanted), "{text}");
+        }
+        assert_eq!(parse(Metric::Per, "15x"), Some(15.0));
+        for metric in Metric::ALL {
+            for stop in metric.stops() {
+                let read = parse(metric, &typed(metric, Some(*stop))).unwrap();
+                assert!((read - stop).abs() <= stop.abs() * 1e-9, "{metric:?}");
+            }
+        }
     }
 
     #[test]

@@ -141,7 +141,7 @@ fn it_starts_with_what_was_chosen() {
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let engine = Box::new(Engine::new(World::Sample));
-        let mut app = App::new(&cc, engine, folder.0.clone(), true);
+        let mut app = App::new(&cc, engine, folder.0.clone(), true, Default::default());
         for frame in 0..3 {
             let window = Rect::from_min_size(Pos2::ZERO, crate::LEAST.into());
             let input = RawInput {

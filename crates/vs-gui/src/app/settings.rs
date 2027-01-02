@@ -6,8 +6,8 @@ use eframe::egui::{
     pos2, text_edit::TextEditState, vec2,
 };
 use vs_core::{
-    AiSettings, AiTool, Command, Currency, Limits, Link, Origin, Secret, Source, Store, Tone,
-    TradeMode,
+    AiSettings, AiTool, Command, Currency, Language, Limits, Link, Origin, Secret, Source, Store,
+    Tone, TradeMode, tr,
 };
 
 use super::{Act, Cx, Dialog, Page, ai, trade};
@@ -96,6 +96,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
         ui.add_space(SECTION);
         page::columns(ui, grid, [1, 1, 1], |[first, second, third]| {
             screen(first, cx);
+            language(first, cx);
             assistant(first, cx);
             dart(second, cx, state);
             sec(second, cx, state);
@@ -394,6 +395,32 @@ fn screen(ui: &mut Ui, cx: &mut Cx) {
         }
         let text = "시스템 설정은 Windows에서 고른 모드를 따라 바뀝니다.";
         text::paragraph(ui, text, 14.0, theme::muted());
+    });
+}
+
+/// The language comes with the next start, as the engine has already said much in this one. So
+/// that is said in the language that was chosen.
+fn language(ui: &mut Ui, cx: &mut Cx) {
+    section(ui, [tr!("언어", "Language"), ""], None, |ui| {
+        let mut choices = cx.choices.clone();
+        let ways = [
+            Choice::new(Language::Korean, "한국어"),
+            Choice::new(Language::English, "English"),
+        ];
+        if segmented(ui, &mut choices.language, &ways, 40.0).changed() {
+            cx.act(Act::Arrange(choices.clone()));
+        }
+        if choices.language == vs_core::language() {
+            return;
+        }
+        let (text, button) = match choices.language {
+            Language::Korean => ("앱을 다시 시작하면 한국어로 바뀝니다.", "다시 시작"),
+            Language::English => ("The app will be in English after a restart.", "Restart"),
+        };
+        text::paragraph(ui, text, 14.0, theme::muted());
+        if Button::new(button).width(110.0).show(ui).clicked() {
+            cx.act(Act::Restart);
+        }
     });
 }
 

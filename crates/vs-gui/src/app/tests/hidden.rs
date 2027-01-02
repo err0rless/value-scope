@@ -592,6 +592,7 @@ fn it_is_hidden_from_the_first_frame_on() {
             Box::new(Engine::new(World::Live)),
             folder.0.clone(),
             true,
+            Default::default(),
         );
         // Nothing on the first page has to be hidden.
         app.page = Page::Account;
