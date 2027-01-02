@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
     Account, Candle, Country, Currency, Filing, FilingKind, Flow, Holding, Level, Money, OrderBook,
@@ -280,11 +281,27 @@ pub fn listings(result: &Value) -> Vec<Listing> {
     items(result).iter().filter_map(read).collect()
 }
 
-/// Symbol, name and whether it is a fund, of all stocks of a market.
-pub fn listed(result: &Value) -> Vec<(Symbol, String, bool)> {
+/// What kind of stock it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Common,
+    /// Stands for shares of a company from abroad.
+    Depositary,
+    /// Preferred shares, warrants and funds, which say nothing about what a company is worth.
+    Other,
+}
+
+/// Symbol, name, whether it is a fund, and its kind, of all stocks of a market.
+pub fn listed(result: &Value) -> Vec<(Symbol, String, bool, Kind)> {
     let read = |v: &Value| {
-        let is_etf = is_fund(v.text("securityType"));
-        Some((symbol(v)?, v.text("name")?.to_owned(), is_etf))
+        let kind = v.text("securityType");
+        let of = match kind {
+            _ if v.flag("isCommonShare") == Some(false) => Kind::Other,
+            Some("DEPOSITARY_RECEIPT") => Kind::Depositary,
+            Some("STOCK" | "FOREIGN_STOCK" | "REIT") => Kind::Common,
+            _ => Kind::Other,
+        };
+        Some((symbol(v)?, v.text("name")?.to_owned(), is_fund(kind), of))
     };
     items(result).iter().filter_map(read).collect()
 }

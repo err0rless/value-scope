@@ -496,6 +496,7 @@ impl Core {
             Command::Open(symbol) => self.open(symbol),
             Command::LoadCandles(symbol, interval) => self.load_candles(symbol, interval),
             Command::Search(text) => self.search(text),
+            Command::LoadScreening => self.list_all(),
             Command::Watch(symbol, is_on) => self.watch(symbol, is_on),
             Command::Refresh => self.refresh(),
             Command::CheckOrder(draft) => self.check(draft),

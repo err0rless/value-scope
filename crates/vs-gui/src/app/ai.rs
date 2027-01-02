@@ -51,6 +51,7 @@ pub(super) fn title(store: &Store, task: &AiTask) -> String {
         AiTask::Briefing => "내 종목 브리핑".into(),
         AiTask::Ask(_, question) => question.clone(),
         AiTask::Rule(..) => "규칙 양식 채우기".into(),
+        AiTask::Screen(wish) => wish.clone(),
     }
 }
 

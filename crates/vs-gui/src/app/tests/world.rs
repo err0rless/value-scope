@@ -547,6 +547,7 @@ pub fn long_answer() -> AiAnswer {
             source("쓰이지 않은 자료", None),
         ],
         rule: None,
+        filter: None,
         at: sample::now() - Duration::minutes(3),
     }
 }
@@ -576,6 +577,7 @@ pub fn endless_answer() -> AiAnswer {
             })
             .collect(),
         rule: None,
+        filter: None,
         at: sample::now() - Duration::days(3),
     }
 }
@@ -597,6 +599,7 @@ pub fn bare_answer() -> AiAnswer {
         }],
         sources: Vec::new(),
         rule: None,
+        filter: None,
         at: sample::now(),
     }
 }

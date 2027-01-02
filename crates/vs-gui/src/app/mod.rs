@@ -318,7 +318,7 @@ impl App {
             AiTask::Briefing => self.page == Page::News && self.news.has_briefing(),
             AiTask::Ask(..) => self.question.as_ref().is_some_and(|q| q.shows(task)),
             // The form takes it over.
-            AiTask::Rule(..) => true,
+            AiTask::Rule(..) | AiTask::Screen(_) => true,
         }
     }
 
@@ -467,7 +467,7 @@ impl App {
                 self.open_question();
                 self.question = self.question.take().map(|q| q.with(task));
             }
-            AiTask::Ask(..) | AiTask::Rule(..) => {}
+            AiTask::Ask(..) | AiTask::Rule(..) | AiTask::Screen(_) => {}
         }
     }
 

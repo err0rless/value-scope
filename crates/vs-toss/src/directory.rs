@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use vs_core::{Country, Stock, Symbol};
 
-use crate::wire::Listing;
+use crate::wire::{Kind, Listing};
 
 /// More than anyone reads.
 const MOST: usize = 50;
@@ -20,6 +20,9 @@ pub struct Entry {
     /// The list doesn't have it, so it is asked for afterwards. `None` until then, and empty
     /// if there is none.
     pub english: Option<String>,
+    /// `None` in lists of earlier versions.
+    #[serde(default)]
+    pub kind: Option<Kind>,
 }
 
 impl Entry {
@@ -30,6 +33,7 @@ impl Entry {
             market: stock.market.clone(),
             is_etf: stock.is_etf,
             english: None,
+            kind: None,
         }
     }
 
@@ -66,6 +70,17 @@ impl Directory {
             day: Some(day),
             entries,
         };
+    }
+
+    /// Whether it has to be loaded again.
+    pub fn is_old(&self, today: NaiveDate) -> bool {
+        self.day != Some(today) || self.entries.iter().any(|e| e.kind.is_none())
+    }
+
+    /// The stocks of companies.
+    pub fn companies(&self) -> Vec<Entry> {
+        let is_company = |e: &&Entry| matches!(e.kind, Some(Kind::Common | Kind::Depositary));
+        self.entries.iter().filter(is_company).cloned().collect()
     }
 
     /// Whose English names have to be asked for, American ones first.
@@ -146,6 +161,7 @@ mod tests {
             market: "NASDAQ".into(),
             is_etf,
             english: english.map(Into::into),
+            kind: None,
         }
     }
 

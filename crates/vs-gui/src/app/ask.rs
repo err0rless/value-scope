@@ -304,7 +304,7 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
                 AiTask::Company(_) => Icon::Stock,
                 AiTask::Filing(..) => Icon::Report,
                 AiTask::Briefing => Icon::News,
-                AiTask::Ask(..) | AiTask::Rule(..) => Icon::Sparkle,
+                AiTask::Ask(..) | AiTask::Rule(..) | AiTask::Screen(_) => Icon::Sparkle,
             };
             if row(ui, job.id, icon, &name, room, end).clicked() {
                 match &job.task {
@@ -325,7 +325,8 @@ fn recent(store: &Store) -> Vec<&AiJob> {
     let mut recent: Vec<&AiJob> = Vec::new();
     for job in &store.ai_jobs {
         let is_known = recent.iter().any(|known| known.task == job.task);
-        let is_gone = job.state == AiState::Canceled || matches!(job.task, AiTask::Rule(..));
+        let is_gone = job.state == AiState::Canceled
+            || matches!(job.task, AiTask::Rule(..) | AiTask::Screen(_));
         if !is_known && !is_gone && recent.len() < MOST {
             recent.push(job);
         }

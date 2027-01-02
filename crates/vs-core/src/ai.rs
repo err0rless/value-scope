@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{RuleDraft, Symbol, Time};
+use crate::{Filter, RuleDraft, Symbol, Time};
 
 /// The official command-line tools, with the sign-in the user already has there. That may
 /// be a subscription. The app never sees it.
@@ -154,6 +154,8 @@ pub enum AiTask {
     Ask(Option<Symbol>, String),
     /// Turns a sentence into a rule. The user checks it in the form and creates it there.
     Rule(Symbol, String),
+    /// Turns a sentence into conditions to find stocks by. The user sees and changes them.
+    Screen(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +192,9 @@ pub struct AiAnswer {
     pub sources: Vec<AiSource>,
     /// For [`AiTask::Rule`]. Nothing happens until the user creates it.
     pub rule: Option<RuleDraft>,
+    /// For [`AiTask::Screen`]. The summary tells what couldn't be turned into one.
+    #[serde(default)]
+    pub filter: Option<Filter>,
     pub at: Time,
 }
 

@@ -7,8 +7,8 @@ use chrono::{Datelike, Days, NaiveDate};
 use rust_decimal::Decimal;
 use vs_core::{
     Candle, Country, Currency, Event, Filing, INDICATORS, Indicator, IndicatorKind, Interval,
-    MarketHours, Notable, OrderBook, Origin, Quote, Reason, ReasonKind, Stock, Symbol, Time,
-    sample,
+    Listed, MarketHours, Notable, OrderBook, Origin, Quote, Reason, ReasonKind, Stock, Symbol,
+    Time, sample,
 };
 
 use super::look::{calendar_call, rate_call};
@@ -20,7 +20,7 @@ use crate::hours::{Calendar, trading_date};
 use crate::limiter::Group;
 use crate::paper::Offer;
 use crate::ticks::Scale;
-use crate::wire::{self, Fields, Listing, Price, Ranked, Rate, seoul};
+use crate::wire::{self, Fields, Kind, Listing, Price, Ranked, Rate, seoul};
 
 const DIRECTORY: &str = "stocks.json";
 /// What a request for several stocks takes.
@@ -143,6 +143,10 @@ pub struct Market {
     /// When the years before were asked for.
     deep: HashMap<&'static str, NaiveDate>,
     directory: Directory,
+    /// When all stocks were last told with their prices, or asked for.
+    told_all: Option<Instant>,
+    /// The list of stocks is missing, and somebody wants all of them.
+    is_list_awaited: bool,
     /// What was searched for before the list of stocks was there.
     wanted: Option<String>,
     /// The samples and the prices that they stay close to.
@@ -732,6 +736,68 @@ impl Core {
             market.directory.find(&text)
         };
         self.tell(Event::Found(text, found));
+    }
+
+    /// All stocks of companies with their prices and numbers of shares, for the research.
+    pub(super) fn list_all(&mut self) {
+        /// Seconds in which nothing is asked for again.
+        const PAUSE: u32 = 60;
+        if self.is_sample {
+            return self.tell(Event::Screening(sample::screening()));
+        }
+        let pause = self.setup.pace.second * PAUSE;
+        if self.market.told_all.is_some_and(|at| at.elapsed() < pause) {
+            return;
+        }
+        let companies = self.market.directory.companies();
+        if self.phase != Phase::Up || companies.is_empty() {
+            self.market.is_list_awaited = true;
+            return self.hurry(&[Task::Stocks]);
+        }
+        self.market.told_all = Some(Instant::now());
+        let rate = self.usd_krw();
+        self.work(
+            move |client| {
+                let symbols: Vec<Symbol> = companies.iter().map(|e| e.symbol.clone()).collect();
+                let (mut prices, mut unknown) = (Vec::new(), Vec::new());
+                let mut shares = HashMap::new();
+                for part in symbols.chunks(MOST) {
+                    read_prices(client, part, &mut prices, &mut unknown)?;
+                    let call = Call::get(Group::Stock, "/api/v1/stocks");
+                    let result = client.read(&call.with("symbols", joined(part)))?;
+                    let found = wire::listings(&result)
+                        .into_iter()
+                        .filter(|l| !l.is_delisted);
+                    shares.extend(found.map(|l| (l.stock.symbol, l.stock.shares_outstanding)));
+                }
+                let mut prices: HashMap<Symbol, Decimal> =
+                    prices.into_iter().map(|p| (p.symbol, p.price)).collect();
+                let listed = companies.into_iter().filter_map(|entry| {
+                    Some(Listed {
+                        price: prices.remove(&entry.symbol)?,
+                        shares: shares.remove(&entry.symbol)?,
+                        is_depositary: entry.kind == Some(Kind::Depositary),
+                        symbol: entry.symbol,
+                        name: entry.name,
+                        market: entry.market,
+                    })
+                });
+                Ok(listed.collect())
+            },
+            move |core, result: Result<Vec<Listed>, Failure>| match result {
+                Ok(listed) => core.tell(Event::Listed(listed, rate)),
+                Err(failure) => {
+                    core.market.told_all = None;
+                    core.problem("종목의 시세를 모두 받지 못함", &failure.text());
+                }
+            },
+        );
+    }
+
+    fn list_awaited(&mut self) {
+        if std::mem::take(&mut self.market.is_list_awaited) {
+            self.list_all();
+        }
     }
 
     pub(super) fn set_directory(&mut self, stocks: &[Stock]) {
@@ -1348,8 +1414,9 @@ impl Core {
             "NASDAQ", "NYSE", "AMEX", "US_ETC", "KOSPI", "KOSDAQ", "KR_ETC",
         ];
         let today = self.now().date_naive();
-        if self.market.directory.day == Some(today) {
-            return self.settle(Task::Stocks);
+        if !self.market.directory.is_old(today) {
+            self.settle(Task::Stocks);
+            return self.list_awaited();
         }
         self.ask(
             Task::Stocks,
@@ -1359,12 +1426,13 @@ impl Core {
                     let call = Call::get(Group::StockAll, "/api/v1/stocks/all");
                     let result = client.read(&call.with("market", market))?;
                     let listed = wire::listed(&result).into_iter();
-                    entries.extend(listed.map(|(symbol, name, is_etf)| Entry {
+                    entries.extend(listed.map(|(symbol, name, is_etf, kind)| Entry {
                         symbol,
                         name,
                         market: market.into(),
                         is_etf,
                         english: None,
+                        kind: Some(kind),
                     }));
                 }
                 Ok(entries)
@@ -1380,6 +1448,7 @@ impl Core {
                     core.search(text);
                 }
                 core.hurry(&[Task::English]);
+                core.list_awaited();
             },
         );
     }

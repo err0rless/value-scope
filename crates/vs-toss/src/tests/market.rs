@@ -248,6 +248,36 @@ fn stocks_are_found_by_code_and_by_both_names() {
 }
 
 #[test]
+fn all_companies_are_told_with_prices_and_shares() {
+    let screen = Screen::connected();
+    screen.send(Command::LoadScreening);
+    let listed = |s: &crate::tests::screen::Seen| {
+        s.log.iter().find_map(|e| match e {
+            Event::Listed(all, rate) => Some((all.clone(), *rate)),
+            _ => None,
+        })
+    };
+    screen.wait("all stocks", |s| listed(s).is_some());
+    let (all, rate) = listed(&screen.seen()).unwrap();
+    assert!(rate.is_some());
+    let find = |text: &str| all.iter().find(|l| l.symbol == symbol(text));
+    for text in ["AAPL", "005930"] {
+        let stock = find(text).unwrap();
+        assert!(
+            stock.price > Decimal::ZERO && stock.shares.is_some(),
+            "{text}"
+        );
+    }
+    // A fund has no earnings.
+    assert!(find("SPY").is_none());
+    // Nobody needs them again within a minute.
+    let count = asked(&screen, "/api/v1/stocks/all").len();
+    screen.send(Command::LoadScreening);
+    screen.rest();
+    assert_eq!(asked(&screen, "/api/v1/stocks/all").len(), count);
+}
+
+#[test]
 fn a_stock_that_nobody_knows_doesnt_stop_the_others() {
     let screen = Screen::connected();
     screen.send(Command::Watch(symbol("NOPE"), true));

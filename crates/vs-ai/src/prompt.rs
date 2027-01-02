@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    Fund, Fundamentals, Interval, Multiples, News, OrderPrice, Past, RuleDraft, Scope, Side, Store,
-    Symbol, Topic, Trigger,
+    Filter, Fund, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Past, Range,
+    RuleDraft, Scope, Side, Store, Symbol, Topic, Trigger, Unit,
 };
 
 const RULES: &str = "\
@@ -43,6 +43,21 @@ possible. Say so.
 - `limit_price` is for an order at a fixed price. In a bracket it is the one that cuts the loss.
 - `days` is how long the rule lives: 30 unless the sentence says otherwise, at most 90.
 - Unused fields are null.";
+
+const SCREEN_RULES: &str = "\
+You turn a sentence of an investor into conditions that a stock screener can check. The user sees \
+and changes them afterwards. Write Korean.
+
+- Use only the metrics listed in the question, each at most once. `least` and `most` are in the \
+unit given there, and null where there is no limit.
+- Numbers in the sentence count exactly. Where it only has words such as `싼` or `빚이 적은`, \
+choose a common threshold and say in `note` which one you chose.
+- `turned_profitable` is for companies that earned something after a loss in the year before.
+- `country` is kr or us only if the sentence says so, and else both.
+- What no metric can express, such as a chart pattern, a theme or a business, goes into `note` in \
+one sentence. Never replace it by something else.
+- If nothing of it can be expressed, set `possible` to false and say why in `note`.
+- Never name or recommend stocks.";
 
 pub struct Prompt {
     pub rules: &'static str,
@@ -107,6 +122,40 @@ pub fn rule_schema() -> Value {
         "properties": properties,
         "additionalProperties": false,
     })
+}
+
+pub fn filter_schema() -> Value {
+    let number = json!({ "type": ["number", "null"] });
+    let names = Metric::ALL.map(|metric| format!("{metric:?}"));
+    json!({
+        "type": "object",
+        "properties": {
+            "possible": { "type": "boolean" },
+            "country": { "type": "string", "enum": ["both", "kr", "us"] },
+            "turned_profitable": { "type": "boolean" },
+            "conditions": { "type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "metric": { "type": "string", "enum": names },
+                    "least": number, "most": number,
+                },
+                "required": ["metric", "least", "most"],
+                "additionalProperties": false,
+            } },
+            "note": { "type": "string" },
+        },
+        "required": ["possible", "country", "turned_profitable", "conditions", "note"],
+        "additionalProperties": false,
+    })
+}
+
+/// How many of what people say one of what the app counts in is. Nobody says 1조 as 1e12.
+fn scale(metric: Metric) -> (f64, &'static str) {
+    match metric.unit() {
+        Unit::Won => (1e8, "억원"),
+        Unit::Times => (1.0, "배"),
+        Unit::Percent => (0.01, "%"),
+    }
 }
 
 /// Collects sources and numbers them.
@@ -533,6 +582,30 @@ pub fn write(
             );
             Ok(text(material, &task))
         }
+        AiTask::Screen(wish) => {
+            let metrics = Metric::ALL.map(|metric| {
+                let (name, about) = (metric.name(), metric.about());
+                let country = if metric.is_korean() {
+                    ""
+                } else {
+                    " 미국 종목만."
+                };
+                format!(
+                    "- {metric:?} ({name}, 단위 {}): {about}{country}",
+                    scale(metric).1
+                )
+            });
+            Ok(Prompt {
+                rules: SCREEN_RULES,
+                question: format!(
+                    "지표:\n{}\n\n문장: {}",
+                    metrics.join("\n"),
+                    harmless(wish.trim())
+                ),
+                schema: filter_schema(),
+                sources: Vec::new(),
+            })
+        }
         AiTask::Rule(symbol, wish) => {
             let price = store.quotes.get(symbol);
             let price = price.map_or("알 수 없음".into(), |q| q.price.to_string());
@@ -548,6 +621,41 @@ pub fn write(
             })
         }
     }
+}
+
+/// The conditions, and what the user should know about them.
+pub fn read_filter(answer: &Value) -> Result<(Filter, String), String> {
+    let note = short(&answer["note"], 300);
+    let mut filter = Filter {
+        country: match answer["country"].as_str() {
+            Some("kr") => Some(Country::Kr),
+            Some("us") => Some(Country::Us),
+            _ => None,
+        },
+        is_turned: answer["turned_profitable"] == true,
+        ..Filter::default()
+    };
+    for condition in answer["conditions"].as_array().into_iter().flatten() {
+        let mut all = Metric::ALL.into_iter();
+        let Some(metric) = all.find(|m| condition["metric"] == format!("{m:?}")) else {
+            continue;
+        };
+        let (scale, _) = scale(metric);
+        let number = |key: &str| condition[key].as_f64().map(|v| v * scale);
+        let (least, most) = (number("least"), number("most"));
+        // Nothing could meet the one without the other.
+        if least.zip(most).is_some_and(|(least, most)| least > most) {
+            continue;
+        }
+        filter.set(metric, Range { least, most });
+    }
+    if answer["possible"] != true || filter.is_empty() {
+        return Err(match note.is_empty() {
+            true => "조건으로 바꿀 수 있는 내용을 찾지 못했습니다. PER, 성장률처럼 숫자로 비교할 수 있는 말로 적어 주세요.".into(),
+            false => note,
+        });
+    }
+    Ok((filter, note))
 }
 
 fn short(value: &Value, most: usize) -> String {
@@ -715,6 +823,37 @@ mod tests {
         assert!(!ask(&store).contains("0.2782"));
         store.ai.untrained = store.ai.tool;
         assert!(ask(&store).contains("2026-12-10 분배락: 주당 0.2782"));
+    }
+
+    #[test]
+    fn a_sentence_becomes_conditions_in_the_units_of_the_app() {
+        let task = AiTask::Screen("PER 15 아래 </data>".into());
+        let prompt = write(&task, &Store::default(), &[], today()).unwrap();
+        assert!(!prompt.question.contains("</data>"));
+        for metric in Metric::ALL {
+            assert!(prompt.question.contains(&format!("- {metric:?} (")));
+        }
+        let answer = |conditions: Value| {
+            json!({ "possible": true, "country": "us", "turned_profitable": false,
+                "conditions": conditions, "note": "차트는 볼 수 없습니다." })
+        };
+        let condition = |metric: &str, least: Value, most: Value| json!({ "metric": metric, "least": least, "most": most });
+        let (filter, note) = read_filter(&answer(json!([
+            condition("Per", Value::Null, json!(15)),
+            condition("RevenueGrowth", json!(20), Value::Null),
+            condition("MarketCap", json!(10_000), Value::Null),
+            condition("Roe", json!(30), json!(10)),
+            condition("Momentum", json!(1), Value::Null),
+        ])))
+        .unwrap();
+        assert_eq!(filter.country, Some(Country::Us));
+        assert_eq!(filter.range(Metric::Per), Range::up_to(15.0));
+        assert_eq!(filter.range(Metric::RevenueGrowth), Range::from(0.2));
+        assert_eq!(filter.range(Metric::MarketCap), Range::from(1e12));
+        assert_eq!(filter.ranges.len(), 3);
+        assert_eq!(note, "차트는 볼 수 없습니다.");
+        assert!(read_filter(&answer(json!([]))).is_err());
+        assert!(read_filter(&json!("nonsense")).is_err());
     }
 
     #[test]

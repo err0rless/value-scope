@@ -35,6 +35,9 @@ pub enum Command {
     Open(Symbol),
     LoadCandles(Symbol, Interval),
     Search(String),
+    /// The figures of all stocks, to find some by conditions. Asking again renews the prices.
+    /// Answered with [`Event::Screening`], more than once.
+    LoadScreening,
     Watch(Symbol, bool),
     Refresh,
 
@@ -130,6 +133,9 @@ pub enum Event {
     Notable(Vec<Notable>),
     Found(String, Vec<Stock>),
     Watched(Vec<Symbol>),
+    /// All stocks that can be bought, and how many won a dollar is. For the research alone.
+    Listed(Vec<Listed>, Option<Decimal>),
+    Screening(Screening),
 
     Ticket(Box<Ticket>),
     RuleTicket(Box<RuleTicket>),

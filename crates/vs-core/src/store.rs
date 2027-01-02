@@ -29,6 +29,7 @@ pub struct Store {
     pub notable: Vec<Notable>,
     pub found: Option<(String, Vec<Stock>)>,
     pub watched: Vec<Symbol>,
+    pub screening: Screening,
     pub orders: Vec<Order>,
     pub rules: Vec<Rule>,
     /// What goes on in accounts that aren't on screen.
@@ -113,6 +114,8 @@ impl Store {
             Event::Notable(notable) => self.notable = notable,
             Event::Found(text, stocks) => self.found = Some((text, stocks)),
             Event::Watched(symbols) => self.watched = symbols,
+            Event::Listed(..) => {}
+            Event::Screening(screening) => self.screening = screening,
             Event::Orders(orders) => self.orders = orders,
             Event::Rules(rules) => self.rules = rules,
             Event::Elsewhere(elsewhere) => self.elsewhere = elsewhere,

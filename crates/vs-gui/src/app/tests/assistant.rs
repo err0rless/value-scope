@@ -423,6 +423,7 @@ fn a_rule_that_is_being_confirmed_stays_as_it_is() {
         asked: crate::now(),
         state: AiState::Done(Box::new(AiAnswer {
             rule: Some(other.clone()),
+            filter: None,
             ..world::long_answer()
         })),
     }));

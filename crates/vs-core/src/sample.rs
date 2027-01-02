@@ -518,6 +518,99 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
     })
 }
 
+/// Made-up companies next to the stocks of the samples, as many as it takes to have to choose.
+pub fn screening() -> Screening {
+    const MADE_UP: u32 = 1200;
+    let known = stocks();
+    let mut rows: Vec<Row> = known
+        .iter()
+        .filter_map(|stock| screened(stock, quote(&stock.symbol)?.price))
+        .collect();
+    for i in 0..MADE_UP {
+        let mut random = Random::of(&format!("company {i}"));
+        let is_korean = i % 3 == 0;
+        let letter = |n: u32| char::from(b'A' + (n % 26) as u8);
+        let code = match is_korean {
+            true => format!("{:06}", 900_000 + i),
+            false => format!("Q{}{}{}", letter(i / 676), letter(i / 26), letter(i)),
+        };
+        let (market, price) = match is_korean {
+            true => ("KOSDAQ", number(1000.0 + random.next() * 90_000.0, 0)),
+            false => ("NASDAQ", number(4.0 + random.next() * 300.0, 2)),
+        };
+        let mut values = Values::default();
+        let is_loss = random.next() < 0.25;
+        for metric in Metric::ALL {
+            // Most are in the middle, and some far away.
+            let stops = metric.stops();
+            let at = (random.next() + random.next()) / 2.0 * (stops.len() - 1) as f64;
+            let (low, part) = (stops[at as usize], at.fract());
+            let high = stops[(at as usize + 1).min(stops.len() - 1)];
+            let value = low + (high - low) * part;
+            let is_known = random.next() > 0.04
+                && !(is_loss && matches!(metric, Metric::Per | Metric::IncomeGrowth))
+                && (metric.is_korean() || !is_korean);
+            values.set(metric, is_known.then_some(value));
+        }
+        rows.push(Row {
+            symbol: Symbol::new(code),
+            name: format!("예시 기업 {}", i + 1),
+            market: market.into(),
+            price,
+            values,
+            is_turned: !is_loss && random.next() < 0.05,
+            as_of: NaiveDate::from_ymd_opt(2026, 9, 30),
+        });
+    }
+    Screening {
+        state: ScreenState::Ready,
+        rows: rows.into(),
+        notes: Vec::new(),
+        origin: Origin::Sample,
+    }
+}
+
+/// With the figures that the page of the stock shows, too.
+fn screened(stock: &Stock, price: Decimal) -> Option<Row> {
+    const WON: f64 = 1390.0;
+    let f = fundamentals(&stock.symbol)?;
+    let float = |v: Option<Decimal>| v.and_then(|v| v.to_f64());
+    let is_korean = stock.symbol.country() == Country::Kr;
+    let rate = if is_korean { 1.0 } else { WON };
+    let mut random = Random::of(&format!("{}screen", stock.symbol));
+    let mut values = Values::default();
+    for metric in Metric::ALL {
+        let value = match metric {
+            Metric::MarketCap => float(f.market_cap).map(|cap| cap * rate),
+            Metric::Per => float(f.per),
+            Metric::Pbr => float(f.pbr),
+            Metric::Psr => float(f.psr),
+            Metric::EvEbitda => float(f.ev_ebitda),
+            Metric::DividendYield => float(f.dividend_yield),
+            Metric::CashYield => float(f.latest.free_cash_flow)
+                .zip(float(f.market_cap))
+                .map(|(cash, cap)| cash / cap),
+            Metric::Roe => float(f.roe),
+            Metric::OperatingMargin => float(f.operating_margin),
+            Metric::RevenueGrowth => float(f.revenue_growth),
+            Metric::IncomeGrowth => Some(random.swing() * 0.5),
+            Metric::LongGrowth => Some(random.swing() * 0.2 + 0.06),
+            Metric::DebtRatio => float(f.debt_ratio),
+            Metric::CurrentRatio => float(f.current_ratio),
+        };
+        values.set(metric, value.filter(|_| metric.is_korean() || !is_korean));
+    }
+    Some(Row {
+        symbol: stock.symbol.clone(),
+        name: stock.name.clone(),
+        market: stock.market.clone(),
+        price,
+        values,
+        is_turned: false,
+        as_of: f.as_of,
+    })
+}
+
 pub fn filings(symbol: &Symbol) -> Vec<Filing> {
     let today = now().date_naive();
     let is_kr = symbol.country() == Country::Kr;
@@ -833,6 +926,7 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
             },
         ],
         rule,
+        filter: matches!(task, AiTask::Screen(_)).then(|| Preset::Cheap.filter()),
         at: now(),
     }
 }
@@ -1127,6 +1221,7 @@ impl Service for SampleService {
                     .collect();
                 inner.events.push(Event::Found(text, found));
             }
+            Command::LoadScreening => inner.events.push(Event::Screening(screening())),
             Command::Watch(symbol, is_on) => {
                 inner.watched.retain(|s| *s != symbol);
                 if is_on {

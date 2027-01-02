@@ -439,6 +439,21 @@ fn finish(
             sections: Vec::new(),
             sources: Vec::new(),
             rule: Some(rule),
+            filter: None,
+            at,
+        });
+    }
+    if let AiTask::Screen(_) = task {
+        let (filter, summary) = prompt::read_filter(answer).map_err(Trouble::Failed)?;
+        return Ok(AiAnswer {
+            tool,
+            model: None,
+            effort: None,
+            summary,
+            sections: Vec::new(),
+            sources: Vec::new(),
+            rule: None,
+            filter: Some(filter),
             at,
         });
     }
@@ -453,6 +468,7 @@ fn finish(
         sections,
         sources: prompt.sources,
         rule: None,
+        filter: None,
         at,
     })
 }
@@ -489,6 +505,9 @@ mod tests {
             AiTask::Rule(
                 symbol.clone(),
                 "200달러까지 떨어지면 3주 시장가로 사줘".into(),
+            ),
+            AiTask::Screen(
+                "빚 거의 없고 PER 15 밑에 매출 20% 넘게 크는 미국 회사, 차트 예쁜 걸로".into(),
             ),
             AiTask::Rule(symbol, "많이 떨어지면 적당히 사줘".into()),
         ];
