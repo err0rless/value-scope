@@ -219,7 +219,7 @@ fn multiple(a: Option<Decimal>, b: Option<Decimal>) -> Option<Decimal> {
 /// The broker knows the shares of one class, today. The company reports all classes, as of
 /// its last report. So more at the broker means a split since then, and fewer means that
 /// there are other classes.
-fn shares(broker: Option<Decimal>, company: Option<Decimal>) -> Option<Decimal> {
+pub fn shares(broker: Option<Decimal>, company: Option<Decimal>) -> Option<Decimal> {
     let broker = broker.filter(|v| *v > Decimal::ZERO);
     let company = company.filter(|v| *v > Decimal::ZERO);
     match (broker, company) {

@@ -13,7 +13,7 @@
 
 The screen sends a `Command` with `Service::send` and picks up `Event`s with `Service::poll` once per frame. Both return at once. `Store::apply` keeps what an event says, and the screen only draws the store. Tickets and messages come back from `apply`, as they are for the screen itself.
 
-`vs-data` and `vs-toss` don't know each other. `vs-data` learns names, prices and holdings because the engine shows it the events of the broker.
+`vs-data` and `vs-toss` don't know each other. `vs-data` learns names, prices and holdings because the engine shows it the events of the broker. The search by conditions works the same way: `Command::LoadScreening` goes to the broker, which answers with `Event::Listed` for the research, and that answers with `Event::Screening` for the screen.
 
 The engine runs on its own threads and wakes the window with a callback when there are events. The screen never waits for the network, and a slow source never holds up another.
 

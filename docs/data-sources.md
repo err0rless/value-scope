@@ -46,6 +46,18 @@ done
 - A depositary share may stand for several shares. The ratio comes from the annual report, or from `RECEIPTS` where only its text tells. Without it there is no market value and nothing per share.
 - Most of them file figures for machines once a year only, so their ratios use the last business year. Shell and Arm also file quarters.
 
+## Figures of all companies
+
+`census.rs` collects what the search by conditions needs, once a day and only after somebody has opened it. The broker tells all stocks with prices and shares (`Event::Listed`, 200 at a time, at most once a minute), and each new price is put on the figures that are kept. Figures of yesterday show at once while new ones are on the way.
+
+- **America** (`sec/all.rs`): a frame of the SEC holds one figure of everybody for one period. About 290 of them take a minute, three at a time and never more than ten a second. They go through the same `Book` as the figures of a single company, so the rules are the same, with these differences: frames have no sums since new year, so cash flow and depreciation are those of the last business year. Dividends are what a share got in four quarters. Only figures in dollars are asked for, so many companies from abroad are missing.
+- **Korea** (`dart/all.rs`): a request to `fnlttMultiAcnt` holds the main lines of a hundred companies. About 190 of them take half a minute. These lines lack debt, cash, cash flow, depreciation and dividends, so `Metric::is_korean` is false for what needs them. They also count what belongs to other shareholders of subsidiaries, which makes holding companies look cheap. So the owners' part is asked for once per report for each company worth 300 billion won or more, and the part since new year is applied to the twelve months. For smaller ones a note says so.
+- Growth compares the last twelve months with the ones before, while the page of a stock compares business years.
+- A value that can't be right is unknown: a company that tells more than six times the shares of the broker, or a PER below 0.5. A company that tells no number of shares gets the sum of its classes, which is how Berkshire works.
+- Raise the number in `AMERICAN`, `KOREAN` or `OWNED` when more is made of the reports, or what is kept lacks it for a day.
+
+To check everything without the broker: `VS_SEC_CONTACT=… VS_DART_KEY=… VS_STOCKS="KO=70" cargo test -p vs-data real_census -- --ignored --nocapture`.
+
 ## Indicators
 
 - `INDICATORS` in `vs-core` lists all of them. Each one names its source and the day or month it is about.

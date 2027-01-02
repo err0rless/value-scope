@@ -114,6 +114,53 @@ fn forget_old_funds(dir: &Path) {
     }
 }
 
+/// `BRK.B` and `BRK-B`
+pub fn plain(ticker: &str) -> String {
+    ticker.replace(['.', '/'], "-")
+}
+
+/// The numbers at the SEC by plain tickers. It only gives the list to those who say how to
+/// reach them.
+pub fn american_companies(
+    http: &Http,
+    contact: &str,
+    cache: &Cache,
+) -> Result<HashMap<String, u32>, String> {
+    const NAME: &str = "sec-companies";
+    if let Some(list) = cache.get(NAME, LISTS_LAST) {
+        return Ok(list);
+    }
+    if contact.is_empty() {
+        return Err(NO_CIK.into());
+    }
+    let url = "https://www.sec.gov/files/company_tickers.json";
+    let bytes = http.get(url, &agent(contact));
+    let bytes = bytes.map_err(|f| trouble("SEC", &f))?;
+    let list: HashMap<String, Listed> =
+        serde_json::from_slice(&bytes).map_err(|_| trouble("SEC", &Failure::Malformed))?;
+    let list = list.into_values().map(|c| (plain(&c.ticker), c.cik_str));
+    let list: HashMap<String, u32> = list.collect();
+    cache.put(NAME, &list);
+    Ok(list)
+}
+
+/// The numbers at DART by the codes of stocks.
+pub fn korean_companies(dart: &Dart, cache: &Cache) -> Result<HashMap<String, String>, Trouble> {
+    const NAME: &str = "dart-companies";
+    if let Some(list) = cache.get(NAME, LISTS_LAST) {
+        return Ok(list);
+    }
+    let list = dart.companies()?;
+    cache.put(NAME, &list);
+    Ok(list)
+}
+
+/// What the user told about reaching them, for the SEC alone.
+pub fn sec_contact(dir: &Path) -> String {
+    let kept: Option<Kept> = read(&dir.join("research.json"));
+    kept.unwrap_or_default().sec_contact
+}
+
 struct Desk<'a> {
     emit: &'a Emit,
     http: Http,
@@ -155,7 +202,7 @@ fn is_whole(found: &Result<Statements, String>) -> bool {
     found.as_ref().is_ok_and(|s| !s.is_behind)
 }
 
-fn trouble(source: &str, failure: &Failure) -> String {
+pub fn trouble(source: &str, failure: &Failure) -> String {
     match failure {
         Failure::Offline => OFFLINE.into(),
         Failure::Status(429 | 403) => {
@@ -423,12 +470,7 @@ impl Desk<'_> {
 
     fn dart_code(&mut self, dart: &Dart, symbol: &Symbol) -> Result<String, Trouble> {
         if self.companies.is_none() {
-            self.companies = self.cache.get("dart-companies", LISTS_LAST);
-        }
-        if self.companies.is_none() {
-            let companies = dart.companies()?;
-            self.cache.put("dart-companies", &companies);
-            self.companies = Some(companies);
+            self.companies = Some(korean_companies(dart, &self.cache)?);
         }
         let companies = self.companies.iter().flatten();
         let code = |wanted: &str| companies.clone().find(|(stock, _)| *stock == wanted);
@@ -439,36 +481,13 @@ impl Desk<'_> {
     }
 
     fn cik(&self, symbol: &Symbol) -> Result<u32, String> {
-        // `BRK.B` and `BRK-B`
-        let plain = |ticker: &str| ticker.replace(['.', '/'], "-");
         let wanted = plain(symbol.as_str());
         if let Some(cik) = known(&wanted) {
             return Ok(cik);
         }
-        if let Some(listed) = self
-            .cache
-            .get::<HashMap<String, u32>>("sec-companies", LISTS_LAST)
-        {
-            let why = "SEC 목록에 없는 종목입니다. ETF이거나 해외 기업일 수 있습니다.";
-            return listed.get(&wanted).copied().ok_or(why.into());
-        }
-        // The SEC only gives the list to those who say how to reach them.
-        if self.kept.sec_contact.is_empty() {
-            return Err(NO_CIK.into());
-        }
-        let url = "https://www.sec.gov/files/company_tickers.json";
-        let bytes = self.http.get(url, &agent(&self.kept.sec_contact));
-        let bytes = bytes.map_err(|f| trouble("SEC", &f))?;
-        let list: HashMap<String, Listed> =
-            serde_json::from_slice(&bytes).map_err(|_| trouble("SEC", &Failure::Malformed))?;
-        let list: HashMap<String, u32> = list
-            .into_values()
-            .map(|c| (plain(&c.ticker), c.cik_str))
-            .collect();
-        self.cache.put("sec-companies", &list);
-        list.get(&wanted)
-            .copied()
-            .ok_or("SEC 목록에 없는 종목입니다.".into())
+        let listed = american_companies(&self.http, &self.kept.sec_contact, &self.cache)?;
+        let why = "SEC 목록에 없는 종목입니다. ETF이거나 해외 기업일 수 있습니다.";
+        listed.get(&wanted).copied().ok_or(why.into())
     }
 
     fn ask_sec<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {

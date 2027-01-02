@@ -2,6 +2,7 @@
 //!
 //! [`Research`] does all of it in threads of its own and tells the outcome with events.
 
+mod census;
 mod ciks;
 mod company;
 mod dart;
@@ -50,13 +51,17 @@ pub struct Research {
     company: Sender<Input>,
     news: Sender<Input>,
     economy: Sender<Input>,
+    census: Sender<Input>,
 }
 
 impl Research {
     pub fn start(settings: Settings, emit: Emit) -> Self {
+        let cache = company::Cache::new(&settings.dir);
+        let (census, inbox) = channel();
+        let (setup, teller) = (census::Setup::of(&settings), emit.clone());
+        std::thread::spawn(move || census::run(setup, &inbox, &teller));
         let (company, inbox) = channel();
         let teller = emit.clone();
-        let cache = company::Cache::new(&settings.dir);
         std::thread::spawn(move || company::run(settings, &inbox, &teller));
         let (news, inbox) = channel();
         let teller = emit.clone();
@@ -67,6 +72,7 @@ impl Research {
             company,
             news,
             economy,
+            census,
         }
     }
 
@@ -81,6 +87,12 @@ impl Research {
             | Command::SetSecContact(_) => (true, false),
             _ => (false, false),
         };
+        if matches!(
+            command,
+            Command::SaveDartKey(_) | Command::DeleteDartKey | Command::SetSecContact(_)
+        ) {
+            let _ = self.census.send(Input::Command(command.clone()));
+        }
         if *command == Command::Refresh {
             let _ = self.economy.send(Input::Command(Command::Refresh));
         }
@@ -106,6 +118,9 @@ impl Research {
 
     /// Takes what the broker says: names, prices and which stocks count.
     pub fn observe(&self, event: &Event) {
+        if matches!(event, Event::Listed(..)) {
+            let _ = self.census.send(Input::Seen(event.clone()));
+        }
         let (company, news) = match event {
             Event::Stock(_) => (true, true),
             Event::Quote(_) => (true, false),

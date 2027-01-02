@@ -1,6 +1,8 @@
 //! The figures and filings of Korean companies, from OpenDART of the Financial
 //! Supervisory Service.
 
+pub mod all;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 

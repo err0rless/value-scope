@@ -4,12 +4,23 @@
 //! Wikidata, an open list of the S&P 500 and answers of `data.sec.gov`. Tickers move from
 //! one company to another, so whoever uses a number checks the ticker with the SEC.
 
+use std::collections::HashMap;
+
 /// Lines of ticker and number. Classes are written like `BRK-B`.
 const LIST: &str = include_str!("ciks.tsv");
 
 pub fn known(ticker: &str) -> Option<u32> {
-    let mut lines = LIST.lines().filter_map(|line| line.split_once('\t'));
-    lines.find(|(name, _)| *name == ticker)?.1.parse().ok()
+    lines().find(|(name, _)| *name == ticker)?.1.parse().ok()
+}
+
+pub fn all() -> HashMap<&'static str, u32> {
+    lines()
+        .filter_map(|(name, number)| Some((name, number.parse().ok()?)))
+        .collect()
+}
+
+fn lines() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LIST.lines().filter_map(|line| line.split_once('\t'))
 }
 
 #[cfg(test)]
