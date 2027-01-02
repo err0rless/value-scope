@@ -91,13 +91,9 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         .iter()
         .map(|(_, value)| value.map(format::float))
         .collect();
-    let known = values.iter().flatten();
-    let (low, high) = known.fold((0.0f64, 0.0f64), |(low, high), v| {
-        (low.min(*v), high.max(*v))
-    });
-    let range = (high - low).max(f64::MIN_POSITIVE);
-    let y = |v: f64| plot.top() + ((high - v) / range) as f32 * plot.height();
-    let zero = if high > low { y(0.0) } else { plot.bottom() };
+    let [low, high] = ends(&values);
+    let y = |v: f64| plot.top() + ((high - v) / (high - low)) as f32 * plot.height();
+    let zero = y(0.0);
     let width = (slot * 0.62).clamp(3.0, 34.0);
     for (i, value) in values.iter().enumerate() {
         let x = plot.left() + (i as f32 + 0.5) * slot;
@@ -165,6 +161,19 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
     let line = Stroke::new(1.0, theme::thin(0x40));
     let y = ui.painter().round_to_pixel_center(zero);
     ui.painter().hline(plot.x_range(), y, line);
+}
+
+/// The lowest and the highest value of the picture, which has the line in it. If there is nothing
+/// but zeros, all of it is above the line, so that they stay on that.
+fn ends(values: &[Option<f64>]) -> [f64; 2] {
+    let known = values.iter().flatten();
+    let (low, high) = known.fold((0.0f64, 0.0f64), |(low, high), v| {
+        (low.min(*v), high.max(*v))
+    });
+    match high > low {
+        true => [low, high],
+        false => [0.0, 1.0],
+    }
 }
 
 /// Stands on the line. A loss is hollow, and hangs below it.
@@ -250,13 +259,9 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
 /// Columns next to each other, which end at the right edge. A loss hangs below the line, and
 /// the last one counts. What is unknown leaves its place free.
 fn columns(painter: &Painter, plot: Rect, slot: f32, width: f32, values: &[Option<f64>]) {
-    let known = values.iter().flatten();
-    let (low, high) = known.fold((0.0f64, 0.0f64), |(low, high), v| {
-        (low.min(*v), high.max(*v))
-    });
-    let range = (high - low).max(f64::MIN_POSITIVE);
-    let y = |v: f64| plot.top() + ((high - v) / range) as f32 * plot.height();
-    let zero = if high > low { y(0.0) } else { plot.bottom() };
+    let [low, high] = ends(values);
+    let y = |v: f64| plot.top() + ((high - v) / (high - low)) as f32 * plot.height();
+    let zero = y(0.0);
     let last = values.len().saturating_sub(1);
     for (i, value) in values.iter().enumerate() {
         let Some(value) = value else { continue };
@@ -373,4 +378,23 @@ pub fn place_on_scale(ui: &Ui, rect: Rect, share: f32) {
     let share = share.clamp(0.0, 1.0);
     let filled = rect.with_max_x(rect.left() + (rect.width() * share).max(rect.height()));
     painter.rect_filled(filled, round, theme::data().gamma_multiply(0.8));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_at_all_has_no_height() {
+        // The share of the picture that is above a value.
+        let above = |values: &[Option<f64>], value: f64| {
+            let [low, high] = ends(values);
+            (high - value) / (high - low)
+        };
+        assert_eq!(above(&[Some(0.0), None, Some(0.0)], 0.0), 1.0);
+        assert_eq!(above(&[], 0.0), 1.0);
+        assert_eq!(above(&[Some(2.0), Some(4.0)], 4.0), 0.0);
+        assert_eq!(above(&[Some(-2.0), None], 0.0), 0.0);
+        assert_eq!(above(&[Some(-2.0), Some(2.0)], 0.0), 0.5);
+    }
 }
