@@ -50,6 +50,7 @@ pub struct Store {
     pub ai_models: HashMap<AiTool, AiModels>,
     /// Newest first.
     pub ai_jobs: Vec<AiJob>,
+    pub update: Update,
 }
 
 impl Store {
@@ -64,6 +65,7 @@ impl Store {
                 self.ai_links.insert(tool, link);
             }
             Event::AiSettings(settings) => self.ai = settings,
+            Event::Update(update) => self.update = update,
             Event::AiModels(tool, models) => {
                 self.ai_models.insert(tool, models);
             }

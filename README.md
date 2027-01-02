@@ -77,6 +77,10 @@ The app starts without any keys: prices and holdings are samples then, while new
 | `Ctrl+1`, `Ctrl+2`, … | Go to a tab |
 | Side buttons of the mouse | Back and forward |
 
+## Updates
+
+The app looks for a new release on GitHub when it starts and every six hours. **Settings** shows when there is one. It is only downloaded when you click **Update**, and opens after a restart. Version 1.0.0 can't do this yet, so replace that one by hand.
+
 ## Privacy
 
 - Keys are kept in Windows Credential Manager, never in files.

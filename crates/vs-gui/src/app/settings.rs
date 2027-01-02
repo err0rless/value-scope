@@ -3,12 +3,12 @@
 
 use eframe::egui::{
     Align2, Color32, ColorImage, Context, Id, Layout, Rect, RectAlign, Response, Sense,
-    TextureHandle, TextureOptions, Ui, WidgetInfo, WidgetType, pos2, text_edit::TextEditState,
-    vec2,
+    TextureHandle, TextureOptions, Ui, UiBuilder, WidgetInfo, WidgetType, pos2,
+    text_edit::TextEditState, vec2,
 };
 use vs_core::{
     AiSettings, AiTool, Command, Currency, Language, Limits, Link, Origin, Phrase, Secret, Source,
-    Store, Tone, TradeMode, phrase, tr, trf,
+    Store, Tone, TradeMode, Update, phrase, tr, trf,
 };
 
 use super::{Act, Cx, Dialog, Page, ai, is_entered, trade};
@@ -24,7 +24,7 @@ use crate::ui::page::{self, Grid, Note, SECTION, note, point};
 use crate::ui::sheet::{self, Sheet};
 use crate::ui::text;
 use crate::ui::widgets::{
-    Button, Choice, Emphasis, Field, more, segmented, slide_to_confirm, switch,
+    Button, Choice, Emphasis, Field, more, segmented, slide_to_confirm, switch, whole_on_hover,
 };
 
 const TOSS_GUIDE: &str = "https://developers.tossinvest.com";
@@ -34,6 +34,8 @@ const CLAUDE_GUIDE: &str = "https://code.claude.com/docs/en/setup";
 const CLAUDE_PRIVACY: &str = "https://claude.ai/settings/data-privacy-controls";
 const CHATGPT_PRIVACY: &str = "https://chatgpt.com/#settings/DataControls";
 const CODEX_GUIDE: &str = "https://developers.openai.com/codex/cli";
+
+const RELEASES: &str = "https://github.com/err0rless/value-scope/releases/latest";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -92,7 +94,7 @@ fn take_secret(ctx: &Context, id: Id, text: &mut String) -> Secret {
 /// large, and the rest stands below it in three columns.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     page::scroll(ui, "settings", window, 0..3, |ui, grid| {
-        version(ui);
+        version(ui, cx);
         ui.add_space(SECTION);
         page::columns(ui, grid, [2, 1], |[left, right]| {
             broker(left, grid, cx);
@@ -124,14 +126,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
     });
 }
 
-/// The logo, and beside it the name of the app with its version.
-fn version(ui: &mut Ui) {
+/// The logo, and beside it the name of the app with its version and whether there is a newer one.
+fn version(ui: &mut Ui, cx: &mut Cx) {
     const LOGO: f32 = 96.0;
     const GAP: f32 = 22.0;
     const NAME: &str = concat!("ValueScope ", env!("CARGO_PKG_VERSION"));
     let size = vec2(ui.available_width(), LOGO);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, NAME));
+    let has_updates = cx.store.update != Update::Off;
     // Exactly as many pixels as the screen has there, so nothing blurs it.
     let scale = ui.pixels_per_point();
     let pixels = (LOGO * scale).round() as usize;
@@ -140,9 +143,86 @@ fn version(ui: &mut Ui) {
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let logo = logo_of(ui, pixels);
     ui.painter().image(logo.id(), place, whole, Color32::WHITE);
-    let at = pos2(place.right() + GAP, place.center().y);
+    let left = place.right() + GAP;
+    let middle = place.center().y;
+    let at = pos2(left, if has_updates { middle - 20.0 } else { middle });
     let font = theme::semibold(40.0);
     text::paint(ui, at, Align2::LEFT_CENTER, NAME, font, theme::text());
+    if has_updates {
+        let row = Rect::from_min_max(pos2(left, middle + 11.0), rect.max);
+        let layout = Layout::left_to_right(eframe::egui::Align::Center);
+        ui.scope_builder(UiBuilder::new().max_rect(row).layout(layout), |ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            update(ui, cx);
+        });
+    }
+}
+
+/// How this version stands against the newest one, in a line, with what can be done about it.
+fn update(ui: &mut Ui, cx: &mut Cx) {
+    enum Next {
+        Look(&'static str),
+        Install(&'static str),
+        Restart,
+        Wait,
+    }
+    let look = Next::Look(tr!("업데이트 확인"));
+    let (text, next) = match &cx.store.update {
+        Update::Off => return,
+        Update::Unknown => (String::new(), look),
+        Update::Looking => (tr!("새 버전을 확인하는 중").into(), Next::Wait),
+        Update::Newest => (tr!("최신 버전입니다").into(), look),
+        Update::Available(new) => (
+            trf!("{new} 버전이 있습니다"),
+            Next::Install(tr!("업데이트")),
+        ),
+        Update::Loading(new, percent) => (trf!("{new} 버전을 받는 중 · {percent}%"), Next::Wait),
+        Update::Ready(new) => (
+            trf!("{new} 버전을 설치했습니다. 다시 시작하면 바뀝니다."),
+            Next::Restart,
+        ),
+        // The second line is what Windows says.
+        Update::Failed(new, why) => {
+            let again = tr!("다시 시도");
+            let next = match new {
+                Some(_) => Next::Install(again),
+                None => Next::Look(again),
+            };
+            (why.replace('\n', " "), next)
+        }
+    };
+    let has_page = matches!(cx.store.update, Update::Failed(..));
+    let button = |text, emphasis| Button::new(text).emphasis(emphasis).width(110.0);
+    let button = match next {
+        Next::Look(text) => Some((
+            button(text, Emphasis::Normal),
+            Act::Send(Command::LookForUpdate),
+        )),
+        Next::Install(text) => {
+            let act = Act::Send(Command::InstallUpdate);
+            Some((button(text, Emphasis::Primary), act))
+        }
+        Next::Restart => Some((button(tr!("다시 시작"), Emphasis::Primary), Act::Restart)),
+        Next::Wait => None,
+    };
+    if !text.is_empty() {
+        // Room for the buttons.
+        let most = ui.available_width() - if has_page { 300.0 } else { 150.0 };
+        let galley = text::elided(ui, &text, theme::regular(15.0), most);
+        let is_cut = galley.elided;
+        let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
+        ui.painter().galley(rect.min, galley, theme::muted());
+        whole_on_hover(response, is_cut, &text);
+    }
+    if let Some((button, act)) = button
+        && button.show(ui).clicked()
+    {
+        cx.act(act);
+    }
+    if has_page {
+        web_button(ui, cx, tr!("릴리즈 페이지"), RELEASES);
+    }
 }
 
 /// The logo that many pixels wide. It is only drawn again for a screen of another scale.
@@ -931,7 +1011,7 @@ fn storage(ui: &mut Ui, cx: &Cx) -> bool {
         [
             tr!("밖으로 나가는 것"),
             tr!(
-                "시세와 계좌는 토스증권, 공시는 DART와 SEC, 미국 주식과 ETF의 배당은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다."
+                "시세와 계좌는 토스증권, 공시는 DART와 SEC, 미국 주식과 ETF의 배당은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase, 앱의 새 버전은 GitHub에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다."
             ),
         ],
     ];

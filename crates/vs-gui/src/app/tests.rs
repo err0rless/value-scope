@@ -26,6 +26,7 @@ mod screen;
 mod script;
 mod stock;
 mod tour;
+mod update;
 mod words;
 mod world;
 

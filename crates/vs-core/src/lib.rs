@@ -20,6 +20,7 @@ pub mod screen;
 pub mod service;
 pub mod store;
 pub mod trade;
+pub mod update;
 
 pub use ai::*;
 pub use auto::*;
@@ -33,6 +34,7 @@ pub use screen::*;
 pub use service::*;
 pub use store::*;
 pub use trade::*;
+pub use update::*;
 
 pub use vs_lang::{names, phrase, tr, trf};
 

@@ -1190,6 +1190,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let mut desk = Desk::new(settings, &emit);
         let (ko, korean) = (Symbol::new("KO"), Symbol::new("005930"));
@@ -1234,6 +1235,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let mut desk = Desk::new(settings, &emit);
         for contact in [" somebody@example.com ", " "] {
@@ -1251,6 +1253,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         }
     }
 
@@ -1470,6 +1473,7 @@ mod tests {
                 dart_key: key("VS_DART_KEY"),
                 fund_key: key("VS_FUND_KEY"),
                 keep_key: Box::new(|_, _| Ok(())),
+                exe: None,
             },
             &emit,
         );
@@ -1545,6 +1549,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let research = Research::start(settings, Arc::new(move |e| heard.lock().unwrap().push(e)));
         let symbol = Symbol::new("AAPL");
@@ -1593,6 +1598,7 @@ mod tests {
                 dart_key: None,
                 fund_key: None,
                 keep_key: Box::new(|_, _| Ok(())),
+                exe: None,
             },
             &emit,
         );
@@ -1658,6 +1664,7 @@ mod tests {
             dart_key: std::env::var("VS_DART_KEY").ok().map(Secret),
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let mut desk = Desk::new(settings, &emit);
         desk.kept.sec_contact = var("VS_SEC_CONTACT");

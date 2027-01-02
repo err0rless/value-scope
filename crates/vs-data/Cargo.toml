@@ -13,6 +13,8 @@ quick-xml = "0.38"
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# To check what an update has loaded.
+sha2 = { version = "0.10", default-features = false }
 # The TLS of the system. OpenDART only offers key exchanges that rustls refuses.
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 vs-core.workspace = true

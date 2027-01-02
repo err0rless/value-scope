@@ -1,6 +1,6 @@
 //! Requests that only read. They name the app and never the user.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,8 @@ use ureq::Agent;
 
 /// The facts of a large company are about 5 MB, and the report of a bank is up to 80 MB.
 const LARGEST: u64 = 120 << 20;
+/// For a large file over a slow line.
+const LONGEST: Duration = Duration::from_secs(20 * 60);
 
 /// Lets requests start one after another.
 struct Pace {
@@ -80,6 +82,28 @@ impl Http {
             .call()
             .map_err(|_| Failure::Offline)?;
         read(&mut response)
+    }
+
+    /// Writes a large file to `out`, but nothing beyond the size it should have and one byte,
+    /// which shows that it is another one.
+    pub fn load(
+        &self,
+        url: &str,
+        agent: &str,
+        size: u64,
+        out: &mut dyn Write,
+    ) -> Result<(), Failure> {
+        let request = self.agent.get(url).header("User-Agent", agent);
+        let config = request.config().https_only(true);
+        let request = config.timeout_global(Some(LONGEST)).build();
+        let mut response = request.call().map_err(|_| Failure::Offline)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(Failure::Status(status));
+        }
+        let body = response.body_mut().with_config().limit(size + 2).reader();
+        let copied = std::io::copy(&mut body.take(size + 1), out);
+        copied.map(|_| ()).map_err(|_| Failure::Offline)
     }
 
     /// For who has a key that doesn't belong into an address.

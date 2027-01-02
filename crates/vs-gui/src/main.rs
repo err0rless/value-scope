@@ -19,6 +19,9 @@ const TIINGO: &str = "tiingo";
 /// the account, and nothing on screen leads to an order. See `docs/trading-safety.md`.
 const TRADES: bool = false;
 
+/// Whether a newer release takes the place of this build. There are only some for Windows.
+const UPDATES: bool = cfg!(all(windows, not(debug_assertions)));
+
 fn main() -> ExitCode {
     let Some(dir) = folder() else {
         return fail(tr!("사용자 폴더를 찾지 못했습니다."));
@@ -28,7 +31,11 @@ fn main() -> ExitCode {
         Ok(lock) => lock,
         Err(why) => return fail(&why),
     };
+    // Asked before an update gives the file another name.
+    let exe = std::env::current_exe();
     let settings = vs_data::Settings {
+        // What a developer builds stays what it is.
+        exe: exe.as_ref().ok().filter(|_| UPDATES).cloned(),
         dir: dir.clone(),
         dart_key: vault::get(DART),
         fund_key: vault::get(TIINGO),
@@ -58,7 +65,7 @@ fn main() -> ExitCode {
     match result {
         Ok(false) => ExitCode::SUCCESS,
         // The lock is free, and everything else ends with this process.
-        Ok(true) => match std::env::current_exe().and_then(|exe| Command::new(exe).spawn()) {
+        Ok(true) => match exe.and_then(|exe| Command::new(exe).spawn()) {
             Ok(_) => ExitCode::SUCCESS,
             Err(e) => fail(&trf!("다시 시작하지 못했습니다. 직접 실행해 주세요.\n{e}")),
         },

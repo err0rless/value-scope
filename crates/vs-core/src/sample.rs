@@ -1413,6 +1413,7 @@ impl SampleService {
                 }),
                 Event::AiLink(AiTool::Claude, Link::Connected),
                 Event::AiLink(AiTool::Codex, Link::Missing),
+                Event::Update(Update::Newest),
             ]);
             let models = AiTool::ALL.map(|tool| Event::AiModels(tool, ai_models(tool)));
             inner.events.extend(models);
@@ -1520,6 +1521,16 @@ impl Service for SampleService {
                 if is_wanted {
                     inner.events.push(Event::Received(Ok(received())));
                 }
+            }
+            Command::LookForUpdate => {
+                inner
+                    .events
+                    .push(Event::Update(Update::Available("9.0.0".into())));
+            }
+            Command::InstallUpdate => {
+                inner
+                    .events
+                    .push(Event::Update(Update::Ready("9.0.0".into())));
             }
             Command::LoadScreening => inner.events.push(Event::Screening(screening())),
             Command::Watch(symbol, is_on) => {

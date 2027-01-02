@@ -1,6 +1,6 @@
 //! Short scripts that bring the screen into any state, for tests and for pictures.
 
-use eframe::egui::{epaint::Primitive, pos2, vec2};
+use eframe::egui::{TextureId, epaint::Primitive, pos2, vec2};
 
 use super::*;
 
@@ -287,7 +287,13 @@ impl Hand {
         let parts = self.harness.ctx.tessellate(shapes, 1.0).into_iter();
         parts
             .flat_map(|part| match part.primitive {
-                Primitive::Mesh(mesh) => mesh.vertices,
+                // A picture that is painted as it is has no color of its own here.
+                Primitive::Mesh(mesh) => {
+                    let is_picture = mesh.texture_id != TextureId::default();
+                    let mut vertices = mesh.vertices;
+                    vertices.retain(|v| !is_picture || v.color != Color32::WHITE);
+                    vertices
+                }
                 Primitive::Callback(_) => Vec::new(),
             })
             .map(|vertex| (vertex.pos, vertex.color))

@@ -119,6 +119,8 @@ impl Service for Engine {
                 | Command::DeleteFundKey
                 | Command::SetSecContact(_)
                 | Command::LoadPayouts(_)
+                | Command::LookForUpdate
+                | Command::InstallUpdate
         ) {
             (self.trade)(command);
         }
@@ -145,6 +147,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let got = Arc::new(Mutex::new(Vec::new()));
         let (seen, kept) = (got.clone(), Arc::new(Mutex::new(None)));
@@ -165,10 +168,11 @@ mod tests {
         );
         let sorted = Command::SortWatched(vec![Symbol::new("NVDA"), Symbol::new("005930")]);
         engine.send(Command::StopAll);
+        engine.send(Command::InstallUpdate);
         engine.send(Command::SaveDartKey(vs_core::Secret("x".into())));
         engine.send(Command::AskAi(1, AiTask::Briefing));
         engine.send(sorted.clone());
-        // Neither a key for somebody else nor a question is any business of the broker.
+        // Neither a key for somebody else nor a question nor an update is any business of the broker.
         assert_eq!(*got.lock().unwrap(), [Command::StopAll, sorted]);
         let started = Instant::now();
         let (mut has_quote, mut has_answer) = (false, false);
@@ -199,6 +203,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let engine = Engine::start(settings, |_| Box::new(|_| {}), || {});
         let symbol = Symbol::new(var("VS_STOCKS"));
@@ -273,6 +278,7 @@ mod tests {
             dart_key: None,
             fund_key: None,
             keep_key: Box::new(|_, _| Ok(())),
+            exe: None,
         };
         let engine = Engine::start(settings, |_| Box::new(|_| {}), || {});
         engine.send(Command::SetSecContact(contact));

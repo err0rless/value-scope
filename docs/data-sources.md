@@ -14,6 +14,7 @@
 | American inflation and unemployment | [Bureau of Labor Statistics](https://www.bls.gov/developers/) | None |
 | Economic news | RSS of Yonhap News, Hankyung, Maeil Business Newspaper, the Bank of Korea, the Federal Reserve and the Bureau of Economic Analysis | None |
 | News about a stock or a field of business | RSS search of Google News | None |
+| New versions of the app | [Releases on GitHub](https://github.com/err0rless/value-scope/releases) | None |
 
 `docs/toss/` is a local copy of the API documents and isn't in the repository. If it is there, the tests compare every order and rule that they send with the schemas in it. Otherwise they say so and go on. Get it with:
 

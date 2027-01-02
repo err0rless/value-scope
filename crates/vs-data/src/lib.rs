@@ -18,6 +18,7 @@ mod quarterly;
 mod sec;
 pub mod statements;
 mod subject;
+mod update;
 mod xbrl;
 
 use std::path::PathBuf;
@@ -37,6 +38,8 @@ pub struct Settings {
     /// The token of Tiingo.
     pub fund_key: Option<Secret>,
     pub keep_key: KeepKey,
+    /// The file of the app, which an update replaces. `None` for a build that doesn't.
+    pub exe: Option<PathBuf>,
 }
 
 enum Input {
@@ -56,11 +59,17 @@ pub struct Research {
     news: Sender<Input>,
     economy: Sender<Input>,
     census: Sender<Input>,
+    update: Sender<Command>,
 }
 
 impl Research {
     pub fn start(settings: Settings, emit: Emit) -> Self {
         let cache = company::Cache::new(&settings.dir);
+        let (update, inbox) = channel();
+        if let Some(exe) = settings.exe.clone() {
+            let teller = emit.clone();
+            std::thread::spawn(move || update::run(&exe, &inbox, &teller));
+        }
         let (census, inbox) = channel();
         let (setup, teller) = (census::Setup::of(&settings), emit.clone());
         std::thread::spawn(move || census::run(setup, &inbox, &teller));
@@ -77,6 +86,7 @@ impl Research {
             news,
             economy,
             census,
+            update,
         }
     }
 
@@ -98,6 +108,9 @@ impl Research {
             Command::SaveDartKey(_) | Command::DeleteDartKey | Command::SetSecContact(_)
         ) {
             let _ = self.census.send(Input::Command(command.clone()));
+        }
+        if matches!(command, Command::LookForUpdate | Command::InstallUpdate) {
+            let _ = self.update.send(command.clone());
         }
         if *command == Command::Refresh {
             let _ = self.economy.send(Input::Command(Command::Refresh));

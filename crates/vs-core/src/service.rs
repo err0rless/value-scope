@@ -86,6 +86,11 @@ pub enum Command {
     SetAiModel(AiTool, String),
     /// How long the models of a tool think from now on. Answered the same way.
     SetAiEffort(AiTool, AiEffort),
+
+    /// Whether there is a newer version of the app. Answered with [`Event::Update`].
+    LookForUpdate,
+    /// Loads the one that was found and puts it in place. It opens with the next start.
+    InstallUpdate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -172,6 +177,7 @@ pub enum Event {
     Elsewhere(Vec<Elsewhere>),
     Mode(TradeMode),
     Limits(Limits),
+    Update(Update),
     Message {
         tone: Tone,
         title: String,

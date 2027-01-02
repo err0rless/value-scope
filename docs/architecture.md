@@ -5,7 +5,7 @@
 | `vs-lang` | The macros that put the English texts of `lang/en.toml` into the code while it is built | – |
 | `vs-core` | Data types, `Command` and `Event`, the `Store`, samples. No network, no clock-driven work | `vs-lang` |
 | `vs-toss` | Toss Securities Open API, order checks, paper trading, rules, the credential store | `vs-core` |
-| `vs-data` | News, filings (OpenDART, SEC EDGAR), fundamentals and their ratios, published rates and statistics | `vs-core` |
+| `vs-data` | News, filings (OpenDART, SEC EDGAR), fundamentals and their ratios, published rates and statistics, new versions of the app | `vs-core` |
 | `vs-ai` | Explains figures, filings and news with the Claude Code or Codex of the user. Can't reach the broker | `vs-core` |
 | `vs-engine` | Joins the three above behind one `Service`: routes commands, merges notices with filings, news with notable stocks, and live indicators with published ones | `vs-core`, `vs-data`, `vs-ai` |
 | `vs-gui` | The window. `main.rs` starts the broker and the engine | all |
@@ -19,6 +19,12 @@ The screen sends a `Command` with `Service::send` and picks up `Event`s with `Se
 The engine runs on its own threads and wakes the window with a callback when there are events. The screen never waits for the network, and a slow source never holds up another.
 
 `SampleService` in `vs-core` implements the same trait with made-up data. Tests and pictures of the screen use it.
+
+## Updates
+
+`update.rs` in `vs-data` asks GitHub for the newest release when the app starts and every six hours, and a click in the settings asks at once. Nothing is loaded before the user wants it. Then the new app goes into `value-scope.new` beside the running one and has to have the size and the SHA-256 that GitHub tells for it. After that the running file becomes `value-scope.old` and the new one gets its name, so every start from then on opens it. The next start deletes the old one. If anything fails, the app stays what it was.
+
+The checksum comes from the same place as the file. It shows that nothing was lost or exchanged on the way, and not that the release itself is sound: whoever can publish in the repository can update every copy. Only release builds for Windows do any of this (`UPDATES` in `main.rs`).
 
 ## Samples and real data
 

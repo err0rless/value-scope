@@ -571,7 +571,9 @@ impl Core {
             | Command::CancelAi(_)
             | Command::SetAi(_)
             | Command::SetAiModel(..)
-            | Command::SetAiEffort(..) => {}
+            | Command::SetAiEffort(..)
+            | Command::LookForUpdate
+            | Command::InstallUpdate => {}
         }
     }
 
