@@ -3,6 +3,7 @@
 
 pub(crate) mod all;
 mod payouts;
+mod titles;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
@@ -11,7 +12,10 @@ use chrono::{Datelike, Duration, NaiveDate};
 use quick_xml::events::Event;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use vs_core::{Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
+use vs_core::{
+    Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol, is_english, tr,
+    trf,
+};
 
 use crate::document;
 use crate::http::{Failure, Http};
@@ -34,17 +38,17 @@ impl Trouble {
         match status {
             "013" => Self::Empty,
             "010" | "011" | "901" => {
-                Self::Key("OpenDART 인증키가 올바르지 않습니다. 키를 다시 확인해 주세요.".into())
+                Self::Key(tr!("OpenDART 인증키가 올바르지 않습니다. 키를 다시 확인해 주세요.", "The OpenDART key is not valid. Check the key.").into())
             }
             "012" => Self::Key(
-                "OpenDART에 등록된 IP 주소가 아닙니다. 인증키 설정을 확인해 주세요.".into(),
+                tr!("OpenDART에 등록된 IP 주소가 아닙니다. 인증키 설정을 확인해 주세요.", "This IP address is not registered with OpenDART. Check the settings of your key.").into(),
             ),
             "020" => Self::Other(
-                "오늘 쓸 수 있는 OpenDART 요청을 모두 사용했습니다. 내일 다시 시도해 주세요."
+                tr!("오늘 쓸 수 있는 OpenDART 요청을 모두 사용했습니다. 내일 다시 시도해 주세요.", "Today's OpenDART requests are used up. Try again tomorrow.")
                     .into(),
             ),
-            "800" => Self::Other("OpenDART가 점검 중입니다.".into()),
-            other => Self::Other(format!("OpenDART가 오류로 응답했습니다 ({other}).")),
+            "800" => Self::Other(tr!("OpenDART가 점검 중입니다.", "OpenDART is down for maintenance.").into()),
+            other => Self::Other(trf!("OpenDART가 오류로 응답했습니다 ({other}).", "OpenDART answered with an error ({other}).")),
         }
     }
 }
@@ -52,11 +56,20 @@ impl Trouble {
 impl From<Failure> for Trouble {
     fn from(failure: Failure) -> Self {
         Self::Other(match failure {
-            Failure::Offline => {
-                "OpenDART에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.".into()
-            }
-            Failure::Status(code) => format!("OpenDART가 응답하지 않습니다 ({code})."),
-            Failure::Malformed => "OpenDART의 응답을 읽지 못했습니다.".into(),
+            Failure::Offline => tr!(
+                "OpenDART에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.",
+                "Could not reach OpenDART. Check your internet connection."
+            )
+            .into(),
+            Failure::Status(code) => trf!(
+                "OpenDART가 응답하지 않습니다 ({code}).",
+                "OpenDART is not responding ({code})."
+            ),
+            Failure::Malformed => tr!(
+                "OpenDART의 응답을 읽지 못했습니다.",
+                "Could not read the answer from OpenDART."
+            )
+            .into(),
         })
     }
 }
@@ -271,8 +284,11 @@ impl Dart<'_> {
         }
         let Some((year, whole, annual)) = found else {
             return Err(Trouble::Other(
-                "공시된 재무제표를 찾지 못했습니다. ETF이거나 새로 상장한 종목일 수 있습니다."
-                    .into(),
+                tr!(
+                    "공시된 재무제표를 찾지 못했습니다. ETF이거나 새로 상장한 종목일 수 있습니다.",
+                    "No published financial statements found. It may be an ETF or newly listed."
+                )
+                .into(),
             ));
         };
         let mut reports = Reports {
@@ -818,7 +834,12 @@ impl Reports {
         let mut latest = match sums.last() {
             Some((_, sum)) if !self.before.is_empty() => {
                 let rest = combine(String::new(), &annual, &before, subtract);
-                combine("최근 4분기".into(), sum, &rest, crate::statements::add)
+                combine(
+                    tr!("최근 4분기", "Last 4 quarters").into(),
+                    sum,
+                    &rest,
+                    crate::statements::add,
+                )
             }
             _ => annual.clone(),
         };
@@ -833,7 +854,13 @@ impl Reports {
         }
         if latest.net_income.is_none() && annual.net_income.is_some() {
             latest = annual.clone();
-            notes.push("최근 분기를 합산할 수 없어 마지막 사업연도 기준으로 계산했습니다.".into());
+            notes.push(
+                tr!(
+                    "최근 분기를 합산할 수 없어 마지막 사업연도 기준으로 계산했습니다.",
+                    "The last quarters could not be added up, so the last fiscal year is used."
+                )
+                .into(),
+            );
         }
 
         let mut quarters = Vec::new();
@@ -866,25 +893,47 @@ impl Reports {
         if latest.operating_income.is_some() && latest.depreciation.is_none() {
             notes.push(UNKNOWN_EBITDA.into());
         } else if span(self.year, 1, 12).is_some_and(|y| self.annual_notes.may_lack_leases(y)) {
-            notes.push("EBITDA에 사용권자산(리스) 상각비가 빠져 있을 수 있습니다.".into());
+            notes.push(
+                tr!(
+                    "EBITDA에 사용권자산(리스) 상각비가 빠져 있을 수 있습니다.",
+                    "EBITDA may lack depreciation of leased assets."
+                )
+                .into(),
+            );
         }
         if latest.revenue.is_none() {
             notes.push(
-                "매출액을 공시하지 않는 기업입니다. 은행·보험 등 금융업은 EBITDA와 EV가 큰 의미가 없습니다."
+                tr!("매출액을 공시하지 않는 기업입니다. 은행·보험 등 금융업은 EBITDA와 EV가 큰 의미가 없습니다.", "This company does not report revenue. For banks and insurers, EBITDA and EV mean little.")
                     .into(),
             );
         }
         let debt = debt_of(rows, this);
         if debt.is_none() {
-            notes.push("차입금 항목을 찾지 못해 EV를 계산하지 않았습니다.".into());
+            notes.push(
+                tr!(
+                    "차입금 항목을 찾지 못해 EV를 계산하지 않았습니다.",
+                    "EV is not calculated, as no debt was found."
+                )
+                .into(),
+            );
         }
-        notes.push("시가총액은 보통주만 계산하며 우선주는 포함하지 않습니다.".into());
+        notes.push(
+            tr!(
+                "시가총액은 보통주만 계산하며 우선주는 포함하지 않습니다.",
+                "Market cap counts common shares only, not preferred shares."
+            )
+            .into(),
+        );
         let is_won = rows
             .iter()
             .all(|r| r.currency.is_empty() || r.currency == "KRW");
         if !is_won {
             notes.push(
-                "원화가 아닌 통화로 공시한 기업이라 비율이 정확하지 않을 수 있습니다.".into(),
+                tr!(
+                    "원화가 아닌 통화로 공시한 기업이라 비율이 정확하지 않을 수 있습니다.",
+                    "This company reports in a currency other than won, so ratios may be inexact."
+                )
+                .into(),
             );
         }
         let as_of = span(month.0, 1, month.1).map(|(_, last)| last);
@@ -937,9 +986,9 @@ impl Reports {
             splits: shares.splits(),
             shares: None,
             source: if self.whole {
-                "OpenDART 연결재무제표"
+                tr!("OpenDART 연결재무제표", "OpenDART consolidated statements")
             } else {
-                "OpenDART 별도재무제표"
+                tr!("OpenDART 별도재무제표", "OpenDART separate statements")
             }
             .into(),
             as_of,
@@ -958,6 +1007,7 @@ fn filings(items: Vec<Item>, symbol: &Symbol) -> Vec<Filing> {
             .collect::<Vec<_>>()
             .join(" ");
         let (kind, is_critical) = describe(&title);
+        let told = is_english().then(|| titles::english(&title)).flatten();
         Some(Filing {
             url: Some(format!(
                 "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={}",
@@ -965,7 +1015,7 @@ fn filings(items: Vec<Item>, symbol: &Symbol) -> Vec<Filing> {
             )),
             id: item.rcept_no,
             symbol: symbol.clone(),
-            title,
+            title: told.unwrap_or(title),
             kind,
             date: NaiveDate::parse_from_str(&item.rcept_dt, "%Y%m%d").ok()?,
             source: "DART".into(),
@@ -1073,6 +1123,32 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn filings_are_told_in_english_and_sorted_by_their_korean_titles() {
+        vs_core::speak_here(vs_core::Language::English);
+        let item = |title: &str| Item {
+            rcept_no: "1".into(),
+            rcept_dt: "20261230".into(),
+            report_nm: title.into(),
+            flr_nm: String::new(),
+        };
+        let items = vec![
+            item("주요사항보고서(유상증자결정)   "),
+            item("분기보고서 (2026.09)"),
+            item("상장폐지사유해소"),
+        ];
+        let all = filings(items, &Symbol::new("005930"));
+        assert_eq!(all[0].title, "Decision to issue new shares");
+        assert_eq!(
+            (all[0].kind, all[0].is_critical),
+            (FilingKind::Capital, true)
+        );
+        assert_eq!(all[1].title, "Quarterly report (Sep 2026)");
+        assert_eq!(all[1].kind, FilingKind::Periodic);
+        // What isn't known for sure stays as it was written.
+        assert_eq!(all[2].title, "상장폐지사유해소");
+    }
 
     fn row(statement: &str, id: &str, name: &str, amounts: [&str; 4]) -> Row {
         let [now, sum, last, first] = amounts.map(String::from);
@@ -1189,7 +1265,7 @@ mod tests {
         }
         let s = reports.statements(&Shares::default());
         assert_eq!(s.latest.ebitda, None);
-        assert!(s.notes.iter().any(|n| n == UNKNOWN_EBITDA));
+        assert!(s.notes.iter().any(|n| **n == *UNKNOWN_EBITDA));
     }
 
     #[test]

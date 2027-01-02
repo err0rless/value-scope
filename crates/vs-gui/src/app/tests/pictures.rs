@@ -120,7 +120,7 @@ fn everything() {
 fn time_for_a_frame() {
     const FRAMES: usize = 400;
     for world in [World::Sample, World::Extreme] {
-        let pages = PAGES.map(|(page, _, name)| (page, name));
+        let pages = PAGES.map(|(page, _, name)| (page, name.get()));
         for (page, name) in pages.into_iter().chain([(Page::Detail, "상세")]) {
             let mut hand = Hand::with(world, [1360.0, 860.0], 1.5, None);
             hand.app().go(page);

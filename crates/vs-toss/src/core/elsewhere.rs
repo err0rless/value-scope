@@ -1,7 +1,7 @@
 //! Accounts that aren't on screen. What this app has left open there goes on, so it is followed
 //! all the same, and the screen gets to know how much it is.
 
-use vs_core::Elsewhere;
+use vs_core::{Elsewhere, tr, trf};
 
 use super::rules::{Kept, title};
 use super::{Core, Reading, Task};
@@ -27,8 +27,12 @@ impl Core {
             return String::new();
         }
         match self.accounts.iter().find(|a| a.id == account) {
-            Some(found) => format!(" ({} 계좌)", found.label),
-            None => " (지금 키로 볼 수 없는 계좌)".into(),
+            Some(found) => trf!(" ({} 계좌)", " ({} account)", found.label),
+            None => tr!(
+                " (지금 키로 볼 수 없는 계좌)",
+                " (an account that this key can't see)"
+            )
+            .into(),
         }
     }
 

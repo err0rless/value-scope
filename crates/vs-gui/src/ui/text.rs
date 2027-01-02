@@ -1,5 +1,6 @@
 //! Lines of text. Numbers have digits of the same width, so columns line up.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -233,7 +234,10 @@ pub fn paint_with_unit(
     width: f32,
     color: Color32,
 ) -> Rect {
-    let end = text.trim_end_matches(['배', '%', '주']).len();
+    let end = match text.strip_suffix(" shares").or(text.strip_suffix(" share")) {
+        Some(number) => number.len(),
+        None => text.trim_end_matches(['배', '%', '주', 'x']).len(),
+    };
     let (digits, unit) = text.split_at(end);
     // Words have no unit.
     let (digits, unit) = match digits.ends_with(|c: char| c.is_ascii_digit()) {
@@ -271,6 +275,17 @@ pub fn put(
     let rect = anchor.anchor_size(at, galley.size());
     painter.galley(rect.min, galley, color);
     rect
+}
+
+/// A time such as `Yesterday 14:20` behind other words of a sentence.
+pub fn within(when: &str) -> Cow<'_, str> {
+    let is_word = ["Just", "Today", "Yesterday"]
+        .iter()
+        .any(|word| when.starts_with(word));
+    match is_word {
+        true => when.to_lowercase().into(),
+        false => when.into(),
+    }
 }
 
 /// Lays a line out and paints it. Returns its place.

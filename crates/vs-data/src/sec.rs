@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{Datelike, Duration, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use vs_core::{Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Symbol};
+use vs_core::{
+    Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Phrase, Symbol, phrase, tr, trf,
+};
 
 use crate::instance;
 use crate::quarterly::{Told, What};
@@ -818,7 +820,13 @@ impl Book {
             let due = level("LongTermDebtCurrent")
                 .or_else(|| level("LongTermDebtAndCapitalLeaseObligationsCurrent"));
             if due.is_none() && borrowed.is_none() {
-                notes.push("단기차입금이 확인되지 않아 순차입금에서 제외했습니다.".into());
+                notes.push(
+                    tr!(
+                        "단기차입금이 확인되지 않아 순차입금에서 제외했습니다.",
+                        "Short-term debt could not be confirmed and is left out of net debt."
+                    )
+                    .into(),
+                );
             }
             let short = due.unwrap_or_default() + borrowed.unwrap_or_default();
             return long.checked_add(short);
@@ -845,7 +853,13 @@ impl Book {
         if owes || level("LiabilitiesCurrent").is_none() || self.read.contains(&when) {
             return None;
         }
-        notes.push("재무상태표에 차입금 항목이 없어 차입금을 0으로 계산했습니다.".into());
+        notes.push(
+            tr!(
+                "재무상태표에 차입금 항목이 없어 차입금을 0으로 계산했습니다.",
+                "The balance sheet shows no debt, so debt is counted as 0."
+            )
+            .into(),
+        );
         Some(Decimal::ZERO)
     }
 
@@ -856,7 +870,7 @@ impl Book {
         level("CashCashEquivalentsAndShortTermInvestments").or_else(|| {
             let cash = level("CashAndCashEquivalentsAtCarryingValue")?;
             if invested.is_none() && level("AvailableForSaleSecuritiesDebtSecurities").is_some() {
-                let note = "단기투자 금액을 따로 확인하지 못해 현금에는 현금성자산만 넣었습니다. 순차입금과 EV가 실제보다 클 수 있습니다.";
+                let note = tr!("단기투자 금액을 따로 확인하지 못해 현금에는 현금성자산만 넣었습니다. 순차입금과 EV가 실제보다 클 수 있습니다.", "Short-term investments could not be confirmed, so cash includes only cash equivalents. Net debt and EV may look too high.");
                 notes.push(note.into());
             }
             cash.checked_add(invested.unwrap_or_default())
@@ -1115,11 +1129,14 @@ pub fn statements(
     let mut facts = facts.facts;
     let Some(known) = standard.and_then(|name| facts.remove(name)) else {
         return Err(
-            "SEC에 숫자로 정리된 재무제표가 없어 지표를 계산하지 못합니다. 공시는 볼 수 있습니다."
+            tr!("SEC에 숫자로 정리된 재무제표가 없어 지표를 계산하지 못합니다. 공시는 볼 수 있습니다.", "The SEC has no structured financial data for this company, so figures can't be calculated. Filings are available.")
                 .into(),
         );
     };
-    let unit = currency(&known).ok_or("공시에서 금액을 찾지 못했습니다.")?;
+    let unit = currency(&known).ok_or(tr!(
+        "공시에서 금액을 찾지 못했습니다.",
+        "No amounts found in the filings."
+    ))?;
     let dei = facts.remove("dei").unwrap_or_default();
     let all = known.into_iter().chain(dei);
     let all = all.filter_map(|(name, mut concept)| {
@@ -1154,7 +1171,10 @@ pub fn statements(
         let ends = INCOME
             .iter()
             .filter_map(|name| book.series(name)?.last_end());
-        ends.max().ok_or("공시에서 손익계산서를 찾지 못했습니다.")
+        ends.max().ok_or(tr!(
+            "공시에서 손익계산서를 찾지 못했습니다.",
+            "No income statement found in the filings."
+        ))
     };
     // The last day that the SEC has numbers of.
     let collected = last_end(&book)?;
@@ -1171,13 +1191,16 @@ pub fn statements(
     let mut notes = Vec::new();
 
     let last = |names: &[&str]| book.four_quarters(names, end);
-    let mut latest = book.figures("최근 4분기".into(), end, last);
+    let mut latest = book.figures(tr!("최근 4분기", "Last 4 quarters").into(), end, last);
     let has_both =
         last(DEPRECIATION).is_some() || last(&["AmortizationOfIntangibleAssets"]).is_some();
     if latest.depreciation.is_some() && !has_both {
         notes.push(
-            "무형자산상각비가 따로 공시되지 않아 EBITDA에는 유형자산 감가상각비만 더했습니다."
-                .into(),
+            tr!(
+                "무형자산상각비가 따로 공시되지 않아 EBITDA에는 유형자산 감가상각비만 더했습니다.",
+                "Amortization is not reported separately, so EBITDA adds back depreciation only."
+            )
+            .into(),
         );
     }
     latest.dividends = book.paid(DIVIDENDS, end);
@@ -1200,23 +1223,28 @@ pub fn statements(
                     older.push(name);
                 }
             };
-        take("감가상각비", &mut latest.depreciation, before.depreciation);
+        take(
+            tr!("감가상각비", "Depreciation"),
+            &mut latest.depreciation,
+            before.depreciation,
+        );
         if latest.operating_cash_flow.is_none() || latest.capital_expenditure.is_none() {
             latest.operating_cash_flow = None;
             latest.capital_expenditure = None;
             take(
-                "현금흐름",
+                tr!("현금흐름", "Cash flow"),
                 &mut latest.operating_cash_flow,
                 before.operating_cash_flow,
             );
             latest.capital_expenditure = before.capital_expenditure;
         }
-        take("배당", &mut latest.dividends, paid);
-        take("자사주 매입", &mut latest.buybacks, bought);
+        take(tr!("배당", "Dividend"), &mut latest.dividends, paid);
+        take(tr!("자사주 매입", "Buyback"), &mut latest.buybacks, bought);
         if !older.is_empty() {
-            let day = collected.format("%Y년 %-m월");
-            notes.push(format!(
+            let day = collected.format(tr!("%Y년 %-m월", "%b %Y"));
+            notes.push(trf!(
                 "{}은 분기 자료에 없어 {day}까지의 1년을 기준으로 했습니다.",
+                "Not in the quarterly data, so taken from the year to {day}: {}.",
                 older.join(", ")
             ));
         }
@@ -1238,7 +1266,7 @@ pub fn statements(
     }
     if latest.operating_income.is_none() {
         notes.push(
-            "영업이익을 공시하지 않습니다. 은행과 보험사는 EBITDA를 쓰지 않는 것이 일반적입니다."
+            tr!("영업이익을 공시하지 않습니다. 은행과 보험사는 EBITDA를 쓰지 않는 것이 일반적입니다.", "Operating income is not reported. EBITDA is not usually used for banks and insurers.")
                 .into(),
         );
     } else if latest.depreciation.is_none() {
@@ -1275,12 +1303,12 @@ pub fn statements(
         if years.iter().any(|year| near(*year, end, 8)) {
             latest.period = end.format("%Y.%m").to_string();
             notes.push(
-                "SEC에 낸 문서에서 분기 손익을 찾지 못해 마지막 사업연도를 기준으로 계산했습니다."
+                tr!("SEC에 낸 문서에서 분기 손익을 찾지 못해 마지막 사업연도를 기준으로 계산했습니다.", "No quarterly income found in the SEC filings, so the last fiscal year is used.")
                     .into(),
             );
         } else {
-            latest.period = "최근 1년".into();
-            notes.push("분기 손익이 없어 반기 실적으로 최근 1년을 계산했습니다.".into());
+            latest.period = tr!("최근 1년", "Last 12 months").into();
+            notes.push(tr!("분기 손익이 없어 반기 실적으로 최근 1년을 계산했습니다.", "There is no quarterly income, so the last 12 months come from half-year results.").into());
         }
         past.clone_from(&years);
         quarters.clear();
@@ -1339,8 +1367,11 @@ pub fn statements(
         // The lines of a page have too many names to tell what is missing.
         let debt = book.debt(collected, &mut notes);
         if debt.is_some() {
-            let day = collected.format("%Y년 %-m월");
-            notes.push(format!("차입금은 {day} 말 기준입니다."));
+            let day = collected.format(tr!("%Y년 %-m월", "%b %Y"));
+            notes.push(trf!(
+                "차입금은 {day} 말 기준입니다.",
+                "Debt is as of the end of {day}."
+            ));
         }
         debt
     } else {
@@ -1348,7 +1379,13 @@ pub fn statements(
     };
     let is_two_priced = matches!(symbol.as_str(), "BRK.B" | "BRK.A");
     if is_two_priced {
-        notes.push("종류별로 가치가 다른 주식이 있어 주당 지표가 정확하지 않습니다.".into());
+        notes.push(
+            tr!(
+                "종류별로 가치가 다른 주식이 있어 주당 지표가 정확하지 않습니다.",
+                "Share classes differ in value, so per-share figures are inexact."
+            )
+            .into(),
+        );
     }
     let each_now = latest.dividend_per_share;
     let statements = Statements {
@@ -1557,22 +1594,50 @@ pub fn filings(submissions: Submissions, symbol: &Symbol, cik: u32) -> Vec<Filin
 /// it with the name of the file.
 fn abroad(file: &str) -> (FilingKind, String, bool) {
     use FilingKind::*;
-    const NAMES: &[(&[&str], FilingKind, &str)] = &[
-        (&["quarterly", "interim"], Earnings, "분기 실적"),
-        (&["annual"], Periodic, "연간 실적과 보고서"),
-        (&["revenue"], Earnings, "월 매출"),
-        (&["earning", "result"], Earnings, "실적 발표"),
-        (&["dividend"], Notice, "배당"),
-        (&["buyback", "repurchase"], Capital, "자사주 매입"),
-        (&["agm", "egm"], Other, "주주총회"),
-        (&["board"], Material, "이사회 결의"),
+    const NAMES: &[(&[&str], FilingKind, Phrase)] = &[
+        (
+            &["quarterly", "interim"],
+            Earnings,
+            phrase("분기 실적", "Quarterly results"),
+        ),
+        (
+            &["annual"],
+            Periodic,
+            phrase("연간 실적과 보고서", "Annual results and report"),
+        ),
+        (&["revenue"], Earnings, phrase("월 매출", "Monthly revenue")),
+        (
+            &["earning", "result"],
+            Earnings,
+            phrase("실적 발표", "Earnings release"),
+        ),
+        (&["dividend"], Notice, phrase("배당", "Dividend")),
+        (
+            &["buyback", "repurchase"],
+            Capital,
+            phrase("자사주 매입", "Buyback"),
+        ),
+        (
+            &["agm", "egm"],
+            Other,
+            phrase("주주총회", "Shareholder meeting"),
+        ),
+        (
+            &["board"],
+            Material,
+            phrase("이사회 결의", "Board resolution"),
+        ),
     ];
     let file = file.to_lowercase();
     let mut names = NAMES.iter();
     let found = names.find(|(words, ..)| words.iter().any(|word| file.contains(word)));
     match found {
         Some((_, kind, title)) => (*kind, (*title).into(), false),
-        None => (Material, "해외기업 수시 보고".into(), false),
+        None => (
+            Material,
+            tr!("해외기업 수시 보고", "Foreign issuer report").into(),
+            false,
+        ),
     }
 }
 
@@ -1581,88 +1646,276 @@ fn describe(form: &str, items: &str) -> (FilingKind, String, bool) {
     use FilingKind::*;
     let base = form.trim_end_matches("/A");
     let (kind, title, is_critical) = match base {
-        "10-K" | "20-F" | "40-F" => (Periodic, "연간 보고서", false),
-        "10-Q" => (Periodic, "분기 보고서", false),
-        "NT 10-K" | "NT 10-Q" | "NT 20-F" => (Periodic, "정기보고서 제출 지연 통지", true),
+        "10-K" | "20-F" | "40-F" => (Periodic, tr!("연간 보고서", "Annual report"), false),
+        "10-Q" => (Periodic, tr!("분기 보고서", "Quarterly report"), false),
+        "NT 10-K" | "NT 10-Q" | "NT 20-F" => (
+            Periodic,
+            tr!(
+                "정기보고서 제출 지연 통지",
+                "Notice of late periodic report"
+            ),
+            true,
+        ),
         "8-K" => return event(form, items),
-        "3" | "4" | "5" => (Ownership, "임원·주요주주 지분 변동", false),
-        "144" => (Ownership, "임원·주요주주 매도 예정", false),
-        "SC 13D" | "SCHEDULE 13D" => (Ownership, "5% 이상 보유 (경영 참여)", false),
-        "SC 13G" | "SCHEDULE 13G" | "13F-HR" => (Ownership, "5% 이상 보유 (단순 투자)", false),
-        "S-1" | "S-3" | "S-3ASR" | "F-1" | "F-3" => (Capital, "증권 발행 등록", true),
-        "424B2" | "424B3" | "424B4" | "424B5" | "424B7" | "FWP" => {
-            (Capital, "증권 발행 조건", false)
+        "3" | "4" | "5" => (
+            Ownership,
+            tr!("임원·주요주주 지분 변동", "Insider transaction"),
+            false,
+        ),
+        "144" => (
+            Ownership,
+            tr!("임원·주요주주 매도 예정", "Planned insider sale"),
+            false,
+        ),
+        "SC 13D" | "SCHEDULE 13D" => (
+            Ownership,
+            tr!("5% 이상 보유 (경영 참여)", "Stake of 5% or more (active)"),
+            false,
+        ),
+        "SC 13G" | "SCHEDULE 13G" | "13F-HR" => (
+            Ownership,
+            tr!("5% 이상 보유 (단순 투자)", "Stake of 5% or more (passive)"),
+            false,
+        ),
+        "S-1" | "S-3" | "S-3ASR" | "F-1" | "F-3" => (
+            Capital,
+            tr!("증권 발행 등록", "Securities registration"),
+            true,
+        ),
+        "424B2" | "424B3" | "424B4" | "424B5" | "424B7" | "FWP" => (
+            Capital,
+            tr!("증권 발행 조건", "Terms of securities offering"),
+            false,
+        ),
+        "S-8" => (
+            Capital,
+            tr!("임직원 주식보상용 등록", "Registration of employee stock"),
+            false,
+        ),
+        "S-8 POS" => (
+            Capital,
+            tr!(
+                "임직원 주식보상용 등록 변경",
+                "Employee stock registration amended"
+            ),
+            false,
+        ),
+        "POS AM" | "POSASR" => (
+            Capital,
+            tr!("증권 발행 등록 변경", "Securities registration amended"),
+            false,
+        ),
+        "F-6" | "F-6EF" | "F-6 POS" => (Capital, tr!("ADR 발행 등록", "ADR registration"), false),
+        "SD" => (
+            Other,
+            tr!(
+                "분쟁광물·자원 지급 보고서",
+                "Conflict minerals or resource payments report"
+            ),
+            false,
+        ),
+        "11-K" => (
+            Periodic,
+            tr!(
+                "임직원 저축제도 연간 보고서",
+                "Employee savings plan annual report"
+            ),
+            false,
+        ),
+        "CORRESP" | "UPLOAD" => (
+            Other,
+            tr!("SEC와 주고받은 서신", "Correspondence with the SEC"),
+            false,
+        ),
+        "EFFECT" => (
+            Notice,
+            tr!("증권 등록 효력 발생", "Registration effective"),
+            false,
+        ),
+        "CERT" => (Notice, tr!("상장 승인 확인", "Listing approved"), false),
+        "S-4" | "425" => (
+            Material,
+            tr!("합병·교환 관련 서류", "Merger or exchange documents"),
+            true,
+        ),
+        "25" | "25-NSE" | "15-12B" | "15-12G" => (
+            Notice,
+            tr!("상장 폐지 또는 등록 말소", "Delisting or deregistration"),
+            true,
+        ),
+        "DEF 14A" | "DEFA14A" | "PRE 14A" => {
+            (Other, tr!("주주총회 안내", "Proxy materials"), false)
         }
-        "S-8" => (Capital, "임직원 주식보상용 등록", false),
-        "S-8 POS" => (Capital, "임직원 주식보상용 등록 변경", false),
-        "POS AM" | "POSASR" => (Capital, "증권 발행 등록 변경", false),
-        "F-6" | "F-6EF" | "F-6 POS" => (Capital, "ADR 발행 등록", false),
-        "SD" => (Other, "분쟁광물·자원 지급 보고서", false),
-        "11-K" => (Periodic, "임직원 저축제도 연간 보고서", false),
-        "CORRESP" | "UPLOAD" => (Other, "SEC와 주고받은 서신", false),
-        "EFFECT" => (Notice, "증권 등록 효력 발생", false),
-        "CERT" => (Notice, "상장 승인 확인", false),
-        "S-4" | "425" => (Material, "합병·교환 관련 서류", true),
-        "25" | "25-NSE" | "15-12B" | "15-12G" => (Notice, "상장 폐지 또는 등록 말소", true),
-        "DEF 14A" | "DEFA14A" | "PRE 14A" => (Other, "주주총회 안내", false),
-        "ARS" => (Periodic, "주주용 연차 보고서", false),
-        _ => return (Other, format!("기타 서류 ({form})"), false),
+        "ARS" => (
+            Periodic,
+            tr!("주주용 연차 보고서", "Annual report to shareholders"),
+            false,
+        ),
+        _ => {
+            return (
+                Other,
+                trf!("기타 서류 ({form})", "Other document ({form})"),
+                false,
+            );
+        }
     };
-    let correction = if form.ends_with("/A") { " 정정" } else { "" };
+    let correction = if form.ends_with("/A") {
+        tr!(" 정정", " (amended)")
+    } else {
+        ""
+    };
     (kind, format!("{title}{correction}"), is_critical)
 }
 
 /// The numbers of what happened, the weightiest first.
-const EVENTS: &[(&str, &str, FilingKind, bool)] = &[
-    ("1.03", "파산 또는 법정관리", FilingKind::Material, true),
-    ("3.01", "상장 유지 요건 미달 통지", FilingKind::Notice, true),
+const EVENTS: &[(&str, Phrase, FilingKind, bool)] = &[
+    (
+        "1.03",
+        phrase("파산 또는 법정관리", "Bankruptcy or receivership"),
+        FilingKind::Material,
+        true,
+    ),
+    (
+        "3.01",
+        phrase(
+            "상장 유지 요건 미달 통지",
+            "Notice of failure to meet listing rules",
+        ),
+        FilingKind::Notice,
+        true,
+    ),
     (
         "4.02",
-        "과거 재무제표 신뢰 불가",
+        phrase(
+            "과거 재무제표 신뢰 불가",
+            "Past financial statements unreliable",
+        ),
         FilingKind::Material,
         true,
     ),
     (
         "2.04",
-        "채무 조기상환 사유 발생",
+        phrase(
+            "채무 조기상환 사유 발생",
+            "Event accelerating debt repayment",
+        ),
         FilingKind::Material,
         true,
     ),
     (
         "1.05",
-        "중대한 사이버 보안 사고",
+        phrase("중대한 사이버 보안 사고", "Material cybersecurity incident"),
         FilingKind::Material,
         true,
     ),
-    ("5.01", "경영권 변동", FilingKind::Material, true),
-    ("2.06", "중대한 자산 손상", FilingKind::Material, true),
-    ("2.02", "실적 발표", FilingKind::Earnings, false),
-    ("2.01", "인수 또는 매각 완료", FilingKind::Material, false),
-    ("3.02", "미등록 지분증권 발행", FilingKind::Capital, true),
-    ("1.01", "중요 계약 체결", FilingKind::Material, false),
-    ("1.02", "중요 계약 해지", FilingKind::Material, false),
-    ("2.03", "대규모 채무 발생", FilingKind::Capital, false),
-    ("2.05", "구조조정", FilingKind::Material, false),
-    ("4.01", "감사인 변경", FilingKind::Material, true),
-    ("5.02", "임원 선임·퇴임", FilingKind::Other, false),
-    ("5.07", "주주총회 표결 결과", FilingKind::Other, false),
-    ("5.03", "정관 변경", FilingKind::Other, false),
-    ("7.01", "공정공시", FilingKind::Material, false),
-    ("8.01", "기타 주요 사항", FilingKind::Material, false),
+    (
+        "5.01",
+        phrase("경영권 변동", "Change of control"),
+        FilingKind::Material,
+        true,
+    ),
+    (
+        "2.06",
+        phrase("중대한 자산 손상", "Material impairment"),
+        FilingKind::Material,
+        true,
+    ),
+    (
+        "2.02",
+        phrase("실적 발표", "Earnings release"),
+        FilingKind::Earnings,
+        false,
+    ),
+    (
+        "2.01",
+        phrase("인수 또는 매각 완료", "Acquisition or disposal completed"),
+        FilingKind::Material,
+        false,
+    ),
+    (
+        "3.02",
+        phrase("미등록 지분증권 발행", "Unregistered sale of equity"),
+        FilingKind::Capital,
+        true,
+    ),
+    (
+        "1.01",
+        phrase("중요 계약 체결", "Material agreement"),
+        FilingKind::Material,
+        false,
+    ),
+    (
+        "1.02",
+        phrase("중요 계약 해지", "Material agreement terminated"),
+        FilingKind::Material,
+        false,
+    ),
+    (
+        "2.03",
+        phrase("대규모 채무 발생", "Major new debt"),
+        FilingKind::Capital,
+        false,
+    ),
+    (
+        "2.05",
+        phrase("구조조정", "Restructuring"),
+        FilingKind::Material,
+        false,
+    ),
+    (
+        "4.01",
+        phrase("감사인 변경", "Change of auditor"),
+        FilingKind::Material,
+        true,
+    ),
+    (
+        "5.02",
+        phrase("임원 선임·퇴임", "Executive change"),
+        FilingKind::Other,
+        false,
+    ),
+    (
+        "5.07",
+        phrase("주주총회 표결 결과", "Shareholder vote results"),
+        FilingKind::Other,
+        false,
+    ),
+    (
+        "5.03",
+        phrase("정관 변경", "Bylaws amended"),
+        FilingKind::Other,
+        false,
+    ),
+    (
+        "7.01",
+        phrase("공정공시", "Regulation FD disclosure"),
+        FilingKind::Material,
+        false,
+    ),
+    (
+        "8.01",
+        phrase("기타 주요 사항", "Other material events"),
+        FilingKind::Material,
+        false,
+    ),
 ];
 
 fn event(form: &str, items: &str) -> (FilingKind, String, bool) {
     let items: Vec<&str> = items.split(',').map(str::trim).collect();
     let mut found = EVENTS.iter().filter(|(number, ..)| items.contains(number));
     let Some((_, title, kind, is_critical)) = found.next() else {
-        return (FilingKind::Material, "수시 보고".into(), false);
+        return (
+            FilingKind::Material,
+            tr!("수시 보고", "Current report").into(),
+            false,
+        );
     };
-    let mut title = (*title).to_owned();
+    let mut title = title.to_string();
     if let Some((_, second, ..)) = found.next() {
         title = format!("{title}, {second}");
     }
     if form.ends_with("/A") {
-        title.push_str(" 정정");
+        title.push_str(tr!(" 정정", " (amended)"));
     }
     (*kind, title, *is_critical)
 }
@@ -1673,6 +1926,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn forms_are_named_in_english() {
+        vs_core::speak_here(vs_core::Language::English);
+        let forms = [
+            "10-K", "10-Q/A", "NT 10-K", "4", "144", "SC 13D", "SC 13G", "S-3", "424B5", "S-8",
+            "S-8 POS", "POS AM", "F-6", "SD", "11-K", "CORRESP", "EFFECT", "CERT", "S-4", "25",
+            "DEF 14A", "ARS", "X-1",
+        ];
+        for form in forms {
+            let title = describe(form, "").1;
+            assert!(title.is_ascii(), "{title}");
+        }
+        assert_eq!(describe("10-Q/A", "").1, "Quarterly report (amended)");
+        let (_, title, _) = describe("8-K", "9.01,5.02,2.02");
+        assert_eq!(title, "Earnings release, Executive change");
+        assert_eq!(describe("8-K/A", "9.01").1, "Current report");
+        assert_eq!(abroad("quarterlyresults.htm").1, "Quarterly results");
+        assert!(EVENTS.iter().all(|(_, title, ..)| title.is_ascii()));
+    }
 
     fn flow(start: &str, end: &str, val: i64) -> serde_json::Value {
         let form = if end.ends_with("12-31") {

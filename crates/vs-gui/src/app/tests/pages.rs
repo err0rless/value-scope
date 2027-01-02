@@ -168,7 +168,7 @@ fn every_color(worlds: &[World], check: impl Fn(Appearance, &str, Color32) + Syn
                         let painted = hand.painted();
                         painted
                             .iter()
-                            .for_each(|(_, c)| check(appearance, name, *c));
+                            .for_each(|(_, c)| check(appearance, &name, *c));
                     }
                 });
             }
@@ -329,7 +329,7 @@ fn the_tabs_leave_room_for_both_corners() {
     }
     let mut hand = Hand::new(World::Live);
     hand.play("page 홈; gone; rest");
-    let names = PAGES.map(|(.., name)| name);
+    let names = PAGES.map(|(.., name)| name.get());
     let all = ["거래 방식: 실거래", "모두 중지"].into_iter().chain(names);
     let all: Vec<&str> = all.chain(["종목 검색", "AI에 질문"]).collect();
     let places: Vec<Rect> = all.iter().map(|name| hand.place(name)).collect();

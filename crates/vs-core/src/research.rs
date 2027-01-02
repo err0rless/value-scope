@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use serde::{Deserialize, Serialize};
 
-use crate::{Candle, Currency, Origin, Symbol, Time};
+use crate::{Candle, Currency, Origin, Phrase, Symbol, Time, phrase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Topic {
@@ -52,15 +52,19 @@ impl Theme {
         Self::Materials,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
+        self.names().get()
+    }
+
+    pub(crate) const fn names(self) -> Phrase {
         match self {
-            Self::America => "미국 증시",
-            Self::Korea => "국내 증시",
-            Self::Rates => "금리",
-            Self::Growth => "물가·경기",
-            Self::Currency => "환율",
-            Self::Trade => "무역",
-            Self::Materials => "원자재",
+            Self::America => phrase("미국 증시", "US stocks"),
+            Self::Korea => phrase("국내 증시", "Korean stocks"),
+            Self::Rates => phrase("금리", "Rates"),
+            Self::Growth => phrase("물가·경기", "Inflation & growth"),
+            Self::Currency => phrase("환율", "Currencies"),
+            Self::Trade => phrase("무역", "Global trade"),
+            Self::Materials => phrase("원자재", "Commodities"),
         }
     }
 }
@@ -97,19 +101,23 @@ impl Sector {
         Self::Property,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
+        self.names().get()
+    }
+
+    pub(crate) const fn names(self) -> Phrase {
         match self {
-            Self::Chips => "반도체",
-            Self::Software => "AI·소프트웨어",
-            Self::Cars => "자동차",
-            Self::Batteries => "2차전지",
-            Self::Energy => "에너지",
-            Self::Health => "제약·바이오",
-            Self::Finance => "금융",
-            Self::Defense => "방산·조선",
-            Self::Crypto => "가상자산",
-            Self::Consumer => "소비·유통",
-            Self::Property => "건설·부동산",
+            Self::Chips => phrase("반도체", "Chips"),
+            Self::Software => phrase("AI·소프트웨어", "AI & software"),
+            Self::Cars => phrase("자동차", "Autos"),
+            Self::Batteries => phrase("2차전지", "Batteries"),
+            Self::Energy => phrase("에너지", "Energy"),
+            Self::Health => phrase("제약·바이오", "Pharma & biotech"),
+            Self::Finance => phrase("금융", "Finance"),
+            Self::Defense => phrase("방산·조선", "Defense & ships"),
+            Self::Crypto => phrase("가상자산", "Crypto"),
+            Self::Consumer => phrase("소비·유통", "Consumer"),
+            Self::Property => phrase("건설·부동산", "Real estate"),
         }
     }
 }

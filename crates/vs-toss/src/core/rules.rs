@@ -11,8 +11,8 @@ use rust_decimal::{Decimal, dec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
-    Country, Currency, Event, Interval, OrderDraft, OrderPrice, OrderSize, Rule, RuleDraft,
-    RuleEntry, RuleState, RuleTicket, Side, Symbol, Time, TradeMode, Trigger,
+    Country, Currency, Event, Interval, OrderDraft, OrderPrice, OrderSize, Phrase, Rule, RuleDraft,
+    RuleEntry, RuleState, RuleTicket, Side, Symbol, Time, TradeMode, Trigger, phrase, tr, trf,
 };
 
 use super::look::{Look, Purpose};
@@ -35,9 +35,9 @@ use crate::limiter::Group;
 use crate::paper::Ledger;
 use crate::wire::{self, Fields, Price};
 
-const NOT_MADE: &str = "규칙을 만들지 않음";
-const NOT_CHANGED: &str = "규칙을 바꾸지 않음";
-const NOT_DELETED: &str = "규칙을 삭제하지 못함";
+const NOT_MADE: Phrase = phrase("규칙을 만들지 않음", "Rule not created");
+const NOT_CHANGED: Phrase = phrase("규칙을 바꾸지 않음", "Rule not changed");
+const NOT_DELETED: Phrase = phrase("규칙을 삭제하지 못함", "Couldn't delete the rule");
 /// What a rule did, newest first. Older entries go.
 const HISTORY: usize = 30;
 /// Above this the broker wants the user to agree to the amount, and rules have no second
@@ -51,9 +51,18 @@ const SOON: u32 = 3;
 /// that would be in the list by then.
 const SETTLED: u32 = 120;
 const PAGES: usize = 10;
-const UNCLEAR: &str = "직전에 주문했는지 확인하고 있습니다. 확인된 뒤에 다시 시도해 주세요.";
-pub const DELETED: &str = "토스증권에서 삭제되어 멈췄습니다.";
-const LEAVING: &str = "토스증권에서 등록을 해제하는 중입니다. 잠시 후 다시 시도해 주세요.";
+const UNCLEAR: Phrase = phrase(
+    "직전에 주문했는지 확인하고 있습니다. 확인된 뒤에 다시 시도해 주세요.",
+    "Checking whether it ordered just before. Try again once that is known.",
+);
+pub const DELETED: Phrase = phrase(
+    "토스증권에서 삭제되어 멈췄습니다.",
+    "Paused because it was deleted at Toss Securities.",
+);
+const LEAVING: Phrase = phrase(
+    "토스증권에서 등록을 해제하는 중입니다. 잠시 후 다시 시도해 주세요.",
+    "It is being removed at Toss Securities. Try again in a moment.",
+);
 /// Strategies whose rules are asked for in one go.
 const TREES: usize = 10;
 
@@ -147,12 +156,16 @@ impl Kept {
             return String::new();
         };
         let currency = self.rule.draft.symbol.country().currency();
-        let held = wire::grouped(held);
+        let held = wire::shares(held);
         match guard.cap.map(|cap| wire::money(cap, currency)) {
-            Some(cap) => format!(
-                " 보유 수량이 {held}주에서 바뀌거나 현재가가 {cap}보다 높으면 주문하지 않습니다."
+            Some(cap) => trf!(
+                " 보유 수량이 {held}에서 바뀌거나 현재가가 {cap}보다 높으면 주문하지 않습니다.",
+                " It only orders while you hold {held} and at a price of {cap} or lower."
             ),
-            None => format!(" 보유 수량이 {held}주에서 바뀌면 주문하지 않습니다."),
+            None => trf!(
+                " 보유 수량이 {held}에서 바뀌면 주문하지 않습니다.",
+                " It only orders while you hold {held}."
+            ),
         }
     }
 
@@ -229,6 +242,11 @@ pub fn pause_all(ledger: &mut Ledger, now: Time, why: &str) {
         rule.state = RuleState::Paused;
         note(rule, now, why);
     }
+}
+
+/// Whether the history has this, which may be from a time with another language.
+fn is_said(text: &str, phrase: Phrase) -> bool {
+    [phrase.korean, phrase.english].contains(&text)
 }
 
 pub fn title(draft: &RuleDraft) -> String {
@@ -443,12 +461,16 @@ impl Core {
     /// Older versions have registered purchases at the market price without a limit. The user hears
     /// once which ones may cost more than the limits allow.
     fn tell_open_ended(&mut self) {
-        const WHY: &str = "시장가로 등록되어 있어 한도보다 많은 금액으로 살 수 있습니다. 멈췄다가 \
-                           다시 켜면 상한이 있는 지정가로 바뀝니다.";
+        const WHY: Phrase = phrase(
+            "시장가로 등록되어 있어 한도보다 많은 금액으로 살 수 있습니다. 멈췄다가 \
+                           다시 켜면 상한이 있는 지정가로 바뀝니다.",
+            "Registered as a market order, so it may buy for more than the limits. Pause \
+             it and turn it on again to make it a limit order with a highest price.",
+        );
         let (now, mut names) = (self.now(), Vec::new());
         let open = self.kept.iter_mut().filter(|k| k.is_open());
         for kept in open.filter(|k| !k.rule.draft.trigger.is_daily()) {
-            let was_told = kept.rule.history.iter().any(|e| e.text == WHY);
+            let was_told = kept.rule.history.iter().any(|e| is_said(&e.text, WHY));
             if is_open_ended(&kept.rule.draft) && !was_told {
                 note(&mut kept.rule, now, WHY);
                 names.push(title(&kept.rule.draft));
@@ -456,7 +478,10 @@ impl Core {
         }
         if !names.is_empty() {
             self.keep_rules();
-            self.problem("규칙 확인", &format!("{}: {WHY}", names.join(", ")));
+            self.problem(
+                tr!("규칙 확인", "Check the rule"),
+                &format!("{}: {WHY}", names.join(", ")),
+            );
         }
     }
 
@@ -520,32 +545,47 @@ impl Core {
                 }
             };
             let (name, won_text) = (self.name_of(kept), wire::money(won, Currency::Krw));
-            (won > limits.per_order).then(|| format!("{name}(약 {won_text})"))
+            (won > limits.per_order)
+                .then(|| trf!("{name}(약 {won_text})", "{name} (about {won_text})"))
         });
         let too_large: Vec<String> = too_large.collect();
         let all = self.reserved(None);
         let mut text = String::new();
         if !too_large.is_empty() {
-            text += &format!(
+            text += &trf!(
                 " {}은 1회 한도보다 많이 주문할 수 있습니다.",
+                " {} can order for more than the limit per order.",
                 too_large.join(", ")
             );
         }
         if all.amount > limits.per_day {
-            text += &format!(
+            text += &trf!(
                 " 켜 둔 규칙이 모두 주문하면 약 {}으로 하루 매수 한도를 넘습니다.",
+                " If all active rules order, that is about {}, which is over the \
+                     daily buying limit.",
                 wire::money(all.amount, Currency::Krw)
             );
         }
         if all.orders > limits.orders_per_day {
-            text += &format!(
-                " 켜 둔 규칙 {}개가 모두 주문하면 하루 주문 횟수를 넘습니다.",
-                all.orders
+            let count = all.orders;
+            text += &trf!(
+                " 켜 둔 규칙 {count}개가 모두 주문하면 하루 주문 횟수를 넘습니다.",
+                " If all {count} active rules order, that is more than the number of orders per day."
             );
         }
         if !text.is_empty() {
-            let text = format!("{} 새 한도에 맞추려면 멈춘 뒤 다시 켜 주세요.", text.trim());
-            self.problem("켜 둔 규칙에는 새 한도가 적용되지 않음", &text);
+            let text = trf!(
+                "{} 새 한도에 맞추려면 멈춘 뒤 다시 켜 주세요.",
+                "{} To fit the new limits, pause them and turn them on again.",
+                text.trim()
+            );
+            self.problem(
+                tr!(
+                    "켜 둔 규칙에는 새 한도가 적용되지 않음",
+                    "The new limits don't apply to active rules"
+                ),
+                &text,
+            );
         }
     }
 
@@ -630,7 +670,7 @@ impl Core {
         if self.is_sample {
             return match mode {
                 TradeMode::Paper => self.start_on_paper(draft, old),
-                TradeMode::Live => self.problem(NOT_MADE, &self.no_connection()),
+                TradeMode::Live => self.problem(&NOT_MADE, &self.no_connection()),
             };
         }
         let era = self.desk.era();
@@ -641,8 +681,12 @@ impl Core {
         let symbol = draft.symbol.clone();
         self.look(&symbol, purpose, move |core, look| {
             if mode == TradeMode::Live && core.desk.era() != era {
-                let why = "그사이 거래 모드나 계좌, 연결이 바뀌었습니다. 다시 시도해 주세요.";
-                return core.problem(NOT_MADE, why);
+                let why = tr!(
+                    "그사이 거래 모드나 계좌, 연결이 바뀌었습니다. 다시 시도해 주세요.",
+                    "The trading mode, account or connection has changed meanwhile. Try \
+                     again."
+                );
+                return core.problem(&NOT_MADE, why);
             }
             let trouble = match &look {
                 Some(look) => look.trouble.clone(),
@@ -651,7 +695,7 @@ impl Core {
             match (trouble, look, mode) {
                 (None, Some(look), TradeMode::Live) => core.register(draft, &look, old),
                 (None, Some(_), TradeMode::Paper) => core.start_on_paper(draft, old),
-                (why, ..) => core.problem(NOT_MADE, &why.unwrap_or_default()),
+                (why, ..) => core.problem(&NOT_MADE, &why.unwrap_or_default()),
             }
         });
     }
@@ -660,13 +704,31 @@ impl Core {
     fn bad_start(&self, draft: &RuleDraft, held: Option<Decimal>, is_live: bool) -> Option<String> {
         let market = &self.market;
         let Some(listing) = market.listings.get(&draft.symbol) else {
-            return Some("종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.".into());
+            return Some(
+                tr!(
+                    "종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+                    "Couldn't check the stock. Try again in a moment."
+                )
+                .into(),
+            );
         };
         if listing.is_delisted || listing.is_halted {
-            return Some("거래가 정지되었거나 상장폐지된 종목입니다.".into());
+            return Some(
+                tr!(
+                    "거래가 정지되었거나 상장폐지된 종목입니다.",
+                    "Trading in this stock is halted, or it is delisted."
+                )
+                .into(),
+            );
         }
         let Some(quote) = market.quotes.get(&draft.symbol) else {
-            return Some("현재가를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.".into());
+            return Some(
+                tr!(
+                    "현재가를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+                    "Couldn't check the current price. Try again in a moment."
+                )
+                .into(),
+            );
         };
         let scale = market.scale(&draft.symbol)?;
         let today = trading_date(draft.symbol.country(), self.now());
@@ -674,10 +736,17 @@ impl Core {
             return Some(why);
         }
         match held {
-            None => Some("보유 수량을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.".into()),
-            Some(held) if draft.side == Side::Sell && draft.quantity > held => Some(format!(
-                "보유 수량 {}주보다 많이 팔 수 없습니다.",
-                wire::grouped(held)
+            None => Some(
+                tr!(
+                    "보유 수량을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+                    "Couldn't check the number of shares you hold. Try again in a moment."
+                )
+                .into(),
+            ),
+            Some(held) if draft.side == Side::Sell && draft.quantity > held => Some(trf!(
+                "보유 수량 {}보다 많이 팔 수 없습니다.",
+                "You can't sell more than the {} you hold.",
+                wire::shares(held)
             )),
             _ => None,
         }
@@ -686,7 +755,7 @@ impl Core {
     fn start_on_paper(&mut self, draft: RuleDraft, old: Option<String>) {
         let held = self.ledger().held(&draft.symbol);
         if let Some(why) = self.bad_start(&draft, Some(held), false) {
-            return self.problem(NOT_MADE, &why);
+            return self.problem(&NOT_MADE, &why);
         }
         let now = self.now();
         let (ledger, _, stale) = self.paper_parts();
@@ -699,7 +768,7 @@ impl Core {
                     return;
                 };
                 rule.state = RuleState::Watching;
-                note(rule, now, "다시 시작했습니다.");
+                note(rule, now, tr!("다시 시작했습니다.", "Started again."));
             }
             None => {
                 let mut rule = Rule {
@@ -711,14 +780,17 @@ impl Core {
                     created: now,
                     history: Vec::new(),
                 };
-                note(&mut rule, now, "시작했습니다.");
+                note(&mut rule, now, tr!("시작했습니다.", "Started."));
                 ledger.rules.insert(0, rule);
             }
         }
         stale.rules = true;
         stale.ledger = true;
-        let text = format!("{text}. 이 규칙은 앱이 켜져 있는 동안에만 작동합니다.");
-        self.done("모의 규칙 시작", &text);
+        let text = trf!(
+            "{text}. 이 규칙은 앱이 켜져 있는 동안에만 작동합니다.",
+            "{text}. This rule only works while the app is running."
+        );
+        self.done(tr!("모의 규칙 시작", "Paper rule started"), &text);
     }
 
     pub(super) fn switch_rule(&mut self, id: &str, is_on: bool) {
@@ -729,7 +801,7 @@ impl Core {
             match (rule.state, is_on) {
                 (RuleState::Watching, false) => {
                     rule.state = RuleState::Paused;
-                    note(rule, now, "멈췄습니다.");
+                    note(rule, now, tr!("멈췄습니다.", "Paused."));
                     stale.rules = true;
                     stale.ledger = true;
                 }
@@ -737,7 +809,13 @@ impl Core {
                     self.start_rule(draft, TradeMode::Paper, Some(id.into()));
                 }
                 (RuleState::Done | RuleState::Expired, true) => {
-                    self.problem(NOT_CHANGED, "이미 끝난 규칙입니다. 새로 만들어 주세요.");
+                    self.problem(
+                        &NOT_CHANGED,
+                        tr!(
+                            "이미 끝난 규칙입니다. 새로 만들어 주세요.",
+                            "This rule is already over. Create a new one."
+                        ),
+                    );
                 }
                 _ => {}
             }
@@ -745,37 +823,58 @@ impl Core {
         }
         let mode = self.mode;
         let Some(kept) = self.kept_rule(id) else {
-            let why = "이 앱에서 만들지 않은 규칙은 삭제만 할 수 있습니다. 멈추거나 바꾸려면 \
-                       토스증권 앱을 이용해 주세요.";
-            return self.problem(NOT_CHANGED, why);
+            let why = tr!(
+                "이 앱에서 만들지 않은 규칙은 삭제만 할 수 있습니다. 멈추거나 바꾸려면 \
+                       토스증권 앱을 이용해 주세요.",
+                "Rules that weren't created in this app can only be deleted. Use the \
+                 Toss Securities app to pause or change them."
+            );
+            return self.problem(&NOT_CHANGED, why);
         };
         let (draft, account) = (kept.rule.draft.clone(), kept.account);
         if is_on && self.is_elsewhere(account) {
-            let why = "다른 계좌의 규칙입니다. 그 계좌로 바꾼 뒤 다시 켜 주세요.";
-            return self.problem(NOT_CHANGED, why);
+            let why = tr!(
+                "다른 계좌의 규칙입니다. 그 계좌로 바꾼 뒤 다시 켜 주세요.",
+                "This rule belongs to another account. Switch to that account, then turn \
+                 it on again."
+            );
+            return self.problem(&NOT_CHANGED, why);
         }
         let Some(kept) = self.kept_rule(id) else {
             return;
         };
         match (kept.rule.state, is_on) {
-            (_, true) if kept.trace.is_some() => self.problem(NOT_CHANGED, UNCLEAR),
-            (_, true) if kept.is_leaving => self.problem(NOT_CHANGED, LEAVING),
+            (_, true) if kept.trace.is_some() => self.problem(&NOT_CHANGED, &UNCLEAR),
+            (_, true) if kept.is_leaving => self.problem(&NOT_CHANGED, &LEAVING),
             // It is being stopped already.
             (_, false) if kept.is_leaving => {}
             (RuleState::Watching, false) if kept.remote.is_none() => {
-                let why = "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 멈출 수 있습니다.";
-                self.problem(NOT_CHANGED, why);
+                let why = tr!(
+                    "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 멈출 수 있습니다.",
+                    "It isn't known yet whether this rule was registered. It can be \
+                     paused once that is known."
+                );
+                self.problem(&NOT_CHANGED, why);
             }
             (RuleState::Watching, false) => self.pause_rule(id),
             (RuleState::Paused | RuleState::Failed, true) if mode == TradeMode::Live => {
                 self.start_rule(draft, TradeMode::Live, Some(id.into()));
             }
             (RuleState::Paused | RuleState::Failed, true) => {
-                let why = "실거래 규칙은 실거래 모드에서만 다시 켤 수 있습니다.";
-                self.problem(NOT_CHANGED, why);
+                let why = tr!(
+                    "실거래 규칙은 실거래 모드에서만 다시 켤 수 있습니다.",
+                    "Live rules can only be turned on again in live mode."
+                );
+                self.problem(&NOT_CHANGED, why);
             }
             (RuleState::Done | RuleState::Expired, true) => {
-                self.problem(NOT_CHANGED, "이미 끝난 규칙입니다. 새로 만들어 주세요.");
+                self.problem(
+                    &NOT_CHANGED,
+                    tr!(
+                        "이미 끝난 규칙입니다. 새로 만들어 주세요.",
+                        "This rule is already over. Create a new one."
+                    ),
+                );
             }
             _ => {}
         }
@@ -784,12 +883,18 @@ impl Core {
     /// The broker can't pause one on request, so it is deleted there and kept here.
     fn pause_rule(&mut self, id: &str) {
         let Some(client) = self.connected_client() else {
-            return self.problem(NOT_CHANGED, &self.no_connection());
+            return self.problem(&NOT_CHANGED, &self.no_connection());
         };
         let key = id.to_owned();
         self.take_rule_back(client, id, move |core, left| match left {
-            Left::Gone => core.let_go(&key, "토스증권에서 등록을 해제해 멈췄습니다."),
-            left => core.tell_left(&key, NOT_CHANGED, &left),
+            Left::Gone => core.let_go(
+                &key,
+                tr!(
+                    "토스증권에서 등록을 해제해 멈췄습니다.",
+                    "Paused and removed from Toss Securities."
+                ),
+            ),
+            left => core.tell_left(&key, &NOT_CHANGED, &left),
         });
     }
 
@@ -806,25 +911,29 @@ impl Core {
             return self.delete_foreign(id);
         };
         if kept.trace.is_some() {
-            return self.problem(NOT_DELETED, UNCLEAR);
+            return self.problem(&NOT_DELETED, &UNCLEAR);
         }
         if kept.is_leaving {
-            return self.problem(NOT_DELETED, LEAVING);
+            return self.problem(&NOT_DELETED, &LEAVING);
         }
         if kept.remote.is_some() {
             let Some(client) = self.connected_client() else {
-                return self.problem(NOT_DELETED, &self.no_connection());
+                return self.problem(&NOT_DELETED, &self.no_connection());
             };
             let key = id.to_owned();
             return self.take_rule_back(client, id, move |core, left| match left {
                 Left::Gone => core.drop_rule(&key),
                 // What it has ordered has to stay in sight.
-                left => core.tell_left(&key, NOT_DELETED, &left),
+                left => core.tell_left(&key, &NOT_DELETED, &left),
             });
         }
         if kept.rule.state == RuleState::Watching {
-            let why = "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 삭제할 수 있습니다.";
-            return self.problem(NOT_DELETED, why);
+            let why = tr!(
+                "등록되었는지 아직 확인하지 못한 규칙입니다. 확인되면 삭제할 수 있습니다.",
+                "It isn't known yet whether this rule was registered. It can be deleted \
+                 once that is known."
+            );
+            return self.problem(&NOT_DELETED, why);
         }
         self.drop_rule(id);
     }
@@ -834,16 +943,19 @@ impl Core {
         let all = all.chain(&self.registry.strategies);
         let remote = all.map(|l| &l.remote).find(|r| foreign_id(r) == id);
         let (Some(remote), Some(account)) = (remote.cloned(), self.account) else {
-            return self.problem(NOT_DELETED, "없는 규칙입니다.");
+            return self.problem(
+                &NOT_DELETED,
+                tr!("없는 규칙입니다.", "There is no such rule."),
+            );
         };
         let Some(client) = self.connected_client() else {
-            return self.problem(NOT_DELETED, &self.no_connection());
+            return self.problem(&NOT_DELETED, &self.no_connection());
         };
         let call = remote.deletion(account);
         let job = move |client: &Client| undo(client, &call, || false).into();
         self.undo(client, job, move |core, parting| {
             if let Undone::Over(failure) | Undone::Failed(failure) = parting.undone {
-                core.problem(NOT_DELETED, &failure.text());
+                core.problem(&NOT_DELETED, &failure.text());
             } else {
                 core.registry.conditionals.retain(|l| l.remote != remote);
                 core.registry.strategies.retain(|l| l.remote != remote);
@@ -870,7 +982,7 @@ impl Core {
             // If that took only seconds, it doesn't need a line of its own.
             let history = &mut kept.rule.history;
             let is_brief = !kept.rule.draft.trigger.is_daily();
-            if is_brief && history.first().is_some_and(|e| e.text == TRACING) {
+            if is_brief && history.first().is_some_and(|e| is_said(&e.text, TRACING)) {
                 history.remove(0);
             }
             note(&mut kept.rule, now, why);
@@ -914,7 +1026,11 @@ impl Core {
         };
         let now = self.now();
         if self.journal.has_gap(now) {
-            return Err("주문 기록이 손상되어 오늘은 한도를 확인할 수 없습니다.".into());
+            return Err(tr!(
+                "주문 기록이 손상되어 오늘은 한도를 확인할 수 없습니다.",
+                "The order record is damaged, so the limits can't be checked today."
+            )
+            .into());
         }
         let is_same = |what: &What| match what {
             What::Rule(_, other) => other.symbol == draft.symbol,
@@ -922,18 +1038,30 @@ impl Core {
         };
         let mut lost = self.journal.entries().iter();
         if lost.any(|e| e.fate == Fate::Unknown && is_same(&e.what)) {
-            let why = "이 종목에 등록 여부를 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
-                       주세요.";
+            let why = tr!(
+                "이 종목에 등록 여부를 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
+                       주세요.",
+                "It is unknown whether a rule for this stock was registered. Try again \
+                 once that is known."
+            );
             return Err(why.into());
         }
         let has_trace = |k: &Kept| k.trace.is_some() && k.rule.draft.symbol == draft.symbol;
         if self.kept.iter().any(has_trace) {
-            let why = "이 종목에 주문했는지 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
-                       주세요.";
+            let why = tr!(
+                "이 종목에 주문했는지 확인하지 못한 규칙이 있습니다. 확인된 뒤에 다시 시도해 \
+                       주세요.",
+                "It is unknown whether a rule for this stock has ordered. Try again once \
+                 that is known."
+            );
             return Err(why.into());
         }
         if look.listing.is_none() || look.price.is_none() {
-            return Err("종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.".into());
+            return Err(tr!(
+                "종목 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+                "Couldn't check the stock. Try again in a moment."
+            )
+            .into());
         }
         if let Some(why) = self.bad_start(draft, look.held, true) {
             return Err(why);
@@ -941,11 +1069,19 @@ impl Core {
         let price = self.market.quotes.get(&draft.symbol).map(|q| q.price);
         let rate = self.rate_of(draft.symbol.country().currency());
         let (Some(rate), Some(amount)) = (rate, worth(draft, price)) else {
-            return Err("현재 환율을 확인하지 못해 한도를 계산할 수 없습니다.".into());
+            return Err(tr!(
+                "현재 환율을 확인하지 못해 한도를 계산할 수 없습니다.",
+                "Couldn't check the exchange rate, so the limits can't be calculated."
+            )
+            .into());
         };
         let won = amount.saturating_mul(rate).ceil();
         if won >= LARGE {
-            return Err("1억 원 이상을 거래하는 규칙은 만들 수 없습니다.".into());
+            return Err(tr!(
+                "1억 원 이상을 거래하는 규칙은 만들 수 없습니다.",
+                "Rules that trade ₩100 million or more can't be created."
+            )
+            .into());
         }
         let (usage, reserved) = (self.journal.usage(now), self.reserved(old));
         let limits = &self.settings.limits;
@@ -989,7 +1125,10 @@ impl Core {
 
     fn register(&mut self, draft: RuleDraft, look: &Look, old: Option<String>) {
         if self.mode != TradeMode::Live {
-            return self.problem(NOT_MADE, "실거래 모드가 아닙니다.");
+            return self.problem(
+                &NOT_MADE,
+                tr!("실거래 모드가 아닙니다.", "The app isn't in live mode."),
+            );
         }
         // Started by another request or deleted meanwhile. Two of it would order twice.
         if let Some(id) = &old
@@ -1001,16 +1140,18 @@ impl Core {
         let shown = self.registry.shown.as_ref().filter(|s| s.draft == draft);
         let terms = self.terms(&draft, look, shown.and_then(|s| s.cap), old.as_deref());
         let terms = match (terms, shown) {
-            (Ok(terms), Some(shown)) if is_daily && terms.held != shown.held => Err(format!(
-                "확인하는 사이에 보유 수량이 {}주에서 {}주로 바뀌었습니다. 다시 확인해 주세요.",
-                wire::grouped(shown.held),
-                wire::grouped(terms.held)
+            (Ok(terms), Some(shown)) if is_daily && terms.held != shown.held => Err(trf!(
+                "확인하는 사이에 보유 수량이 {}에서 {}로 바뀌었습니다. 다시 확인해 주세요.",
+                "The number of shares you hold changed from {} to {} during the \
+                     confirmation. Check it again.",
+                wire::shares(shown.held),
+                wire::shares(terms.held)
             )),
             (terms, _) => terms,
         };
         let terms = match terms {
             Ok(terms) => terms,
-            Err(why) => return self.problem(NOT_MADE, &why),
+            Err(why) => return self.problem(&NOT_MADE, &why),
         };
         // One that the broker has paused is still there.
         let id = old.clone().unwrap_or_default();
@@ -1019,17 +1160,29 @@ impl Core {
             return self.take_rule_back(terms.client, &id.clone(), move |core, left| match left {
                 // Above all, everything may have been stopped since.
                 Left::Gone if core.desk.era() != era => {
-                    let why = "다시 등록하려고 해제했지만, 그사이 전체 중지를 눌렀거나 거래 모드, \
-                               계좌, 연결이 바뀌어 등록하지 않았습니다.";
+                    let why = tr!(
+                        "다시 등록하려고 해제했지만, 그사이 전체 중지를 눌렀거나 거래 모드, \
+                               계좌, 연결이 바뀌어 등록하지 않았습니다.",
+                        "Removed to register it again, but meanwhile everything was \
+                         stopped or the trading mode, account or connection changed, so \
+                         it wasn't registered."
+                    );
                     let name = title(&draft);
                     core.end_rule(&id, RuleState::Paused, why);
-                    core.problem(NOT_CHANGED, &format!("{name}: {why}"));
+                    core.problem(&NOT_CHANGED, &format!("{name}: {why}"));
                 }
                 Left::Gone => {
-                    core.end_rule(&id, RuleState::Paused, "다시 등록하려고 해제했습니다.");
+                    core.end_rule(
+                        &id,
+                        RuleState::Paused,
+                        tr!(
+                            "다시 등록하려고 해제했습니다.",
+                            "Removed to register it again."
+                        ),
+                    );
                     core.start_rule(draft, TradeMode::Live, old);
                 }
-                left => core.tell_left(&id, NOT_CHANGED, &left),
+                left => core.tell_left(&id, &NOT_CHANGED, &left),
             });
         }
         let (now, key, draft) = (self.now(), new_key(), terms.draft);
@@ -1054,7 +1207,7 @@ impl Core {
             note: None,
         };
         if let Err(why) = self.journal.add(entry) {
-            return self.problem(NOT_MADE, &why);
+            return self.problem(&NOT_MADE, &why);
         }
         if self.kept_rule(&id).is_none() {
             self.kept.push(Kept {
@@ -1120,8 +1273,10 @@ impl Core {
                 if is_unwanted {
                     return self.delete_unwanted(id, None);
                 }
-                let mut text = format!(
+                let mut text = trf!(
                     "{}: {}. 앱을 꺼도 토스증권에서 계속 작동합니다.",
+                    "{}: {}. It goes on at Toss Securities even if the app is \
+                         closed.",
                     title(&draft),
                     action(&draft)
                 );
@@ -1130,10 +1285,14 @@ impl Core {
                     && is_price
                     && draft.price == OrderPrice::Market
                 {
-                    text += " 정규장이 아닐 때 조건을 충족하면 시장가 주문이 거부될 수 있습니다.";
+                    text += tr!(
+                        " 정규장이 아닐 때 조건을 충족하면 시장가 주문이 거부될 수 있습니다.",
+                        " If the condition is met outside the regular session, the market \
+                         order may be refused."
+                    );
                 }
                 text += &self.kept_rule(id).map(|k| k.checks()).unwrap_or_default();
-                self.done("규칙 등록", &text);
+                self.done(tr!("규칙 등록", "Rule registered"), &text);
             }
             Outcome::Refused(failure) | Outcome::Unsent(failure) => {
                 self.rule_failed(id, key, &failure.text());
@@ -1144,19 +1303,38 @@ impl Core {
                     e.given_up.get_or_insert(now);
                 });
                 if let Some(kept) = self.kept_rule(id) {
-                    note(&mut kept.rule, now, "등록되었는지 확인하고 있습니다.");
+                    note(
+                        &mut kept.rule,
+                        now,
+                        tr!(
+                            "등록되었는지 확인하고 있습니다.",
+                            "Checking whether it was registered."
+                        ),
+                    );
                 }
                 self.keep_rules();
                 let then = match is_unwanted {
-                    true => "확인되면 바로 해제합니다.",
-                    false => "확인되면 이 앱에도 표시합니다.",
+                    true => tr!(
+                        "확인되면 바로 해제합니다.",
+                        "Once that is known, it is removed right away."
+                    ),
+                    false => tr!(
+                        "확인되면 이 앱에도 표시합니다.",
+                        "Once that is known, this app shows it as well."
+                    ),
                 };
-                let text = format!(
+                let text = trf!(
                     "{}: 응답이 오지 않아 등록되었는지 알 수 없습니다. 다시 만들지 말고 토스증권 \
                      앱에서 확인해 주세요. {then}",
+                    "{}: there was no answer, so it is unknown whether the rule was \
+                         registered. Don't create it again, and check the Toss \
+                         Securities app. {then}",
                     title(&draft)
                 );
-                self.problem("규칙 등록을 확인하지 못함", &text);
+                self.problem(
+                    tr!("규칙 등록을 확인하지 못함", "Couldn't confirm the rule"),
+                    &text,
+                );
                 let account = self.journal.get(key).map(|e| e.account);
                 if let Some(account) = account {
                     self.hurry_for(account, &[Task::Conditionals, Task::Strategies]);
@@ -1174,7 +1352,11 @@ impl Core {
             kept.remote = Some(Remote::of(trigger, remote.into()));
             kept.since = Some(now);
             kept.is_unchecked = !trigger.is_daily();
-            let text = format!("토스증권에 등록했습니다.{}", kept.checks());
+            let text = trf!(
+                "토스증권에 등록했습니다.{}",
+                "Registered at Toss Securities.{}",
+                kept.checks()
+            );
             note(&mut kept.rule, now, text);
         }
         self.keep_rules();
@@ -1201,9 +1383,12 @@ impl Core {
             let is_there = kept.rule.state == RuleState::Watching && !kept.is_leaving;
             let currency = draft.symbol.country().currency();
             if let (Some(why), true) = (met(draft.trigger, price.price, currency), is_there) {
-                let why = format!(
+                let why = trf!(
                     "등록하는 사이에 가격이 조건을 지나 해제했습니다 ({why}). 가격을 확인한 뒤 다시 \
-                     켜거나 직접 주문해 주세요."
+                     켜거나 직접 주문해 주세요.",
+                    "The price passed the condition during the registration, so the \
+                         rule was removed ({why}). Check the price, then turn it on \
+                         again or order yourself."
                 );
                 passed.push((kept.rule.id.clone(), why));
             }
@@ -1239,16 +1424,21 @@ impl Core {
                 Left::Ended | Left::Ordering => return,
                 Left::Failed(_) if was_told => return,
                 Left::Failed(failure) => {
-                    let text = format!(
+                    let text = trf!(
                         "{name}: {} 이 규칙은 의도대로 작동하지 않을 수 있으니 토스증권 앱에서 \
                          취소해 주세요.",
+                        "{name}: {} This rule may not work as intended, so cancel it \
+                             in the Toss Securities app.",
                         failure.text()
                     );
-                    return core.problem("규칙을 해제하지 못함", &text);
+                    return core.problem(
+                        tr!("규칙을 해제하지 못함", "Couldn't remove the rule"),
+                        &text,
+                    );
                 }
             }
-            core.problem("규칙이 멈춤", &format!("{name}: {why}"));
-            core.tell_left(&key, NOT_CHANGED, &left);
+            core.problem(tr!("규칙이 멈춤", "Rule paused"), &format!("{name}: {why}"));
+            core.tell_left(&key, &NOT_CHANGED, &left);
         });
     }
 
@@ -1270,7 +1460,10 @@ impl Core {
         } else {
             self.end_rule(id, RuleState::Paused, why);
         }
-        self.problem("규칙을 등록하지 못함", &text);
+        self.problem(
+            tr!("규칙을 등록하지 못함", "Couldn't register the rule"),
+            &text,
+        );
     }
 
     // --- What the broker knows ------------------------------------------------
@@ -1403,11 +1596,19 @@ impl Core {
         }));
         let odd = all.filter(|l| l.draft.is_none()).count();
         if odd > self.registry.odd {
-            let text = format!(
+            let said = match odd {
+                1 => "1 conditional order or strategy".to_owned(),
+                _ => format!("{odd} conditional orders or strategies"),
+            };
+            let text = trf!(
                 "토스증권에 이 앱이 표시할 수 없는 조건주문이나 전략이 {odd}개 있습니다. \
-                 토스증권 앱에서 확인해 주세요."
+                 토스증권 앱에서 확인해 주세요.",
+                "Toss Securities has {said} that this app can't show. Check the Toss Securities app."
             );
-            self.inform("표시하지 못하는 규칙", &text);
+            self.inform(
+                tr!("표시하지 못하는 규칙", "Rules that can't be shown"),
+                &text,
+            );
         }
         self.registry.odd = odd;
     }
@@ -1490,19 +1691,29 @@ impl Core {
         let name = self.name_of(kept);
         if kept.is_unwanted {
             // That is what the user wanted, and the answer about it was lost.
-            self.end_rule(&kept.rule.id, RuleState::Paused, STOPPED);
-            let text = "전체 중지 때 해제하지 못한 규칙이 없어진 것을 확인했습니다.";
-            return self.inform("규칙 해제", &format!("{name}: {text}"));
+            self.end_rule(&kept.rule.id, RuleState::Paused, &STOPPED);
+            let text = tr!(
+                "전체 중지 때 해제하지 못한 규칙이 없어진 것을 확인했습니다.",
+                "Confirmed that the rule that couldn't be removed when everything was \
+                 stopped is gone."
+            );
+            return self.inform(tr!("규칙 해제", "Rule removed"), &format!("{name}: {text}"));
         }
-        self.end_rule(&kept.rule.id, RuleState::Paused, DELETED);
-        self.problem("규칙이 멈춤", &format!("{name}: {DELETED}"));
+        self.end_rule(&kept.rule.id, RuleState::Paused, &DELETED);
+        self.problem(
+            tr!("규칙이 멈춤", "Rule paused"),
+            &format!("{name}: {DELETED}"),
+        );
     }
 
     /// The same for one of which nobody knows what it has done until then.
     fn tell_lost(&self, kept: &Kept) {
         let name = self.name_of(kept);
-        let text = format!("{name}: {DELETED} 직전에 주문했는지 확인하고 있습니다.");
-        self.problem("규칙이 멈춤", &text);
+        let text = trf!(
+            "{name}: {DELETED} 직전에 주문했는지 확인하고 있습니다.",
+            "{name}: {DELETED} Checking whether it ordered just before."
+        );
+        self.problem(tr!("규칙이 멈춤", "Rule paused"), &text);
     }
 
     pub(super) fn take_state(&mut self, kept: &Kept, found: &Listed) {
@@ -1510,7 +1721,14 @@ impl Core {
         let now = self.now();
         match (found.state, kept.rule.state) {
             (RuleState::Done, _) => {
-                self.end_rule(id, RuleState::Done, "조건을 충족해 주문을 보냈습니다.");
+                self.end_rule(
+                    id,
+                    RuleState::Done,
+                    tr!(
+                        "조건을 충족해 주문을 보냈습니다.",
+                        "The condition was met, and the order was sent."
+                    ),
+                );
                 let draft = &kept.rule.draft;
                 let price = match found.is_profit {
                     true => draft.profit_price(),
@@ -1520,34 +1738,52 @@ impl Core {
                 self.tell_ordered(kept, found.orders.len());
             }
             (RuleState::Failed, _) => {
-                let why = "조건주문이 끝났지만 만들어진 주문이 없습니다. 토스증권 앱에서 이유를 \
-                           확인해 주세요.";
+                let why = tr!(
+                    "조건주문이 끝났지만 만들어진 주문이 없습니다. 토스증권 앱에서 이유를 \
+                           확인해 주세요.",
+                    "The conditional order is over, but it made no order. Check the \
+                     reason in the Toss Securities app."
+                );
                 self.end_rule(id, RuleState::Failed, why);
                 let text = format!("{}: {why}", self.name_of(kept));
-                self.problem("규칙 실행 실패", &text);
+                self.problem(tr!("규칙 실행 실패", "Rule failed"), &text);
             }
             (RuleState::Expired, _) => {
                 self.end_rule(
                     id,
                     RuleState::Expired,
-                    "조건을 충족하지 않고 기한이 지났습니다.",
+                    tr!(
+                        "조건을 충족하지 않고 기한이 지났습니다.",
+                        "The end date passed without the condition being met."
+                    ),
                 );
             }
             (RuleState::Paused, RuleState::Watching) => {
-                let why = "토스증권에서 일시 정지되었습니다. Open API 주문 일시 정지나 토스증권 \
-                           앱을 확인한 뒤 다시 켜 주세요.";
+                let why = tr!(
+                    "토스증권에서 일시 정지되었습니다. Open API 주문 일시 정지나 토스증권 \
+                           앱을 확인한 뒤 다시 켜 주세요.",
+                    "Suspended at Toss Securities. Check the Toss Securities app and \
+                     whether Open API orders are suspended, then turn it on again."
+                );
                 if let Some(kept) = self.kept_rule(id) {
                     kept.rule.state = RuleState::Paused;
                     note(&mut kept.rule, now, why);
                 }
                 self.keep_rules();
                 let text = format!("{}: {why}", self.name_of(kept));
-                self.problem("규칙이 멈춤", &text);
+                self.problem(tr!("규칙이 멈춤", "Rule paused"), &text);
             }
             (RuleState::Watching, RuleState::Paused) => {
                 if let Some(kept) = self.kept_rule(id) {
                     kept.rule.state = RuleState::Watching;
-                    note(&mut kept.rule, now, "토스증권에서 다시 시작되었습니다.");
+                    note(
+                        &mut kept.rule,
+                        now,
+                        tr!(
+                            "토스증권에서 다시 시작되었습니다.",
+                            "Started again at Toss Securities."
+                        ),
+                    );
                 }
                 self.keep_rules();
             }
@@ -1576,16 +1812,18 @@ impl Core {
 
     pub(super) fn tell_ordered(&self, kept: &Kept, count: usize) {
         let draft = &kept.rule.draft;
-        let count = match count {
-            0 | 1 => String::new(),
-            count => format!(" {count}건"),
+        let (name, action) = (self.name_of(kept), action(draft));
+        let text = match count {
+            0 | 1 => trf!(
+                "{name}: {action} 주문을 보냈습니다.",
+                "{name}: sent the order to {action}."
+            ),
+            _ => trf!(
+                "{name}: {action} 주문을 {count}건 보냈습니다.",
+                "{name}: sent {count} orders to {action}."
+            ),
         };
-        let text = format!(
-            "{}: {} 주문을{count} 보냈습니다.",
-            self.name_of(kept),
-            action(draft)
-        );
-        self.done("규칙 실행", &text);
+        self.done(tr!("규칙 실행", "Rule ordered"), &text);
     }
 
     /// A strategy that has ordered goes on until it is deleted, and orders again if nobody has
@@ -1600,13 +1838,20 @@ impl Core {
             return;
         }
         self.adopt_orders(kept, kept.rule.draft.price, &new);
-        let text = "전략이 삭제되기 전에 다시 주문했습니다.";
+        let text = tr!(
+            "전략이 삭제되기 전에 다시 주문했습니다.",
+            "It ordered again before the strategy was deleted."
+        );
         if let Some(kept) = self.kept_rule(&kept.rule.id) {
             note(&mut kept.rule, now, text);
         }
         self.keep_rules();
-        let text = format!("{}: {text} 주문 내역을 확인해 주세요.", self.name_of(kept));
-        self.problem("규칙 실행", &text);
+        let text = trf!(
+            "{}: {text} 주문 내역을 확인해 주세요.",
+            "{}: {text} Check the order history.",
+            self.name_of(kept)
+        );
+        self.problem(tr!("규칙 실행", "Rule ordered"), &text);
     }
 
     /// What strategies did. They would go on every day, but a rule of this app is for one
@@ -1693,7 +1938,7 @@ impl Core {
         let Some(last) = runs.iter().find(|r| r.is_triggered) else {
             return Work::Nothing;
         };
-        let day = |run: &Run| run.date.format("%-m월 %-d일").to_string();
+        let day = |run: &Run| wire::month_day(run.date);
         let mut days = busy_days(runs, today);
         if days.is_empty() {
             // The app was off for longer.
@@ -1701,15 +1946,25 @@ impl Core {
         }
         let (state, notes) = if days.is_empty() {
             let why = last.trouble.as_deref();
-            let why = why.unwrap_or("토스증권 앱에서 주문 내역을 확인해 주세요.");
-            let text = format!(
+            let why = why.unwrap_or(tr!(
+                "토스증권 앱에서 주문 내역을 확인해 주세요.",
+                "Check the order history in the Toss Securities app."
+            ));
+            let text = trf!(
                 "{}에 조건을 충족했지만 주문하지 못했습니다: {why}",
+                "The condition was met on {}, but it couldn't order: {why}",
                 day(last)
             );
             (RuleState::Failed, vec![text])
         } else {
             let notes = days.iter().rev();
-            let notes = notes.map(|r| format!("{}에 조건을 충족해 주문을 보냈습니다.", day(r)));
+            let notes = notes.map(|r| {
+                trf!(
+                    "{}에 조건을 충족해 주문을 보냈습니다.",
+                    "The condition was met on {}, and the order was sent.",
+                    day(r)
+                )
+            });
             (RuleState::Done, notes.collect())
         };
         if let Some(kept) = self.kept_rule(&kept.rule.id) {
@@ -1726,7 +1981,7 @@ impl Core {
         }
         if state == RuleState::Failed {
             let text = format!("{}: {}", self.name_of(kept), notes.concat());
-            self.problem("규칙 실행 실패", &text);
+            self.problem(tr!("규칙 실행 실패", "Rule failed"), &text);
         } else {
             let orders: Vec<String> = days.iter().flat_map(|r| r.orders.clone()).collect();
             self.adopt_orders(kept, kept.rule.draft.price, &orders);
@@ -1758,8 +2013,13 @@ impl Core {
             self.keep_rules();
         }
         for id in wrong {
-            let why = "토스증권에 등록된 조건으로는 여러 번 주문할 수 있어 해제했습니다. 다시 켜면 \
-                       한 번만 주문하는 조건으로 등록합니다.";
+            let why = tr!(
+                "토스증권에 등록된 조건으로는 여러 번 주문할 수 있어 해제했습니다. 다시 켜면 \
+                       한 번만 주문하는 조건으로 등록합니다.",
+                "The condition registered at Toss Securities could order several times, \
+                 so the rule was removed. Turn it on again to register a condition that \
+                 orders only once."
+            );
             self.give_up(&id, why.into());
         }
     }
@@ -1790,11 +2050,14 @@ impl Core {
             let since = since.unwrap_or(asked);
             kept.blocked = Some(since);
             if asked - since > limit {
-                let why = format!(
-                    "이 종목의 보유 수량이 {}주에서 {}주로 바뀌어 더 이상 주문하지 않습니다. 다시 \
+                let why = trf!(
+                    "이 종목의 보유 수량이 {}에서 {}로 바뀌어 더 이상 주문하지 않습니다. 다시 \
                      켜면 지금 수량에서 새로 시작합니다.",
-                    wire::grouped(before),
-                    wire::grouped(now)
+                    "The number of shares you hold changed from {} to {}, so it \
+                         doesn't order any more. Turn it on again to start anew from the \
+                         current number.",
+                    wire::shares(before),
+                    wire::shares(now)
                 );
                 blocked.push((kept.rule.id.clone(), why));
             }
@@ -1824,20 +2087,29 @@ impl Core {
                     // It is tried again with the next list.
                     kept.is_stuck = true;
                     if !was_told {
-                        let text = format!(
+                        let text = trf!(
                             "{name}: 주문은 끝났지만 토스증권에서 전략을 삭제하지 못했습니다. {} \
                              다시 주문할 수 있으니 삭제될 때까지 계속 시도합니다.",
+                            "{name}: the order is done, but the strategy couldn't be \
+                                 deleted at Toss Securities. {} It could order again, so \
+                                 the app keeps trying until it is deleted.",
                             failure.text()
                         );
-                        core.problem("규칙을 해제하지 못함", &text);
+                        core.problem(
+                            tr!("규칙을 해제하지 못함", "Couldn't remove the rule"),
+                            &text,
+                        );
                     }
                 }
                 _ => {
                     kept.is_stuck = false;
                     core.forget_rule(&key);
                     if was_told {
-                        let text = format!("{name}: 주문을 마친 전략을 삭제했습니다.");
-                        core.inform("규칙 해제", &text);
+                        let text = trf!(
+                            "{name}: 주문을 마친 전략을 삭제했습니다.",
+                            "{name}: the strategy was deleted after its order was done."
+                        );
+                        core.inform(tr!("규칙 해제", "Rule removed"), &text);
                     }
                 }
             }
@@ -1858,7 +2130,11 @@ impl Core {
         new.reverse();
         for run in &new {
             let why = run.trouble.as_deref().unwrap_or_default();
-            let text = format!("{} 확인 실패: {why}", run.date.format("%-m월 %-d일"));
+            let text = trf!(
+                "{} 확인 실패: {why}",
+                "Check on {} failed: {why}",
+                wire::month_day(run.date)
+            );
             note(&mut kept.rule, now, text);
             kept.noted = Some(run.date);
         }
@@ -1890,8 +2166,12 @@ impl Core {
         let is_late = self.is_late(&entry, asked);
         if let Some(first) = first {
             self.rule_arrived(id, &entry.key, first.remote.id());
-            let text = format!("{}: 등록된 것을 확인했습니다.", self.name_of(kept));
-            self.tell_found("규칙", &text, count);
+            let text = trf!(
+                "{}: 등록된 것을 확인했습니다.",
+                "{}: confirmed as registered.",
+                self.name_of(kept)
+            );
+            self.tell_found(tr!("규칙", "rule"), &text, count);
         } else if let Some(odd) = odd {
             // The right one may still come, or it may only be that nobody has asked for the rules
             // of a strategy yet.
@@ -1902,14 +2182,27 @@ impl Core {
         } else if is_whole && is_late {
             let why = match (is_near, is_later) {
                 (true, _) => {
-                    "토스증권에 내용이 같은 규칙이 없습니다. 비슷한 시각에 등록된 다른 규칙이 있으니, \
-                     다시 만들기 전에 토스증권 앱에서 확인해 주세요."
+                    tr!(
+                        "토스증권에 내용이 같은 규칙이 없습니다. 비슷한 시각에 등록된 다른 규칙이 있으니, \
+                     다시 만들기 전에 토스증권 앱에서 확인해 주세요.",
+                        "Toss Securities has no rule with the same content. Another rule \
+                         was registered around the same time, so check the Toss \
+                         Securities app before you create it again."
+                    )
                 }
                 (false, true) => {
-                    "토스증권에 등록되지 않은 것을 확인했습니다. 내용이 같은 규칙이 그 뒤에 다른 \
-                     곳에서 등록되어 그대로 두었습니다."
+                    tr!(
+                        "토스증권에 등록되지 않은 것을 확인했습니다. 내용이 같은 규칙이 그 뒤에 다른 \
+                     곳에서 등록되어 그대로 두었습니다.",
+                        "Confirmed that it wasn't registered at Toss Securities. A rule \
+                         with the same content was registered elsewhere later and was \
+                         left alone."
+                    )
                 }
-                (false, false) => "토스증권에 등록되지 않은 것을 확인했습니다.",
+                (false, false) => tr!(
+                    "토스증권에 등록되지 않은 것을 확인했습니다.",
+                    "Confirmed that it wasn't registered at Toss Securities."
+                ),
             };
             self.rule_failed(id, &entry.key, why);
         }
@@ -1922,18 +2215,29 @@ impl Core {
         let name = self.name_of(kept);
         let (what, why) = match &odd.draft {
             Some(_) => (
-                "종목과 방향, 수량, 등록 시각",
-                "나머지는 요청한 것과 달라 등록된 대로 표시하니",
+                tr!(
+                    "종목과 방향, 수량, 등록 시각",
+                    "stock, side, quantity and time of registration"
+                ),
+                tr!(
+                    "나머지는 요청한 것과 달라 등록된 대로 표시하니",
+                    "The rest differs from the request and is shown as registered."
+                ),
             ),
-            None => ("이름과 등록 시각", "내용은 읽지 못했으니"),
+            None => (
+                tr!("이름과 등록 시각", "name and time of registration"),
+                tr!("내용은 읽지 못했으니", "Its content couldn't be read."),
+            ),
         };
         let kind = match odd.remote {
-            Remote::Conditional(_) => "조건주문",
-            Remote::Strategy(_) => "전략",
+            Remote::Conditional(_) => tr!("조건주문", "conditional order"),
+            Remote::Strategy(_) => tr!("전략", "strategy"),
         };
-        let text = format!(
+        let text = trf!(
             "{what}이 같은 {kind}이 토스증권에 있어 이 규칙으로 봅니다. {why} 토스증권 앱에서 확인해 \
-             주세요."
+             주세요.",
+            "Toss Securities has a {kind} with the same {what}, so it is taken for \
+                 this rule. {why} Check the Toss Securities app."
         );
         let mut draft = kept.rule.draft.clone();
         if let Some((_, until)) = odd.label {
@@ -1971,7 +2275,10 @@ impl Core {
             note(&mut kept.rule, now, text.clone());
         }
         self.keep_rules();
-        self.problem("규칙 확인", &format!("{name}: {text}"));
+        self.problem(
+            tr!("규칙 확인", "Check the rule"),
+            &format!("{name}: {text}"),
+        );
     }
 
     // --- On paper -------------------------------------------------------------
@@ -2076,8 +2383,14 @@ impl Core {
             Some((true, why)) => self.fire(id, &why),
             other => {
                 let text = other.map_or_else(
-                    || "지표를 계산할 일봉이 부족합니다.".into(),
-                    |(_, text)| format!("조건 미충족: {text}"),
+                    || {
+                        tr!(
+                            "지표를 계산할 일봉이 부족합니다.",
+                            "There aren't enough daily prices for the indicator."
+                        )
+                        .into()
+                    },
+                    |(_, text)| trf!("조건 미충족: {text}", "Condition not met: {text}"),
                 );
                 let rules = ledger.rules.iter_mut();
                 for rule in rules.filter(|r| r.id == id) {
@@ -2110,10 +2423,22 @@ impl Core {
         };
         let (mut trouble, mut fill) = (None, None);
         if quantity <= Decimal::ZERO {
-            trouble = Some("주문할 수 있는 돈이나 수량이 없습니다.".to_owned());
+            trouble = Some(
+                tr!(
+                    "주문할 수 있는 돈이나 수량이 없습니다.",
+                    "There is no cash or there are no shares to order with."
+                )
+                .to_owned(),
+            );
         } else if draft.trigger.is_daily() && ledger.has_open(&draft.symbol, other) {
             // The broker refuses that to strategies, but not to conditional orders.
-            trouble = Some("반대 방향의 미체결 주문이 있습니다.".to_owned());
+            trouble = Some(
+                tr!(
+                    "반대 방향의 미체결 주문이 있습니다.",
+                    "There is an open order on the opposite side."
+                )
+                .to_owned(),
+            );
         } else {
             let order = OrderDraft {
                 symbol: draft.symbol.clone(),
@@ -2126,15 +2451,19 @@ impl Core {
             trouble = trouble.or(ledger.refusal(&order));
             fill = filled;
         }
-        let order = format!(
-            "모의 {} {}주",
+        let order = trf!(
+            "모의 {} {}",
+            "Paper {} of {}",
             wire::side_word(draft.side),
-            wire::grouped(quantity)
+            wire::shares(quantity)
         );
         let text = match &trouble {
-            Some(trouble) => format!("{why}. 주문하지 못했습니다: {trouble}"),
-            None if fill.is_some() => format!("{why}. {order} 체결"),
-            None => format!("{why}. {order} 접수"),
+            Some(trouble) => trf!(
+                "{why}. 주문하지 못했습니다: {trouble}",
+                "{why}. It couldn't order: {trouble}"
+            ),
+            None if fill.is_some() => trf!("{why}. {order} 체결", "{why}. {order} filled"),
+            None => trf!("{why}. {order} 접수", "{why}. {order} accepted"),
         };
         for rule in ledger.rules.iter_mut().filter(|r| r.id == id) {
             rule.state = match trouble {
@@ -2149,8 +2478,8 @@ impl Core {
         stale.ledger = true;
         let text = format!("{}: {text}", title(&draft));
         match trouble {
-            Some(_) => self.problem("모의 규칙 실행 실패", &text),
-            None => self.done("모의 규칙 실행", &text),
+            Some(_) => self.problem(tr!("모의 규칙 실행 실패", "Paper rule failed"), &text),
+            None => self.done(tr!("모의 규칙 실행", "Paper rule ordered"), &text),
         }
     }
 
@@ -2162,7 +2491,11 @@ impl Core {
             let today = trading_date(rule.draft.symbol.country(), now);
             if is_waiting && is_over(&rule.draft, today) {
                 rule.state = RuleState::Expired;
-                note(rule, now, "기한이 지났습니다.");
+                note(
+                    rule,
+                    now,
+                    tr!("기한이 지났습니다.", "The end date has passed."),
+                );
                 stale.rules = true;
                 stale.ledger = true;
             }

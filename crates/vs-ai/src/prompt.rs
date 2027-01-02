@@ -6,13 +6,38 @@ use serde_json::{Value, json};
 use vs_core::chrono::{Days, NaiveDate};
 use vs_core::{
     AiPoint, AiSection, AiSource, AiTask, Country, Currency, Decimal, Figures, Filing, FilingKind,
-    Filter, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Past, Payouts, Range,
-    RuleDraft, Scope, Side, Store, Symbol, Topic, Trigger, Unit,
+    Filter, Fundamentals, Interval, Metric, Multiples, News, OrderPrice, Past, Payouts, Phrase,
+    Range, RuleDraft, Scope, Side, Store, Symbol, Topic, Trigger, Unit, is_english, phrase, tr,
+    trf,
 };
 
+/// The rules below are in English for both. This is what differs in them.
+const SPOKEN: [(&str, Phrase); 4] = [
+    (
+        "{explain}",
+        phrase(
+            "Write Korean, in plain and businesslike 존댓말",
+            "Write plain and businesslike English, even where the data is in another language",
+        ),
+    ),
+    ("{write}", phrase("Write Korean.", "Write English.")),
+    ("{falls}", phrase("`5% 떨어지면`", "`if it falls 5%`")),
+    (
+        "{words}",
+        phrase("`싼` or `빚이 적은`", "`cheap` or `low debt`"),
+    ),
+];
+
+fn spoken(rules: &str) -> String {
+    let all = SPOKEN.iter();
+    all.fold(rules.into(), |rules, (mark, words)| {
+        rules.replace(mark, words)
+    })
+}
+
 const RULES: &str = "\
-You explain companies and news to one private investor inside a desktop app. Write Korean, \
-in plain and businesslike 존댓말, without emoji and without markup.
+You explain companies and news to one private investor inside a desktop app. {explain}, \
+without emoji and without markup.
 
 - Base every statement on the numbered sources in <data> and give their numbers in `sources`. \
 Reports of the company come first. What you only know from your training gets an empty `sources`. \
@@ -30,14 +55,14 @@ first appears.";
 
 const RULE_RULES: &str = "\
 You turn a sentence of an investor into the fields of a trading rule form. The user checks the \
-form afterwards. Write Korean.
+form afterwards. {write}
 
 - Only fill in what the sentence says. Never choose a price, quantity or direction yourself: if \
 one is missing or unclear, set `possible` to false and ask for it in `problem`.
 - The form knows these triggers: price_at_most, price_at_least, bracket (stop_loss and \
 take_profit), golden_cross and dead_cross (short and long, in days), rsi_at_most and rsi_at_least \
 (period and value). Anything else isn't possible.
-- Relative prices such as `5% 떨어지면` need the current price. If it isn't given, they aren't \
+- Relative prices such as {falls} need the current price. If it isn't given, they aren't \
 possible. Say so.
 - Prices are in the currency of the stock. Quantities are whole shares.
 - `limit_price` is for an order at a fixed price. In a bracket it is the one that cuts the loss.
@@ -46,11 +71,11 @@ possible. Say so.
 
 const SCREEN_RULES: &str = "\
 You turn a sentence of an investor into conditions that a stock screener can check. The user sees \
-and changes them afterwards. Write Korean.
+and changes them afterwards. {write}
 
 - Use only the metrics listed in the question, each at most once. `least` and `most` are in the \
 unit given there, and null where there is no limit.
-- Numbers in the sentence count exactly. Where it only has words such as `싼` or `빚이 적은`, \
+- Numbers in the sentence count exactly. Where it only has words such as {words}, \
 choose a common threshold and say in `note` which one you chose.
 - `turned_profitable` is for companies that earned something after a loss in the year before.
 - `country` is kr or us only if the sentence says so, and else both.
@@ -60,7 +85,7 @@ one sentence. Never replace it by something else.
 - Never name or recommend stocks.";
 
 pub struct Prompt {
-    pub rules: &'static str,
+    pub rules: String,
     pub question: String,
     pub schema: Value,
     pub sources: Vec<AiSource>,
@@ -152,8 +177,9 @@ pub fn filter_schema() -> Value {
 /// How many of what people say one of what the app counts in is. Nobody says 1조 as 1e12.
 fn scale(metric: Metric) -> (f64, &'static str) {
     match metric.unit() {
+        Unit::Won if is_english() => (1e9, "billion won"),
         Unit::Won => (1e8, "억원"),
-        Unit::Times => (1.0, "배"),
+        Unit::Times => (1.0, tr!("배", "times")),
         Unit::Percent => (0.01, "%"),
     }
 }
@@ -190,7 +216,10 @@ impl Material {
             .at
             .map(|at| at.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_default();
-        let summary = news.summary.as_deref().unwrap_or("(제목만 제공)");
+        let summary = news
+            .summary
+            .as_deref()
+            .unwrap_or(tr!("(제목만 제공)", "(title only)"));
         self.add(
             &format!("{} ({})", news.title, news.publisher),
             Some(&news.url),
@@ -201,9 +230,9 @@ impl Material {
     fn filing(&mut self, filing: &Filing) {
         let title = format!("{} ({})", name(filing), filing.source);
         let note = if filing.is_critical {
-            "중요 공시로 분류됨"
+            tr!("중요 공시로 분류됨", "marked as an important filing")
         } else {
-            "제목만 제공"
+            tr!("제목만 제공", "title only")
         };
         self.add(
             title.trim(),
@@ -220,14 +249,15 @@ fn name(filing: &Filing) -> String {
 }
 
 fn amount(value: Option<Decimal>) -> String {
-    value.map_or("알 수 없음".into(), |v| {
+    value.map_or(tr!("알 수 없음", "unknown").into(), |v| {
         v.round_dp(4).normalize().to_string()
     })
 }
 
 fn figures(kind: &str, f: &Figures) -> String {
-    format!(
+    trf!(
         "{kind}{}: 매출 {}, 영업이익 {}, 순이익 {}, EBITDA {}, 영업현금흐름 {}, 설비투자 {}, 잉여현금흐름 {}",
+        "{kind}{}: revenue {}, operating income {}, net income {}, EBITDA {}, operating cash flow {}, capex {}, free cash flow {}",
         f.period,
         amount(f.revenue),
         amount(f.operating_income),
@@ -253,10 +283,22 @@ pub fn reports<'a>(store: &'a Store, symbol: &Symbol) -> Vec<(&'a Filing, usize)
     let is_korean = |f: &Filing, names: &[&str]| {
         f.source == "DART" && names.iter().any(|name| f.title.contains(name))
     };
-    let annual =
-        newest(&|f| is_form(f, &["10-K", "20-F", "40-F"]) || is_korean(f, &["사업보고서"]));
-    let quarterly =
-        newest(&|f| is_form(f, &["10-Q"]) || is_korean(f, &["분기보고서", "반기보고서"]));
+    let annual = newest(&|f| {
+        is_form(f, &["10-K", "20-F", "40-F"]) || is_korean(f, &["사업보고서", "Annual report"])
+    });
+    let quarterly = newest(&|f| {
+        is_form(f, &["10-Q"]) || {
+            is_korean(
+                f,
+                &[
+                    "분기보고서",
+                    "반기보고서",
+                    "Quarterly report",
+                    "Half-year report",
+                ],
+            )
+        }
+    });
     let quarterly = quarterly.filter(|q| annual.is_none_or(|a| q.date > a.date));
     let last = quarterly.or(annual).map(|f| f.date);
     // Results are announced days or weeks before the report.
@@ -279,15 +321,18 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
     let Some((days, _)) = days else { return };
     let all = f.multiples(days);
     type Part = fn(&Multiples) -> Option<Decimal>;
-    let parts: [(&str, Option<Decimal>, Part); 4] = [
-        ("PER", f.per, |m| m.per),
-        ("PBR", f.pbr, |m| m.pbr),
-        ("EV/EBITDA", f.ev_ebitda, |m| m.ev_ebitda),
-        ("배당수익률", f.dividend_yield, |m| m.dividend_yield),
+    let parts: [(Metric, Option<Decimal>, Part); 4] = [
+        (Metric::Per, f.per, |m| m.per),
+        (Metric::Pbr, f.pbr, |m| m.pbr),
+        (Metric::EvEbitda, f.ev_ebitda, |m| m.ev_ebitda),
+        (Metric::DividendYield, f.dividend_yield, |m| {
+            m.dividend_yield
+        }),
     ];
-    for (name, now, part) in parts {
-        let write = |value: Decimal| match name {
-            "배당수익률" => format!("{}%", (value * Decimal::ONE_HUNDRED).round_dp(2)),
+    for (metric, now, part) in parts {
+        let name = metric.name();
+        let write = |value: Decimal| match metric {
+            Metric::DividendYield => format!("{}%", (value * Decimal::ONE_HUNDRED).round_dp(2)),
             _ => value.to_string(),
         };
         let Some(past) = now.and_then(|now| Past::of(&all, part, now)) else {
@@ -295,13 +340,17 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
         };
         let _ = writeln!(
             text,
-            "과거 {name} ({}~{}): 최저 {}, 중앙값 {}, 최고 {}, 지금보다 낮았던 날의 비율 {}%",
-            past.from,
-            past.to,
-            write(past.low),
-            write(past.middle),
-            write(past.high),
-            (past.rank * Decimal::ONE_HUNDRED).round(),
+            "{}",
+            trf!(
+                "과거 {name} ({}~{}): 최저 {}, 중앙값 {}, 최고 {}, 지금보다 낮았던 날의 비율 {}%",
+                "Past {name} ({} to {}): low {}, median {}, high {}, share of days lower than now {}%",
+                past.from,
+                past.to,
+                write(past.low),
+                write(past.middle),
+                write(past.high),
+                (past.rank * Decimal::ONE_HUNDRED).round(),
+            )
         );
     }
 }
@@ -309,29 +358,45 @@ fn past(text: &mut String, store: &Store, symbol: &Symbol, f: &Fundamentals) {
 /// `documents` are the texts of [`reports`], or why there is none.
 /// What a fund has paid within a year.
 fn payouts(store: &Store, fund: &Payouts, today: NaiveDate) -> String {
-    let mut text = String::from("ETF라서 재무제표가 없습니다.\n");
+    let mut text = String::from(tr!(
+        "ETF라서 재무제표가 없습니다.\n",
+        "This is an ETF, so it has no financial statements.\n"
+    ));
     let Some(year) = fund.year(today) else {
-        text.push_str("기록이 1년이 안 되어 분배율을 계산할 수 없습니다.\n");
+        text.push_str(tr!(
+            "기록이 1년이 안 되어 분배율을 계산할 수 없습니다.\n",
+            "The record is shorter than a year, so no distribution yield can be calculated.\n"
+        ));
         return text;
     };
     let price = store.quotes.get(&fund.symbol).map(|quote| quote.price);
     let share = price.and_then(|price| fund.yield_at(today, price));
     let sum = year.iter().map(|p| p.amount).sum();
     let share = share.and_then(|v| v.checked_mul(Decimal::ONE_HUNDRED));
-    let share = share.map_or("알 수 없음".into(), |v| format!("{}%", v.round_dp(2)));
+    let share = share.map_or(tr!("알 수 없음", "unknown").into(), |v| {
+        format!("{}%", v.round_dp(2))
+    });
     let _ = writeln!(
         text,
-        "최근 1년 분배율(세전, 현재가 기준) {}, 주당 분배금 합계 {}, 분배 {}번",
-        share,
-        amount(Some(sum)),
-        year.len(),
+        "{}",
+        trf!(
+            "최근 1년 분배율(세전, 현재가 기준) {}, 주당 분배금 합계 {}, 분배 {}번",
+            "Distribution yield of the last 12 months (before tax, at the current price) {}, distributions per share in total {}, number of distributions {}",
+            share,
+            amount(Some(sum)),
+            year.len(),
+        )
     );
     for paid in year {
         let _ = writeln!(
             text,
-            "{} 분배락: 주당 {}",
-            paid.day,
-            amount(Some(paid.amount))
+            "{}",
+            trf!(
+                "{} 분배락: 주당 {}",
+                "{} ex-date: {} per share",
+                paid.day,
+                amount(Some(paid.amount))
+            )
         );
     }
     text
@@ -348,7 +413,7 @@ fn company(
         let title = format!("{} ({})", name(filing), filing.date);
         let text = match text {
             Ok(text) => text,
-            Err(why) => &format!("본문을 읽지 못함: {why}"),
+            Err(why) => &trf!("본문을 읽지 못함: {why}", "Text could not be read: {why}"),
         };
         material.add(&title, filing.url.as_ref(), text);
     }
@@ -356,73 +421,95 @@ fn company(
         // Ratios of a sample price would look real.
         let is_sample = f.origin == vs_core::Origin::Sample;
         let unit = match f.currency {
-            Currency::Krw => "원",
-            Currency::Usd => "달러",
+            Currency::Krw => tr!("원", "won"),
+            Currency::Usd => tr!("달러", "US dollars"),
         };
-        let mut text = format!("단위: {unit}\n{}\n", figures("", &f.latest));
+        let mut text = trf!(
+            "단위: {unit}\n{}\n",
+            "Unit: {unit}\n{}\n",
+            figures("", &f.latest)
+        );
         // Newest first. The last quarter of a year ends with it, so each says what it is.
         for period in f.quarters.iter().rev() {
-            let _ = writeln!(text, "{}", figures("분기 ", period));
+            let _ = writeln!(text, "{}", figures(tr!("분기 ", "Quarter "), period));
         }
         for period in f.years.iter().rev() {
-            let _ = writeln!(text, "{}", figures("연간 ", period));
+            let _ = writeln!(text, "{}", figures(tr!("연간 ", "Year "), period));
         }
         let _ = writeln!(
             text,
-            "자본 {}, 자산 {}, 부채 {}, 차입금 {}, 현금 {}, ROE {}, 영업이익률 {}, 부채비율 {}, 매출 성장률 {}",
-            amount(f.equity),
-            amount(f.assets),
-            amount(f.liabilities),
-            amount(f.debt),
-            amount(f.cash),
-            amount(f.roe),
-            amount(f.operating_margin),
-            amount(f.debt_ratio),
-            amount(f.revenue_growth),
+            "{}",
+            trf!(
+                "자본 {}, 자산 {}, 부채 {}, 차입금 {}, 현금 {}, ROE {}, 영업이익률 {}, 부채비율 {}, 매출 성장률 {}",
+                "Equity {}, assets {}, liabilities {}, debt {}, cash {}, ROE {}, operating margin {}, liabilities/equity {}, revenue growth {}",
+                amount(f.equity),
+                amount(f.assets),
+                amount(f.liabilities),
+                amount(f.debt),
+                amount(f.cash),
+                amount(f.roe),
+                amount(f.operating_margin),
+                amount(f.debt_ratio),
+                amount(f.revenue_growth),
+            )
         );
         let _ = writeln!(
             text,
-            "주가 {}, 시가총액 {}, PER {}, PBR {}, PSR {}, EV/EBITDA {}, 배당수익률 {}",
-            f.price,
-            amount(f.market_cap),
-            amount(f.per),
-            amount(f.pbr),
-            amount(f.psr),
-            amount(f.ev_ebitda),
-            amount(f.dividend_yield),
+            "{}",
+            trf!(
+                "주가 {}, 시가총액 {}, PER {}, PBR {}, PSR {}, EV/EBITDA {}, 배당수익률 {}",
+                "Share price {}, market cap {}, P/E {}, P/B {}, P/S {}, EV/EBITDA {}, dividend yield {}",
+                f.price,
+                amount(f.market_cap),
+                amount(f.per),
+                amount(f.pbr),
+                amount(f.psr),
+                amount(f.ev_ebitda),
+                amount(f.dividend_yield),
+            )
         );
         let percent = |v: Option<Decimal>| {
             let v = v.and_then(|v| v.checked_mul(Decimal::ONE_HUNDRED));
-            v.map_or("알 수 없음".into(), |v| format!("{}%", v.round_dp(1)))
+            v.map_or(tr!("알 수 없음", "unknown").into(), |v| {
+                format!("{}%", v.round_dp(1))
+            })
         };
         let latest = &f.latest;
         let _ = writeln!(
             text,
-            "매출총이익률 {}, FCF 마진 {}, ROIC {}, FCF 수익률 {}, 순차입금 {}, 이자보상배율 {}, 배당성향 {}, 자사주 매입 수익률 {}, 1년간 주식 수 변화 {}, 최근 분기 매출 전년 대비 {}, 최근 분기 순이익 전년 대비 {}",
-            percent(latest.margin(|f| f.gross_profit)),
-            percent(latest.margin(|f| f.free_cash_flow)),
-            percent(f.roic()),
-            percent(f.cash_yield()),
-            amount(f.net_debt()),
-            amount(f.interest_cover()),
-            percent(f.payout()),
-            percent(f.buyback_yield()),
-            percent(f.share_change()),
-            percent(f.quarter_growth(|f| f.revenue)),
-            percent(f.quarter_growth(|f| f.net_income)),
+            "{}",
+            trf!(
+                "매출총이익률 {}, FCF 마진 {}, ROIC {}, FCF 수익률 {}, 순차입금 {}, 이자보상배율 {}, 배당성향 {}, 자사주 매입 수익률 {}, 1년간 주식 수 변화 {}, 최근 분기 매출 전년 대비 {}, 최근 분기 순이익 전년 대비 {}",
+                "Gross margin {}, FCF margin {}, ROIC {}, FCF yield {}, net debt {}, interest coverage {}, payout ratio {}, buyback yield {}, change in share count over a year {}, revenue of the last quarter YoY {}, net income of the last quarter YoY {}",
+                percent(latest.margin(|f| f.gross_profit)),
+                percent(latest.margin(|f| f.free_cash_flow)),
+                percent(f.roic()),
+                percent(f.cash_yield()),
+                amount(f.net_debt()),
+                amount(f.interest_cover()),
+                percent(f.payout()),
+                percent(f.buyback_yield()),
+                percent(f.share_change()),
+                percent(f.quarter_growth(|f| f.revenue)),
+                percent(f.quarter_growth(|f| f.net_income)),
+            )
         );
         past(&mut text, store, symbol, f);
         for note in &f.notes {
-            let _ = writeln!(text, "참고: {note}");
+            let _ = writeln!(text, "{}", trf!("참고: {note}", "Note: {note}"));
         }
         let day = f.as_of.map(|d| d.to_string()).unwrap_or_default();
         let sample = if is_sample {
-            " — 실제가 아닌 예시 수치"
+            tr!(" — 실제가 아닌 예시 수치", " — sample figures, not real")
         } else {
             ""
         };
         material.add(
-            &format!("재무제표 ({}, {day} 기준){sample}", f.source),
+            &trf!(
+                "재무제표 ({}, {day} 기준){sample}",
+                "Financial statements ({}, as of {day}){sample}",
+                f.source
+            ),
             None,
             &text,
         );
@@ -431,23 +518,42 @@ fn company(
         let text = match store.ai.shares_payouts() {
             true => payouts(store, fund, today),
             // The answer shouldn't say that there are none.
-            false => "ETF라서 재무제표가 없습니다. 분배율과 지난 분배금은 앱의 종목 화면에 나오지만, 사용자가 AI에 보내도록 켜지 않아 여기에는 없습니다.".into(),
+            false => tr!("ETF라서 재무제표가 없습니다. 분배율과 지난 분배금은 앱의 종목 화면에 나오지만, 사용자가 AI에 보내도록 켜지 않아 여기에는 없습니다.", "This is an ETF, so it has no financial statements. Its distribution yield and past distributions are on the stock page of the app, but the user has not allowed sending them to the AI, so they are missing here.").into(),
         };
         let sample = match fund.origin {
             vs_core::Origin::Live => "",
-            vs_core::Origin::Sample => " — 실제가 아닌 예시 수치",
+            vs_core::Origin::Sample => {
+                tr!(" — 실제가 아닌 예시 수치", " — sample figures, not real")
+            }
         };
-        material.add(&format!("분배금 ({}){sample}", fund.source), None, &text);
+        material.add(
+            &trf!(
+                "분배금 ({}){sample}",
+                "Distributions ({}){sample}",
+                fund.source
+            ),
+            None,
+            &text,
+        );
     }
     if let Some(quote) = store.quotes.get(symbol) {
         let rate = amount(quote.change_rate());
         material.add(
             match quote.origin {
-                vs_core::Origin::Live => "현재 시세 (토스증권)",
-                vs_core::Origin::Sample => "현재 시세 — 실제가 아닌 예시 수치",
+                vs_core::Origin::Live => {
+                    tr!("현재 시세 (토스증권)", "Current price (Toss Securities)")
+                }
+                vs_core::Origin::Sample => tr!(
+                    "현재 시세 — 실제가 아닌 예시 수치",
+                    "Current price — sample figures, not real"
+                ),
             },
             None,
-            &format!("{} 전일 대비 비율 {rate}", quote.price),
+            &trf!(
+                "{} 전일 대비 비율 {rate}",
+                "{} change from the previous day as a ratio {rate}",
+                quote.price
+            ),
         );
     }
     let is_read = |f: &&Filing| documents.iter().any(|d| d.filing.id == f.id);
@@ -471,9 +577,12 @@ fn briefing(material: &mut Material, store: &Store) {
         .map(|h| {
             let name = format!("{} ({})", h.name, h.symbol);
             if store.ai.shares_amounts {
-                format!(
+                trf!(
                     "{name} {}주, 평가액 {}, 오늘 {}",
-                    h.quantity, h.value, h.day_profit
+                    "{name} {} shares, value {}, today {}",
+                    h.quantity,
+                    h.value,
+                    h.day_profit
                 )
             } else {
                 name
@@ -482,9 +591,14 @@ fn briefing(material: &mut Material, store: &Store) {
         .collect();
     let watched: Vec<&str> = store.watched.iter().map(|s| store.name(s)).collect();
     material.add(
-        "내 종목",
+        tr!("내 종목", "My stocks"),
         None,
-        &format!("보유: {}\n관심: {}", held.join(" / "), watched.join(" / ")),
+        &trf!(
+            "보유: {}\n관심: {}",
+            "Holdings: {}\nWatchlist: {}",
+            held.join(" / "),
+            watched.join(" / ")
+        ),
     );
     // News about the own stocks first, then the economy and the fields of business.
     let is_own = |n: &&News| {
@@ -521,8 +635,12 @@ pub fn write(
 ) -> Result<Prompt, String> {
     let mut material = Material::default();
     let text = |material: Material, task: &str| Prompt {
-        rules: RULES,
-        question: format!("오늘은 {today}입니다. {}", wrapped(task, &material)),
+        rules: spoken(RULES),
+        question: trf!(
+            "오늘은 {today}입니다. {}",
+            "Today is {today}. {}",
+            wrapped(task, &material)
+        ),
         schema: text_schema(),
         sources: material.sources,
     };
@@ -530,18 +648,24 @@ pub fn write(
         AiTask::Company(symbol) => {
             company(&mut material, store, symbol, documents, today);
             if material.sources.is_empty() {
-                return Err("아직 이 종목의 재무제표, 공시, 뉴스를 받지 못했습니다.".into());
+                return Err(tr!(
+                    "아직 이 종목의 재무제표, 공시, 뉴스를 받지 못했습니다.",
+                    "No financials, filings or news of this stock have loaded yet."
+                )
+                .into());
             }
             let name = harmless(store.name(symbol));
-            let task = format!(
+            let task = trf!(
                 "{name} ({symbol})을 정리하세요. 섹션: 무엇으로 돈을 버는 회사인가, 최근 실적의 변화와 \
-                 원인, 좋게 볼 점, 조심할 점, 다음에 확인할 것. 섹션마다 2~4개 항목."
+                 원인, 좋게 볼 점, 조심할 점, 다음에 확인할 것. 섹션마다 2~4개 항목.",
+                "Explain {name} ({symbol}). Sections: How it makes money, What changed in the latest results and why, \
+ What looks good, What to be careful about, What to check next. 2 to 4 points per section."
             );
             Ok(text(material, &task))
         }
         AiTask::Filing(symbol, _) => {
             let Some(Document { filing, text: page }) = documents.first() else {
-                return Err("공시를 찾지 못했습니다.".into());
+                return Err(tr!("공시를 찾지 못했습니다.", "Filing not found.").into());
             };
             let title = format!("{} ({})", name(filing), filing.date);
             material.add(
@@ -550,20 +674,27 @@ pub fn write(
                 page.as_ref().map_err(String::clone)?,
             );
             let name = harmless(store.name(symbol));
-            let task = format!(
+            let task = trf!(
                 "{name}의 공시를 한국어로 요약하세요. 원문이 길면 일부만 제공됩니다. 섹션: 핵심 내용, \
-                 숫자로 본 변화, 주주에게 미치는 영향, 눈여겨볼 문구. 해당 없는 섹션은 빼세요."
+                 숫자로 본 변화, 주주에게 미치는 영향, 눈여겨볼 문구. 해당 없는 섹션은 빼세요.",
+                "Summarize this filing of {name} in English. Only a part is given if it is long. Sections: \
+ Key points, Changes in numbers, What it means for shareholders, Wording to note. Leave out sections that don't apply."
             );
             Ok(text(material, &task))
         }
         AiTask::Briefing => {
             briefing(&mut material, store);
             if material.sources.len() < 2 {
-                return Err("아직 받은 뉴스가 없습니다.".into());
+                return Err(tr!("아직 받은 뉴스가 없습니다.", "No news has loaded yet.").into());
             }
-            let task = "내 보유·관심 종목에 관련된 소식을 브리핑하세요. 섹션: 오늘의 핵심, 종목별 소식 \
+            let task = tr!(
+                "내 보유·관심 종목에 관련된 소식을 브리핑하세요. 섹션: 오늘의 핵심, 종목별 소식 \
                         (소식이 있는 종목만), 경제 일정과 변수. 같은 내용은 합치고, 단순 시황과 홍보성 기사는 \
-                        빼세요.";
+                        빼세요.",
+                "Brief me on the news about the stocks I hold and watch. Sections: Today in short, News by stock \
+ (only those with news), Economic events and risks. Merge what is the same, and leave out plain market \
+ reports and promotion."
+            );
             Ok(text(material, task))
         }
         AiTask::Ask(symbol, seen, question) => {
@@ -572,56 +703,77 @@ pub fn write(
             } else {
                 briefing(&mut material, store);
             }
-            let about = symbol
-                .as_ref()
-                .map(|s| format!("화면에 보이는 종목: {} ({s}). ", harmless(store.name(s))));
+            let about = symbol.as_ref().map(|s| {
+                trf!(
+                    "화면에 보이는 종목: {} ({s}). ",
+                    "Stock on screen: {} ({s}). ",
+                    harmless(store.name(s))
+                )
+            });
             let seen = seen.as_ref().map(|seen| {
-                format!(
-                    "사용자가 화면에서 가리킨 내용: 「{}」. 앱이 위 회사의 재무제표로 계산한 값이며, 질문의 \
+                let seen = harmless(&seen.replace('\n', ". "));
+                trf!(
+                    "사용자가 화면에서 가리킨 내용: 「{seen}」. 앱이 위 회사의 재무제표로 계산한 값이며, 질문의 \
                      '이거'는 이것을 뜻합니다. 괜찮은지 물으면 첫 문장에서 바로 평가하고, 왜 그런 값이 \
                      나왔는지, 계속될 수 있는지, 무엇이 달라지면 문제가 되는지를 자료로 설명하세요. ",
-                    harmless(&seen.replace('\n', ". "))
+"What the user points at on screen: \"{seen}\". The app calculated it from the financial statements \
+ of the company above, and 'this' in the question means it. If asked whether it is good, judge it in the \
+ first sentence, then explain from the data why it is so, whether it can last, and what would make it \
+ a problem. "
                 )
             });
             let about = about.into_iter().chain(seen).collect::<String>();
             let question = harmless(question.trim());
-            let task = format!(
+            let task = trf!(
                 "{}질문에 답하세요. 질문에 필요한 섹션만 쓰세요.\n질문: {question}",
+                "{}Answer the question. Write only the sections it needs.\nQuestion: {question}",
                 about
             );
             Ok(text(material, &task))
         }
         AiTask::Screen(wish) => {
+            // Who speaks English thinks of sums in dollars, while the app compares in won.
+            let rate = store.indicators.iter().find(|i| i.id == "USDKRW");
+            let rate = rate.filter(|_| is_english());
+            let dollar = rate.map_or(String::new(), |rate| {
+                format!("1 US dollar is {} won.\n", rate.value)
+            });
             let metrics = Metric::ALL.map(|metric| {
                 let (name, about) = (metric.name(), metric.about());
                 let country = if metric.is_korean() {
                     ""
                 } else {
-                    " 미국 종목만."
+                    tr!(" 미국 종목만.", " US stocks only.")
                 };
-                format!(
+                trf!(
                     "- {metric:?} ({name}, 단위 {}): {about}{country}",
+                    "- {metric:?} ({name}, unit {}): {about}{country}",
                     scale(metric).1
                 )
             });
             Ok(Prompt {
-                rules: SCREEN_RULES,
-                question: format!(
-                    "지표:\n{}\n\n문장: {}",
-                    metrics.join("\n"),
-                    harmless(wish.trim())
-                ),
+                rules: spoken(SCREEN_RULES),
+                question: dollar
+                    + &trf!(
+                        "지표:\n{}\n\n문장: {}",
+                        "Metrics:\n{}\n\nSentence: {}",
+                        metrics.join("\n"),
+                        harmless(wish.trim())
+                    ),
                 schema: filter_schema(),
                 sources: Vec::new(),
             })
         }
         AiTask::Rule(symbol, wish) => {
             let price = store.quotes.get(symbol);
-            let price = price.map_or("알 수 없음".into(), |q| q.price.to_string());
+            let price = price.map_or(tr!("알 수 없음", "unknown").into(), |q| {
+                q.price.to_string()
+            });
             Ok(Prompt {
-                rules: RULE_RULES,
-                question: format!(
+                rules: spoken(RULE_RULES),
+                question: trf!(
                     "종목: {} ({symbol}). 현재가: {price}. 오늘: {today}.\n문장: {}",
+                    "Stock: {} ({symbol}). Current price: {price}. Today: {today}.\nSentence: {}",
                     harmless(store.name(symbol)),
                     harmless(wish.trim())
                 ),
@@ -660,7 +812,7 @@ pub fn read_filter(answer: &Value) -> Result<(Filter, String), String> {
     }
     if answer["possible"] != true || filter.is_empty() {
         return Err(match note.is_empty() {
-            true => "조건으로 바꿀 수 있는 내용을 찾지 못했습니다. PER, 성장률처럼 숫자로 비교할 수 있는 말로 적어 주세요.".into(),
+            true => tr!("조건으로 바꿀 수 있는 내용을 찾지 못했습니다. PER, 성장률처럼 숫자로 비교할 수 있는 말로 적어 주세요.", "Nothing here can be turned into conditions. Use things that compare by number, such as P/E or growth.").into(),
             false => note,
         });
     }
@@ -709,7 +861,11 @@ pub fn read_rule(answer: &Value, symbol: &Symbol, today: NaiveDate) -> Result<Ru
     if answer["possible"] != true {
         let why = short(&answer["problem"], 300);
         return Err(if why.is_empty() {
-            "규칙으로 바꾸지 못했습니다.".into()
+            tr!(
+                "규칙으로 바꾸지 못했습니다.",
+                "Could not turn this into a rule."
+            )
+            .into()
         } else {
             why
         });
@@ -723,8 +879,18 @@ pub fn read_rule(answer: &Value, symbol: &Symbol, today: NaiveDate) -> Result<Ru
         (value > Decimal::ZERO).then_some(value)
     };
     let days = |name| u16::try_from(number(name)?).ok();
-    let need = |name| number(name).ok_or("조건의 숫자를 읽지 못했습니다.");
-    let need_days = |name| days(name).ok_or("조건의 기간을 읽지 못했습니다.");
+    let need = |name| {
+        number(name).ok_or(tr!(
+            "조건의 숫자를 읽지 못했습니다.",
+            "Could not read the number of the condition."
+        ))
+    };
+    let need_days = |name| {
+        days(name).ok_or(tr!(
+            "조건의 기간을 읽지 못했습니다.",
+            "Could not read the period of the condition."
+        ))
+    };
     let trigger = match answer["trigger"].as_str() {
         Some("price_at_most") => Trigger::PriceAtMost(need("price")?),
         Some("price_at_least") => Trigger::PriceAtLeast(need("price")?),
@@ -748,12 +914,24 @@ pub fn read_rule(answer: &Value, symbol: &Symbol, today: NaiveDate) -> Result<Ru
             period: need_days("period")?,
             value: need("value")?,
         },
-        _ => return Err("지원하지 않는 조건입니다.".into()),
+        _ => {
+            return Err(tr!(
+                "지원하지 않는 조건입니다.",
+                "This condition is not supported."
+            )
+            .into());
+        }
     };
     let side = match answer["side"].as_str() {
         Some("buy") => Side::Buy,
         Some("sell") => Side::Sell,
-        _ => return Err("매수인지 매도인지 알 수 없습니다.".into()),
+        _ => {
+            return Err(tr!(
+                "매수인지 매도인지 알 수 없습니다.",
+                "It is unclear whether to buy or sell."
+            )
+            .into());
+        }
     };
     let quantity = number("quantity").filter(|q| q.is_integer());
     let lives = days("days").unwrap_or(30).clamp(1, 90);
@@ -762,7 +940,10 @@ pub fn read_rule(answer: &Value, symbol: &Symbol, today: NaiveDate) -> Result<Ru
         symbol: symbol.clone(),
         trigger,
         side,
-        quantity: quantity.ok_or("몇 주인지 알려 주세요. 1주 단위로만 가능합니다.")?,
+        quantity: quantity.ok_or(tr!(
+            "몇 주인지 알려 주세요. 1주 단위로만 가능합니다.",
+            "Say how many shares. Only whole shares are possible."
+        ))?,
         price: number("limit_price").map_or(OrderPrice::Market, OrderPrice::Limit),
         profit_limit: None,
         until: today + Days::new(u64::from(lives)),
@@ -864,6 +1045,70 @@ mod tests {
         assert_eq!(note, "차트는 볼 수 없습니다.");
         assert!(read_filter(&answer(json!([]))).is_err());
         assert!(read_filter(&json!("nonsense")).is_err());
+    }
+
+    fn is_korean(text: &str) -> bool {
+        text.contains(|c: char| ('가'..='힣').contains(&c) || ('ㄱ'..='ㅣ').contains(&c))
+    }
+
+    #[test]
+    fn nothing_korean_is_asked_in_english() {
+        vs_core::speak_here(vs_core::Language::English);
+        let mut store = store();
+        let apple = Symbol::new("AAPL");
+        store.ai.shares_amounts = true;
+        store.ai.untrained = store.ai.tool;
+        let mut fund = sample::payouts(&apple).unwrap();
+        for is_known in [true, false] {
+            if !is_known {
+                fund.since = today();
+            }
+            store.apply(Event::Fund(Box::new(fund.clone())));
+            let seen = Some("P/E 30.2\nhigher than before".to_owned());
+            let question = "Is this good?".to_owned();
+            for task in [
+                AiTask::Company(apple.clone()),
+                AiTask::Filing(apple.clone(), String::new()),
+                AiTask::Briefing,
+                AiTask::Ask(Some(apple.clone()), seen, question.clone()),
+                AiTask::Ask(None, None, question),
+                AiTask::Rule(apple.clone(), "Buy 1 share if it falls 5%".into()),
+                AiTask::Screen("cheap companies".into()),
+            ] {
+                let documents = [Document {
+                    filing: sample::filings(&apple).remove(0),
+                    text: Ok("We sell phones.".into()),
+                }];
+                let prompt = write(&task, &store, &documents, today()).unwrap();
+                let Prompt {
+                    rules,
+                    question,
+                    schema,
+                    sources,
+                } = prompt;
+                let all = format!("{rules}{question}{schema}{sources:?}");
+                assert!(!is_korean(&all), "{all}");
+                assert!(rules.contains("English"));
+                assert!(!SPOKEN.iter().any(|(mark, _)| all.contains(mark)));
+            }
+        }
+        for answer in [json!({}), json!({ "possible": true })] {
+            assert!(!is_korean(&read_filter(&answer).unwrap_err()));
+            let why = read_rule(&answer, &apple, today()).unwrap_err();
+            assert!(!is_korean(&why));
+        }
+    }
+
+    #[test]
+    fn the_rules_ask_for_the_language_of_the_app() {
+        assert!(spoken(RULES).contains("Write Korean, in plain and businesslike 존댓말, without"));
+        for rules in [RULE_RULES, SCREEN_RULES] {
+            let rules = spoken(rules);
+            assert!(rules.contains("afterwards. Write Korean.\n"));
+            assert!(
+                rules.contains("`5% 떨어지면` need") || rules.contains("`싼` or `빚이 적은`, ")
+            );
+        }
     }
 
     #[test]

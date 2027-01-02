@@ -2,7 +2,7 @@
 //! what it has understood can be seen, and changed.
 
 use eframe::egui::{Context, Id, Key, Layout, Rect, Sense, Ui, Vec2, pos2, vec2};
-use vs_core::{AiState, AiTask, Command, Filter, Metric, Store};
+use vs_core::{AiState, AiTask, Command, Filter, Metric, Store, tr, trf};
 
 use super::{State, Wanted};
 use crate::app::{Act, Cx, ai, ask};
@@ -54,13 +54,22 @@ pub(super) fn take_answer(ctx: &Context, store: &Store, state: &mut State) {
             let rest = answer.summary.trim();
             let filter = answer.filter.clone().unwrap_or_default();
             if filter == Filter::default() {
-                let why = "조건으로 바꿀 수 있는 내용을 찾지 못했습니다.";
+                let why = tr!(
+                    "조건으로 바꿀 수 있는 내용을 찾지 못했습니다.",
+                    "Nothing in it could be turned into filters."
+                );
                 let why = if rest.is_empty() { why } else { rest };
                 Some(Outcome::Failed(why.into()))
             } else {
                 let order = order(&filter);
                 state.want(ctx, Wanted::new(filter, order));
-                let text = format!("AI({})가 조건으로 옮겼습니다. {rest}", ai::author(answer));
+                let text = {
+                    let author = ai::author(answer);
+                    trf!(
+                        "AI({author})가 조건으로 옮겼습니다. {rest}",
+                        "Turned into filters by AI ({author}). {rest}"
+                    )
+                };
                 Some(Outcome::Done(text.trim_end().into()))
             }
         }
@@ -83,10 +92,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, wish: &mut Wish) {
     let job = wish.asked.as_ref().and_then(|task| ai::find(store, task));
     let passed = job.map(|job| ai::duration(ai::seconds(ui.ctx(), cx.now, job)));
     let field = Field {
-        hint: "말로 적기: PER 15 아래, 매출 20% 성장",
+        hint: tr!(
+            "말로 적기: PER 15 아래, 매출 20% 성장",
+            "P/E below 15, revenue up 20%"
+        ),
         unit: passed.as_deref().unwrap_or_default(),
         inset: [38.0, BUTTON + 2.0 * EDGE],
-        ..Field::new("찾는 조건을 말로 적기", rect.width())
+        ..Field::new(
+            tr!("찾는 조건을 말로 적기", "Describe what you look for"),
+            rect.width(),
+        )
     };
     let response = field.put(ui, Id::new("find wish"), rect, &mut wish.text);
     let is_entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -101,7 +116,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, wish: &mut Wish) {
     let place = Rect::from_center_size(at, Vec2::splat(BUTTON));
     if let Some(job) = job {
         let is_clicked = inside(ui, "cancel", place, Layout::default(), |ui| {
-            icon_button(ui, Icon::Close, "AI로 조건 채우기 취소", true).clicked()
+            icon_button(
+                ui,
+                Icon::Close,
+                tr!("AI로 조건 채우기 취소", "Cancel filling in filters with AI"),
+                true,
+            )
+            .clicked()
         });
         if is_clicked {
             cx.send(Command::CancelAi(job.id));
@@ -110,7 +131,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, wish: &mut Wish) {
     } else {
         let text = wish.text.trim();
         let is_ready = !text.is_empty();
-        let is_sent = ask::send_button(ui, place, "AI로 조건 채우기", is_ready);
+        let is_sent = ask::send_button(
+            ui,
+            place,
+            tr!("AI로 조건 채우기", "Fill in filters with AI"),
+            is_ready,
+        );
         if is_ready && (is_sent || is_entered) {
             let task = AiTask::Screen(text.into());
             cx.act(Act::Explain(task.clone()));

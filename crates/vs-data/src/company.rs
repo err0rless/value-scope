@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vs_core::{
-    Command, Country, Event, Filing, Link, Origin, Payouts, Quote, Secret, Source, Stock, Symbol,
-    Tone, Yearly, sample,
+    Command, Country, Event, Filing, Link, Origin, Payouts, Phrase, Quote, Secret, Source, Stock,
+    Symbol, Tone, Yearly, is_english, phrase, sample, tr, trf,
 };
 
 use crate::census::Measured;
@@ -35,16 +35,39 @@ const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
 const RATIOS_EVERY: Duration = Duration::from_secs(5);
 
-const NO_KEY: &str = "국내 기업의 재무제표와 공시를 보려면 설정에서 OpenDART 인증키를 입력해 주세요. 인증키는 opendart.fss.or.kr에서 무료로 발급됩니다.";
-const NO_CIK: &str = "이 종목의 SEC 등록번호를 아직 모릅니다. 설정에서 SEC 연락처를 입력하면 전체 종목 목록을 받을 수 있습니다.";
-const NO_CONTACT: &str = "SEC는 공시 원문을 요청할 때 연락처를 요구합니다. 설정에서 SEC 연락처(이메일)를 입력해 주세요. SEC에만 전송됩니다.";
-const ETF: &str = "ETF는 기업이 아니라서 재무제표가 없습니다.";
-const NO_FUND_KEY: &str = "ETF는 기업이 아니라서 재무제표가 없습니다. 분배율을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.";
-const NO_FUND: &str =
-    "ETF는 기업이 아니라서 재무제표가 없고, Tiingo에는 이 ETF의 분배금 자료가 없습니다.";
-const NO_PAY_KEY: &str = "배당락일과 지난 배당금을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.";
-const NO_PAY: &str = "Tiingo에 이 종목의 배당 기록이 없습니다.";
-const OFFLINE: &str = "인터넷에 연결할 수 없습니다.";
+const NO_KEY: Phrase = phrase(
+    "국내 기업의 재무제표와 공시를 보려면 설정에서 OpenDART 인증키를 입력해 주세요. 인증키는 opendart.fss.or.kr에서 무료로 발급됩니다.",
+    "To see financials and filings of Korean companies, enter an OpenDART key in Settings. Keys are free at opendart.fss.or.kr.",
+);
+const NO_CIK: Phrase = phrase(
+    "이 종목의 SEC 등록번호를 아직 모릅니다. 설정에서 SEC 연락처를 입력하면 전체 종목 목록을 받을 수 있습니다.",
+    "The SEC number of this stock is not known yet. Enter an SEC contact in Settings to load the full list of stocks.",
+);
+const NO_CONTACT: Phrase = phrase(
+    "SEC는 공시 원문을 요청할 때 연락처를 요구합니다. 설정에서 SEC 연락처(이메일)를 입력해 주세요. SEC에만 전송됩니다.",
+    "The SEC asks for a contact when documents are requested. Enter an SEC contact (email) in Settings. It is sent only to the SEC.",
+);
+const ETF: Phrase = phrase(
+    "ETF는 기업이 아니라서 재무제표가 없습니다.",
+    "An ETF is not a company, so it has no financial statements.",
+);
+const NO_FUND_KEY: Phrase = phrase(
+    "ETF는 기업이 아니라서 재무제표가 없습니다. 분배율을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.",
+    "An ETF is not a company, so it has no financial statements. To see its distribution yield, enter a Tiingo token in Settings. Tokens are free at tiingo.com.",
+);
+const NO_FUND: Phrase = phrase(
+    "ETF는 기업이 아니라서 재무제표가 없고, Tiingo에는 이 ETF의 분배금 자료가 없습니다.",
+    "An ETF is not a company, so it has no financial statements, and Tiingo has no distributions for this one.",
+);
+const NO_PAY_KEY: Phrase = phrase(
+    "배당락일과 지난 배당금을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.",
+    "To see ex-dates and past dividends, enter a Tiingo token in Settings. Tokens are free at tiingo.com.",
+);
+const NO_PAY: Phrase = phrase(
+    "Tiingo에 이 종목의 배당 기록이 없습니다.",
+    "Tiingo has no dividend record for this stock.",
+);
+const OFFLINE: Phrase = phrase("인터넷에 연결할 수 없습니다.", "No internet connection.");
 
 /// Files that can be thrown away at any time.
 #[derive(Clone)]
@@ -218,11 +241,23 @@ pub fn trouble(source: &str, failure: &Failure) -> String {
     match failure {
         Failure::Offline => OFFLINE.into(),
         Failure::Status(429 | 403) => {
-            format!("{source}가 요청을 거절했습니다. 잠시 뒤에 다시 시도해 주세요.")
+            trf!(
+                "{source}가 요청을 거절했습니다. 잠시 뒤에 다시 시도해 주세요.",
+                "{source} refused the request. Try again in a moment."
+            )
         }
-        Failure::Status(404) => format!("{source}에 이 기업의 자료가 없습니다."),
-        Failure::Status(code) => format!("{source}가 응답하지 않습니다 ({code})."),
-        Failure::Malformed => format!("{source}의 응답을 읽지 못했습니다."),
+        Failure::Status(404) => trf!(
+            "{source}에 이 기업의 자료가 없습니다.",
+            "{source} has no data on this company."
+        ),
+        Failure::Status(code) => trf!(
+            "{source}가 응답하지 않습니다 ({code}).",
+            "{source} is not responding ({code})."
+        ),
+        Failure::Malformed => trf!(
+            "{source}의 응답을 읽지 못했습니다.",
+            "Could not read the answer from {source}."
+        ),
     }
 }
 
@@ -309,7 +344,11 @@ impl Desk<'_> {
                     }
                     Err(detail) => self.tell(Event::Message {
                         tone: Tone::Problem,
-                        title: "OpenDART 인증키를 삭제하지 못함".into(),
+                        title: tr!(
+                            "OpenDART 인증키를 삭제하지 못함",
+                            "Could not delete the OpenDART key"
+                        )
+                        .into(),
                         detail,
                     }),
                 }
@@ -324,7 +363,11 @@ impl Desk<'_> {
                     }
                     Err(detail) => self.tell(Event::Message {
                         tone: Tone::Problem,
-                        title: "Tiingo 토큰을 삭제하지 못함".into(),
+                        title: tr!(
+                            "Tiingo 토큰을 삭제하지 못함",
+                            "Could not delete the Tiingo token"
+                        )
+                        .into(),
                         detail,
                     }),
                 }
@@ -385,7 +428,10 @@ impl Desk<'_> {
     fn save_fund_key(&mut self, key: Secret) {
         let key = Secret(key.0.trim().to_owned());
         if !fund::is_plausible(&key) {
-            let why = "Tiingo 토큰은 영문과 숫자로만 되어 있습니다.";
+            let why = tr!(
+                "Tiingo 토큰은 영문과 숫자로만 되어 있습니다.",
+                "A Tiingo token has only letters and digits."
+            );
             return self.link(Source::Tiingo, Link::Failed(why.into()));
         }
         self.link(Source::Tiingo, Link::Connecting);
@@ -398,7 +444,11 @@ impl Desk<'_> {
             // It works until the app closes.
             self.tell(Event::Message {
                 tone: Tone::Problem,
-                title: "Tiingo 토큰을 저장하지 못함".into(),
+                title: tr!(
+                    "Tiingo 토큰을 저장하지 못함",
+                    "Could not save the Tiingo token"
+                )
+                .into(),
                 detail,
             });
         }
@@ -412,7 +462,7 @@ impl Desk<'_> {
         if symbol.country() != Country::Us {
             return Err(ETF.into());
         }
-        self.ask_tiingo(symbol, NO_FUND_KEY, NO_FUND)
+        self.ask_tiingo(symbol, &NO_FUND_KEY, &NO_FUND)
     }
 
     /// `missing` says what to do without a token, and `none` that there is nothing.
@@ -459,7 +509,10 @@ impl Desk<'_> {
         // The key goes into an address, so nothing else may be in it.
         let is_plausible = key.0.len() == 40 && key.0.bytes().all(|b| b.is_ascii_alphanumeric());
         if !is_plausible {
-            let why = "OpenDART 인증키는 영문과 숫자 40자리입니다.";
+            let why = tr!(
+                "OpenDART 인증키는 영문과 숫자 40자리입니다.",
+                "An OpenDART key is 40 letters and digits."
+            );
             return self.link(Source::Dart, Link::Failed(why.into()));
         }
         self.link(Source::Dart, Link::Connecting);
@@ -475,7 +528,11 @@ impl Desk<'_> {
             // It works until the app closes.
             self.tell(Event::Message {
                 tone: Tone::Problem,
-                title: "OpenDART 인증키를 저장하지 못함".into(),
+                title: tr!(
+                    "OpenDART 인증키를 저장하지 못함",
+                    "Could not save the OpenDART key"
+                )
+                .into(),
                 detail: why,
             });
         }
@@ -503,7 +560,11 @@ impl Desk<'_> {
             self.link(Source::Dart, Link::Connected);
         }
         found.map_err(|trouble| match trouble {
-            Trouble::Empty => "OpenDART에 이 종목의 자료가 없습니다.".into(),
+            Trouble::Empty => tr!(
+                "OpenDART에 이 종목의 자료가 없습니다.",
+                "OpenDART has no data on this stock."
+            )
+            .into(),
             Trouble::Key(why) => {
                 self.link(Source::Dart, Link::Failed(why.clone()));
                 why
@@ -530,7 +591,10 @@ impl Desk<'_> {
         let wanted = plain(symbol.as_str());
         let known = known(&wanted);
         let listed = american_companies(&self.http, &self.kept.sec_contact, &self.cache);
-        let why = "SEC 목록에 없는 종목입니다. ETF이거나 해외 기업일 수 있습니다.";
+        let why = tr!(
+            "SEC 목록에 없는 종목입니다. ETF이거나 해외 기업일 수 있습니다.",
+            "This stock is not on the SEC list. It may be an ETF or a foreign company."
+        );
         match (listed.map(|list| list.get(&wanted).copied()), known) {
             (Ok(Some(new)), known) => Ok((new, known.filter(|old| *old != new))),
             (_, Some(known)) => Ok((known, None)),
@@ -645,17 +709,26 @@ impl Desk<'_> {
         }
         if currency != "USD" {
             let worth = economy::worth(&self.http, &currency, now().date_naive());
-            let why = format!("{currency} 환율을 받지 못해 지표를 계산하지 못했습니다.");
+            let why = trf!(
+                "{currency} 환율을 받지 못해 지표를 계산하지 못했습니다.",
+                "No exchange rate for {currency}, so the figures could not be calculated."
+            );
             statements = statements.into_dollars(&currency, &worth.map_err(|_| why)?);
         }
         if let Some(end) = unread {
-            let day = end.format("%Y년 %-m월");
+            let day = end.format(tr!("%Y년 %-m월", "%b %Y"));
             let help = if self.kept.sec_contact.is_empty() {
-                " 설정에서 SEC 연락처를 입력하면 보고서에서 직접 읽습니다."
+                tr!(
+                    " 설정에서 SEC 연락처를 입력하면 보고서에서 직접 읽습니다.",
+                    " Enter an SEC contact in Settings to read them from the report itself."
+                )
             } else {
                 ""
             };
-            let note = format!("{day}까지의 보고서가 나왔지만 수치를 읽지 못했습니다.{help}");
+            let note = trf!(
+                "{day}까지의 보고서가 나왔지만 수치를 읽지 못했습니다.{help}",
+                "A report up to {day} is out, but its figures could not be read.{help}"
+            );
             statements.notes.insert(0, note);
             statements.is_behind = true;
         }
@@ -723,7 +796,9 @@ impl Desk<'_> {
         if symbol.country() == Country::Kr && self.settings.dart_key.is_none() {
             return Err(NO_KEY.into());
         }
-        let name = format!("reports-{REPORTS}-{symbol}");
+        // Notes and names of periods are in the language that they were made in.
+        let language = if is_english() { "-en" } else { "" };
+        let name = format!("reports-{REPORTS}-{symbol}{language}");
         if let Some(statements) = self.cache.get(&name, STATEMENTS_LAST) {
             return Ok(statements);
         }
@@ -752,14 +827,22 @@ impl Desk<'_> {
 
     fn read_filing(&mut self, filing: &Filing, most: usize) -> Result<String, String> {
         if filing.origin == Origin::Sample {
-            return Err("예시 공시라서 원문이 없습니다.".into());
+            return Err(tr!(
+                "예시 공시라서 원문이 없습니다.",
+                "This is a sample filing without a document."
+            )
+            .into());
         }
         match filing.source.as_str() {
             "DART" if filing.id.bytes().all(|b| b.is_ascii_digit()) => {
                 self.with_dart(&filing.symbol, |dart, _| dart.document(&filing.id, most))
             }
             "SEC" => self.read_american_filing(filing, most),
-            _ => Err("원문을 제공하지 않는 공지입니다.".into()),
+            _ => Err(tr!(
+                "원문을 제공하지 않는 공지입니다.",
+                "This notice has no document."
+            )
+            .into()),
         }
     }
 
@@ -768,9 +851,15 @@ impl Desk<'_> {
             .url
             .as_deref()
             .filter(|url| url.starts_with("https://www.sec.gov/"));
-        let url = url.ok_or("공시 원문의 주소를 알 수 없습니다.")?;
+        let url = url.ok_or(tr!(
+            "공시 원문의 주소를 알 수 없습니다.",
+            "The address of the filing is unknown."
+        ))?;
         let get = |url: &str| self.sec_document(url);
-        let unreadable = "공시 원문에서 글을 찾지 못했습니다.";
+        let unreadable = tr!(
+            "공시 원문에서 글을 찾지 못했습니다.",
+            "No text found in the filing."
+        );
         let mut text = document::read_page(&get(url)?, most).ok_or(unreadable)?;
         if matches!(filing.form.as_deref(), Some("8-K" | "8-K/A" | "6-K"))
             && let Some((folder, _)) = url.rsplit_once('/')
@@ -779,7 +868,10 @@ impl Desk<'_> {
             let release = release.and_then(|index| document::press_release(&index));
             let release = release.and_then(|name| get(&format!("{folder}/{name}")).ok());
             if let Some(release) = release.and_then(|page| document::read_page(&page, most)) {
-                text = format!("{text}\n\n[첨부 보도자료]\n{release}");
+                text = trf!(
+                    "{text}\n\n[첨부 보도자료]\n{release}",
+                    "{text}\n\n[Attached press release]\n{release}"
+                );
             }
         }
         Ok(text)
@@ -867,7 +959,7 @@ impl Desk<'_> {
             return Ok(sample);
         }
         if symbol.country() == Country::Us {
-            return self.ask_tiingo(symbol, NO_PAY_KEY, NO_PAY);
+            return self.ask_tiingo(symbol, &NO_PAY_KEY, &NO_PAY);
         }
         if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
             return Err(ETF.into());
@@ -913,10 +1005,20 @@ impl Desk<'_> {
         };
         if self.stocks.get(symbol).is_some_and(|s| s.is_etf) {
             if symbol.country() != Country::Us {
-                return Err("국내 ETF의 분배금은 아직 받을 곳이 없습니다.".into());
+                return Err(tr!(
+                    "국내 ETF의 분배금은 아직 받을 곳이 없습니다.",
+                    "There is no source yet for distributions of Korean ETFs."
+                )
+                .into());
             }
-            let found = self.ask_tiingo(symbol, NO_FUND_KEY, NO_FUND)?;
-            return of_payouts(&found).ok_or("기록이 1년이 안 됩니다.".into());
+            let found = self.ask_tiingo(symbol, &NO_FUND_KEY, &NO_FUND)?;
+            return of_payouts(&found).ok_or(
+                tr!(
+                    "기록이 1년이 안 됩니다.",
+                    "The record is shorter than a year."
+                )
+                .into(),
+            );
         }
         if symbol.country() == Country::Kr
             && let Some(yearly) = self.load_payouts(symbol).ok().as_ref().and_then(of_payouts)
@@ -929,7 +1031,7 @@ impl Desk<'_> {
             Some((per_share, true)) => Some(per_share),
             // The sum that was paid is less exact, and some don't tell even that.
             other => {
-                let found = self.ask_tiingo(symbol, NO_PAY_KEY, NO_PAY);
+                let found = self.ask_tiingo(symbol, &NO_PAY_KEY, &NO_PAY);
                 if let Some(yearly) = found.ok().as_ref().and_then(of_payouts) {
                     return Ok(yearly);
                 }
@@ -937,7 +1039,10 @@ impl Desk<'_> {
             }
         };
         Ok(Yearly {
-            per_share: per_share.ok_or("공시에서 배당을 찾지 못했습니다.")?,
+            per_share: per_share.ok_or(tr!(
+                "공시에서 배당을 찾지 못했습니다.",
+                "No dividends found in the filings."
+            ))?,
             until: statements.as_of.unwrap_or(today),
             source: statements.source,
             origin: Origin::Live,

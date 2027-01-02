@@ -2,7 +2,9 @@
 
 use eframe::egui::{Align, Align2, Ui, pos2};
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{AiJob, AiTask, Country, Filing, FilingKind, Link, Origin, Source, Store, Symbol};
+use vs_core::{
+    AiJob, AiTask, Country, Filing, FilingKind, Link, Origin, Source, Store, Symbol, tr, trf,
+};
 
 use super::ai::{self, Ask, Place};
 use super::{Act, Cx};
@@ -36,14 +38,14 @@ pub(super) enum Wanted {
 /// What a kind is called.
 pub(super) fn kind(kind: FilingKind) -> &'static str {
     match kind {
-        FilingKind::Periodic => "정기 보고서",
-        FilingKind::Earnings => "실적",
-        FilingKind::Material => "주요 사항",
-        FilingKind::Capital => "주식·자본",
-        FilingKind::Dividend => "배당",
-        FilingKind::Ownership => "지분",
-        FilingKind::Notice => "공지",
-        FilingKind::Other => "기타",
+        FilingKind::Periodic => tr!("정기 보고서", "Periodic report"),
+        FilingKind::Earnings => tr!("실적", "Earnings"),
+        FilingKind::Material => tr!("주요 사항", "Material event"),
+        FilingKind::Capital => tr!("주식·자본", "Capital"),
+        FilingKind::Dividend => tr!("배당", "Dividends"),
+        FilingKind::Ownership => tr!("지분", "Ownership"),
+        FilingKind::Notice => tr!("공지", "Notice"),
+        FilingKind::Other => tr!("기타", "Other"),
     }
 }
 
@@ -54,12 +56,21 @@ fn why_empty(store: &Store, symbol: &Symbol) -> String {
         Country::Us => Source::Sec,
     };
     match (store.link(source), source) {
-        (Link::Missing, Source::Dart) => {
-            "공시를 보려면 설정에서 OpenDART 키를 넣어 주세요. 무료로 받을 수 있습니다.".into()
-        }
-        (Link::Failed(why), _) => format!("공시를 받지 못했습니다. {why}"),
-        (Link::Connecting, _) => "공시를 받고 있습니다.".into(),
-        _ => "최근 공시나 공지가 없습니다.".into(),
+        (Link::Missing, Source::Dart) => tr!(
+            "공시를 보려면 설정에서 OpenDART 키를 넣어 주세요. 무료로 받을 수 있습니다.",
+            "To see filings, enter an OpenDART key in Settings. It is free."
+        )
+        .into(),
+        (Link::Failed(why), _) => trf!(
+            "공시를 받지 못했습니다. {why}",
+            "Couldn't get the filings. {why}"
+        ),
+        (Link::Connecting, _) => tr!("공시를 받고 있습니다.", "Getting the filings.").into(),
+        _ => tr!(
+            "최근 공시나 공지가 없습니다.",
+            "There are no recent filings or notices."
+        )
+        .into(),
     }
 }
 
@@ -68,8 +79,14 @@ pub(super) fn overview(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) -
     let filings = cx.store.filings.get(symbol);
     let all = filings.map_or(&[][..], |f| f);
     let mut wanted = None;
-    page::section(ui, "공시", |ui| {
-        if !all.is_empty() && more(ui, "모두 보기", "모든 공시와 공지 보기").clicked()
+    page::section(ui, tr!("공시", "Filings"), |ui| {
+        if !all.is_empty()
+            && more(
+                ui,
+                tr!("모두 보기", "See all"),
+                tr!("모든 공시와 공지 보기", "See all filings and notices"),
+            )
+            .clicked()
         {
             wanted = Some(Wanted::All);
         }
@@ -77,7 +94,7 @@ pub(super) fn overview(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, most: usize) -
     if all.is_empty() {
         let text = match filings {
             Some(_) => why_empty(cx.store, symbol),
-            None => "공시를 기다리고 있습니다.".into(),
+            None => tr!("공시를 기다리고 있습니다.", "Waiting for the filings.").into(),
         };
         page::empty(ui, &text, None);
         return wanted;
@@ -102,17 +119,20 @@ pub(super) fn all(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown) 
     let critical = all.iter().filter(|f| f.is_critical).count();
     let mut wanted = None;
     let before = *shown;
-    page::section(ui, "공시와 공지", |ui| {
+    page::section(ui, tr!("공시와 공지", "Filings and notices"), |ui| {
         ui.add_space(-8.0);
-        if icon_button(ui, Icon::Close, "공시 접기", true).clicked() {
+        if icon_button(ui, Icon::Close, tr!("공시 접기", "Close filings"), true).clicked() {
             wanted = Some(Wanted::Leave);
         }
         ui.add_space(12.0);
-        let important = format!("중요 {critical}");
+        let important = trf!("중요 {critical}", "Important {critical}");
         let choices = [
-            Choice::new(Shown::All, "전체").named("모든 공시와 공지"),
-            Choice::new(Shown::Critical, &important).named("중요한 공시와 공지"),
-            Choice::new(Shown::Notices, "공지").named("공지만"),
+            Choice::new(Shown::All, tr!("전체", "All"))
+                .named(tr!("모든 공시와 공지", "All filings and notices")),
+            Choice::new(Shown::Critical, &important)
+                .named(tr!("중요한 공시와 공지", "Important filings and notices")),
+            Choice::new(Shown::Notices, tr!("공지", "Notices"))
+                .named(tr!("공지만", "Notices only")),
         ];
         let place = ui.available_rect_before_wrap();
         let place = place.with_min_x(place.right() - words_width(ui, &choices));
@@ -131,8 +151,14 @@ pub(super) fn all(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, shown: &mut Shown) 
         if list.is_empty() {
             let text = match before {
                 Shown::All => why_empty(cx.store, symbol),
-                Shown::Critical => "눈에 띄는 중요 공시가 없습니다.".into(),
-                Shown::Notices => "최근 공지가 없습니다.".into(),
+                Shown::Critical => tr!(
+                    "눈에 띄는 중요 공시가 없습니다.",
+                    "There are no important filings."
+                )
+                .into(),
+                Shown::Notices => {
+                    tr!("최근 공지가 없습니다.", "There are no recent notices.").into()
+                }
             };
             page::empty(ui, &text, None);
             return;
@@ -176,8 +202,8 @@ pub(super) fn summary(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, id: &str, job: 
         [f.title.clone(), about]
     });
     let place = Place {
-        title: "공시 요약",
-        leave: "요약 닫기",
+        title: tr!("공시 요약", "Filing summary"),
+        leave: tr!("요약 닫기", "Close summary"),
         is_sample: filing.is_some_and(|f| f.origin == Origin::Sample),
         about,
         address: filing.and_then(|f| f.url.as_deref()),
@@ -205,9 +231,9 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, is_whole: bool) -> bool {
         // How much of the way to the summary can be seen.
         let mut shown = if is_whole { 1.0 } else { touch.hover };
         if has_summary {
-            let name = format!("{} 한국어 요약", filing.title);
+            let name = trf!("{} 한국어 요약", "Summary of {}", filing.title);
             let ask = Ask {
-                text: "요약",
+                text: tr!("요약", "Summary"),
                 name: &name,
                 task: AiTask::Filing(filing.symbol.clone(), filing.id.clone()),
                 is_open: false,
@@ -247,7 +273,14 @@ fn row(ui: &mut Ui, cx: &mut Cx, filing: &Filing, is_whole: bool) -> bool {
         if filing.is_critical {
             let font = theme::semibold(13.5);
             let at = pos2(x, second);
-            let mark = text::paint(ui, at, Align2::LEFT_CENTER, "중요", font, theme::text());
+            let mark = text::paint(
+                ui,
+                at,
+                Align2::LEFT_CENTER,
+                tr!("중요", "Important"),
+                font,
+                theme::text(),
+            );
             x = mark.right() + 6.0;
         }
         let font = theme::regular(13.5);

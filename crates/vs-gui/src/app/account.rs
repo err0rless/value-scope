@@ -10,7 +10,7 @@ use eframe::egui::{
 use vs_core::chrono::NaiveDate;
 use vs_core::{
     Country, Currency, Decimal, Holding, Interval, Link, Money, Origin, Portfolio, Source, Store,
-    Symbol, TradeMode, put_in_order,
+    Symbol, TradeMode, is_english, put_in_order, tr, trf,
 };
 
 use super::lists::{self, Change, List, Names};
@@ -217,16 +217,25 @@ fn account(
 ) {
     let is_sample = portfolio.origin == Origin::Sample;
     let (label, shown) = match total(portfolio) {
-        Some(total) => ("총 자산", total),
-        None => ("보유 주식 평가금액", portfolio.value),
+        Some(total) => (tr!("총 자산", "Total assets"), total),
+        None => (
+            tr!("보유 주식 평가금액", "Value of stocks"),
+            portfolio.value,
+        ),
     };
     let mut about = Vec::new();
     if !is_sample {
         if portfolio.mode == TradeMode::Paper {
-            about.push("모의투자".to_owned());
+            about.push(tr!("모의투자", "Paper").to_owned());
         }
         let at = portfolio.at;
-        about.extend(at.map(|at| format!("{} 기준", format::ago(cx.now, at))));
+        about.extend(at.map(|at| {
+            trf!(
+                "{} 기준",
+                "Updated {}",
+                text::within(&format::ago(cx.now, at))
+            )
+        }));
     }
     let sums = BOTH.map(|currency| worth(portfolio, shown, currency, own::sum));
     let around = page::hero(
@@ -246,8 +255,8 @@ fn account(
         refresh::button(ui, cx, refresh);
         let hides_money = cx.choices.hides_money;
         let label = match hides_money {
-            true => "자산 보기 (Ctrl+H)",
-            false => "자산 숨기기 (Ctrl+H)",
+            true => tr!("자산 보기 (Ctrl+H)", "Show amounts (Ctrl+H)"),
+            false => tr!("자산 숨기기 (Ctrl+H)", "Hide amounts (Ctrl+H)"),
         };
         let id = ui.id().with("crossed");
         let crossed = motion::on(ui.ctx(), id, hides_money, Spring::QUICK);
@@ -261,8 +270,8 @@ fn account(
     let mut end = around.above;
     if portfolio.usd_krw.is_some() {
         let choices = [
-            Choice::new(false, "원화").named("원화로 보기"),
-            Choice::new(true, "달러").named("달러로 보기"),
+            Choice::new(false, tr!("원화", "KRW")).named(tr!("원화로 보기", "Show in KRW")),
+            Choice::new(true, tr!("달러", "USD")).named(tr!("달러로 보기", "Show in USD")),
         ];
         words(
             ui,
@@ -276,7 +285,13 @@ fn account(
     if *cx.store.link(Source::Toss) == Link::Missing {
         let layout = Layout::right_to_left(Align::Center);
         inside(ui, "connect", end, layout, |ui| {
-            if more(ui, "내 토스증권 연결", "내 토스증권 연결").clicked() {
+            if more(
+                ui,
+                tr!("내 토스증권 연결", "Connect Toss Securities"),
+                tr!("내 토스증권 연결", "Connect Toss Securities"),
+            )
+            .clicked()
+            {
                 cx.act(Act::Go(Page::Settings));
             }
         });
@@ -302,24 +317,42 @@ fn account(
 fn no_account(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
     let (title, text, action) = match cx.store.link(Source::Toss) {
         Link::Missing => (
-            "내 토스증권을 연결해 주세요",
-            "연결하면 내 자산과 보유 종목이 이 화면에 모입니다. 뉴스와 미국 공시는 지금도 볼 수 있습니다.",
-            "토스증권 연결",
+            tr!("내 토스증권을 연결해 주세요", "Connect Toss Securities"),
+            tr!(
+                "연결하면 내 자산과 보유 종목이 이 화면에 모입니다. 뉴스와 미국 공시는 지금도 볼 수 있습니다.",
+                "Your assets and holdings will appear here. News and US filings already work without it."
+            ),
+            tr!("토스증권 연결", "Connect"),
         ),
         Link::Failed(why) => (
-            "토스증권에 연결하지 못했습니다",
+            tr!(
+                "토스증권에 연결하지 못했습니다",
+                "Could not connect to Toss Securities"
+            ),
             why.as_str(),
-            "연결 설정 보기",
+            tr!("연결 설정 보기", "Connection settings"),
         ),
         Link::Connecting | Link::Connected => {
-            let waiting = page::waiting(ui, grid, "총 자산", "계좌 정보를 받고 있습니다.", 0.0);
+            let waiting = page::waiting(
+                ui,
+                grid,
+                tr!("총 자산", "Total assets"),
+                tr!("계좌 정보를 받고 있습니다.", "Loading your account."),
+                0.0,
+            );
             let y = waiting.below.center().y;
             skeleton(ui, pos2(waiting.below.left(), y), 180.0, 16.0);
             skeleton(ui, pos2(waiting.below.left() + 208.0, y), 220.0, 16.0);
             return;
         }
     };
-    if page::invitation(ui, grid, "총 자산", [title, text], action) {
+    if page::invitation(
+        ui,
+        grid,
+        tr!("총 자산", "Total assets"),
+        [title, text],
+        action,
+    ) {
         cx.act(Act::Go(Page::Settings));
     }
 }
@@ -330,8 +363,8 @@ fn changes(ui: &mut Ui, portfolio: &Portfolio, turn: Turn, rect: Rect) {
     /// While one makes room for the other.
     const LEAST: f32 = 8.0;
     let all = [
-        ("오늘", portfolio.day_profit),
-        ("총 수익", portfolio.profit),
+        (tr!("오늘", "Today"), portfolio.day_profit),
+        (tr!("총 수익", "Total P/L"), portfolio.profit),
     ];
     let all = all.map(|(name, change)| (name, change, trend_of(portfolio, change)));
     let write = |currency: Currency, show: fn(Currency, Decimal) -> String| {
@@ -535,14 +568,23 @@ fn way(ui: &mut Ui, state: &State, turn: Turn, height: f32) {
         _ => shown.into(),
     };
     let note = if past.has_rates {
-        "지금 가진 수량 기준"
+        tr!("지금 가진 수량 기준", "At today's share counts")
     } else {
-        "지금 가진 수량과 환율 기준"
+        tr!(
+            "지금 가진 수량과 환율 기준",
+            "At today's share counts and exchange rate"
+        )
     };
     let name = match past.key.cash {
-        Some(_) => "총 자산이 걸어온 길, 지금 가진 수량 기준",
+        Some(_) => tr!(
+            "총 자산이 걸어온 길, 지금 가진 수량 기준",
+            "Total assets over time, at today's share counts"
+        ),
         // Without the cash it is about the stocks alone, like the number above.
-        None => "보유 주식 평가금액이 걸어온 길, 지금 가진 수량 기준",
+        None => tr!(
+            "보유 주식 평가금액이 걸어온 길, 지금 가진 수량 기준",
+            "Value of stocks over time, at today's share counts"
+        ),
     };
     let value = Curve {
         name,
@@ -567,19 +609,34 @@ fn way(ui: &mut Ui, state: &State, turn: Turn, height: f32) {
 fn cash(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, grid: &Grid) {
     const ROW: f32 = 40.0;
     let top = ui.cursor().top();
-    page::section(ui, "주문 가능", |ui| {
-        if more(ui, "배당", "배당 화면 열기").clicked() {
+    page::section(ui, tr!("주문 가능", "Buying power"), |ui| {
+        if more(
+            ui,
+            tr!("배당", "Dividends"),
+            tr!("배당 화면 열기", "Open dividends"),
+        )
+        .clicked()
+        {
             cx.act(Act::Go(Page::Income));
         }
     });
     let sums = [Currency::Usd, Currency::Krw];
-    for (name, currency) in ["달러", "원화"].into_iter().zip(sums) {
+    for (name, currency) in [tr!("달러", "USD"), tr!("원화", "KRW")]
+        .into_iter()
+        .zip(sums)
+    {
         let size = vec2(ui.available_width(), ROW);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let cash = portfolio.cash.map(|cash| cash.of(currency));
-        let text = cash.map_or("알 수 없음".into(), |cash| own::sum(currency, cash));
+        let text = cash.map_or(tr!("알 수 없음", "Unknown").into(), |cash| {
+            own::sum(currency, cash)
+        });
         response.widget_info(|| {
-            WidgetInfo::labeled(WidgetType::Label, true, format!("주문 가능 {name} {text}"))
+            WidgetInfo::labeled(
+                WidgetType::Label,
+                true,
+                trf!("주문 가능 {name} {text}", "Buying power {name} {text}"),
+            )
         });
         let at = rect.left_center() + vec2(0.0, 2.0);
         let left = Align2::LEFT_CENTER;
@@ -610,14 +667,24 @@ fn spread(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, height: f32) {
     // In a low window it ends with the curve beside it, or the stocks would stand lower.
     let row = ((height - ABOVE) / 4.0).clamp(30.0, 36.0).floor();
     let top = ui.cursor().top();
-    page::section(ui, "구성", |_| {});
+    page::section(ui, tr!("구성", "Allocation"), |_| {});
     let none = Decimal::ZERO;
     let cash = portfolio.cash.unwrap_or_default();
     let parts = [
-        ("미국 주식", none, portfolio.value.usd, Some(Country::Us)),
-        ("국내 주식", portfolio.value.krw, none, Some(Country::Kr)),
-        ("달러", none, cash.usd, None),
-        ("원화", cash.krw, none, None),
+        (
+            tr!("미국 주식", "US stocks"),
+            none,
+            portfolio.value.usd,
+            Some(Country::Us),
+        ),
+        (
+            tr!("국내 주식", "Korean stocks"),
+            portfolio.value.krw,
+            none,
+            Some(Country::Kr),
+        ),
+        (tr!("달러", "USD"), none, cash.usd, None),
+        (tr!("원화", "KRW"), cash.krw, none, None),
     ];
     let parts = parts.map(|(name, krw, usd, country)| (name, Money { krw, usd }, country));
     let won = parts.map(|(_, money, _)| in_krw(portfolio, money));
@@ -630,9 +697,12 @@ fn spread(ui: &mut Ui, portfolio: &Portfolio, currency: Currency, height: f32) {
         .map_or(0.0, |known| known.iter().sum::<f32>());
     if whole <= 0.0 {
         let text = if known.is_some() {
-            "아직 자산이 없습니다."
+            tr!("아직 자산이 없습니다.", "No assets yet.")
         } else {
-            "환율을 몰라서 비중을 계산하지 못합니다."
+            tr!(
+                "환율을 몰라서 비중을 계산하지 못합니다.",
+                "Weights need the exchange rate, which is unknown."
+            )
         };
         page::empty(ui, text, None);
     }
@@ -691,7 +761,7 @@ fn part(
 ) {
     text::title(ui, name);
     let value = worth(portfolio, money, currency, own::sum);
-    page::fact(ui, "금액", &value, theme::text());
+    page::fact(ui, tr!("금액", "Value"), &value, theme::text());
     let Some(country) = country else { return };
     let holdings = || portfolio.holdings.iter().filter(|h| h.country == country);
     let add = |part: fn(&Holding) -> Decimal| {
@@ -703,13 +773,13 @@ fn part(
     };
     page::fact(
         ui,
-        "종목",
-        &format!("{}개", holdings().count()),
+        tr!("종목", "Stocks"),
+        &trf!("{}개", "{}", holdings().count()),
         theme::text(),
     );
     for (name, change) in [
-        ("오늘", add(|h| h.day_profit)),
-        ("총 수익", add(|h| h.profit)),
+        (tr!("오늘", "Today"), add(|h| h.day_profit)),
+        (tr!("총 수익", "Total P/L"), add(|h| h.profit)),
     ] {
         let text = worth(portfolio, change, currency, own::signed_sum);
         let color = trend_of(portfolio, change).text();
@@ -822,7 +892,12 @@ impl Table {
     fn add(&mut self, cells: &[(Cell, f32)], right: f32, scale: f32) {
         self.name.max = right;
         for (cell, width) in cells.iter().rev() {
-            let width = width * scale;
+            // `shares` is longer than its Korean word.
+            let more = match cell {
+                Cell::Quantity if *width > 0.0 && is_english() => 18.0,
+                _ => 0.0,
+            };
+            let width = width * scale + more;
             self.cells.push((*cell, self.name.max, width));
             self.name.max -= width;
         }
@@ -877,15 +952,15 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
     put_in_order(&mut all, own_order, |holding| &holding.symbol);
     let count = all.len();
     let about = if count > 6 {
-        format!("{count}개")
+        trf!("{count}개", "{count}")
     } else {
         String::new()
     };
     let top = ui.cursor().top();
-    let end = page::section_about(ui, "내 종목", &about, false, |_| {});
+    let end = page::section_about(ui, tr!("내 종목", "Holdings"), &about, false, |_| {});
     if all.is_empty() {
-        let text = "아직 가진 종목이 없습니다.";
-        if page::empty(ui, text, Some("종목 찾기")) {
+        let text = tr!("아직 가진 종목이 없습니다.", "No stocks yet.");
+        if page::empty(ui, text, Some(tr!("종목 찾기", "Find stocks"))) {
             cx.act(Act::Search);
         }
         return;
@@ -902,12 +977,12 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
     for (cell, right, _) in &table.cells {
         let name = match cell {
             Cell::Quantity | Cell::Profit => continue,
-            Cell::Average => "평균 단가",
-            Cell::Price => "현재가",
-            Cell::Today => "오늘",
-            Cell::Value => "평가금액",
-            Cell::Share => "비중",
-            Cell::Rate => "수익",
+            Cell::Average => tr!("평균 단가", "Avg cost"),
+            Cell::Price => tr!("현재가", "Price"),
+            Cell::Today => tr!("오늘", "Today"),
+            Cell::Value => tr!("평가금액", "Value"),
+            Cell::Share => tr!("비중", "Weight"),
+            Cell::Rate => tr!("수익", "Return"),
         };
         let at = pos2(*right, head.center().y);
         let font = theme::regular(13.5);
@@ -938,7 +1013,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
             false => Names::Above(None),
         },
     };
-    let name = |symbol: &Symbol| format!("{} 상세 보기", known[symbol].name);
+    let name = |symbol: &Symbol| trf!("{} 상세 보기", "{}, details", known[symbol].name);
     let shown = lists::show(ui, &list, name, |ui, rect, symbol| {
         holding_row(ui, rect, known[symbol], &about);
     });
@@ -960,7 +1035,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
 fn by_value(ui: &mut Ui, start: Pos2, end: f32) -> bool {
     let place = Rect::from_x_y_ranges(start.x..=end, Rangef::point(start.y).expand(15.0));
     let layout = Layout::left_to_right(Align::Center);
-    let button = Button::new("평가금액순으로 정렬").emphasis(Emphasis::Quiet);
+    let button = Button::new(tr!("평가금액순으로 정렬", "Sort by value")).emphasis(Emphasis::Quiet);
     inside(ui, "by value", place, layout, |ui| {
         let t = motion::appear(ui.ctx(), ui.id().with("shown"), Spring::SMOOTH);
         ui.multiply_opacity(t.clamp(0.0, 1.0));

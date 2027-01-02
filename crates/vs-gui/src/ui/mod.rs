@@ -21,6 +21,7 @@ use std::hash::Hash;
 
 use eframe::egui::scroll_area::{ScrollAreaOutput, ScrollSource};
 use eframe::egui::{FocusDirection, Id, Layout, Rect, ScrollArea, Sense, Ui, UiBuilder};
+use vs_core::tr;
 
 /// Keeps a value between two others. Where there is no room between them, as in a window that
 /// is much too small, the last one counts. `clamp` would panic.
@@ -56,7 +57,7 @@ pub fn scrolling<R>(
         ctx.request_repaint();
     }
     if ctx.read_response(bar).is_some() {
-        ctx.accesskit_node_builder(bar, |node| node.set_label("스크롤 막대"));
+        ctx.accesskit_node_builder(bar, |node| node.set_label(tr!("스크롤 막대", "Scroll bar")));
     }
     let source = ScrollSource {
         // Only a touch screen needs that.

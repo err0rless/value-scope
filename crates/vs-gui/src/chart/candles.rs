@@ -8,7 +8,7 @@ use eframe::egui::{
     Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, Duration, NaiveDate, Timelike};
-use vs_core::{Candle, Currency, Decimal, Interval, Symbol, Time};
+use vs_core::{Candle, Currency, Decimal, Interval, Language, Symbol, Time, language, tr, trf};
 
 use super::{Scale, curve, dashed, places, step};
 use crate::format;
@@ -276,7 +276,7 @@ impl Chart {
         let id = ui.id().with("chart");
         let response = ui.interact(plot, id, Sense::click_and_drag());
         response.widget_info(|| {
-            let text = format!("{} 차트", subject.symbol);
+            let text = trf!("{} 차트", "{} chart", subject.symbol);
             WidgetInfo::labeled(WidgetType::Other, true, text)
         });
         let count = subject.candles.len();
@@ -643,16 +643,16 @@ impl Drawing<'_> {
                     return None;
                 }
                 let text = if before.year() == at.year() {
-                    format!("{}월", at.month())
+                    format::month(at.month())
                 } else {
-                    format!("{}년", at.year())
+                    trf!("{}년", "{}", at.year())
                 };
                 at.month0().is_multiple_of(months).then_some(text)
             }
             Interval::Minute => {
                 let before = before?;
                 if before.date_naive() != at.date_naive() {
-                    return Some(format!("{}월 {}일", at.month(), at.day()));
+                    return Some(format::month_day(at.date_naive()));
                 }
                 let every = match self.view.span {
                     s if s < 45.0 => 5,
@@ -856,8 +856,8 @@ impl Drawing<'_> {
         }
         let area = self.prices();
         for (name, index, price, way) in [
-            ("최고", high, bars[high].high, -1.0),
-            ("최저", low, bars[low].low, 1.0),
+            (tr!("최고", "High"), high, bars[high].high, -1.0),
+            (tr!("최저", "Low"), low, bars[low].low, 1.0),
         ] {
             let ui = self.ui;
             let quiet = || theme::regular(12.5);
@@ -908,11 +908,17 @@ impl Drawing<'_> {
         let ends = [self.seen.start, self.seen.end - 1].map(|i| bars[i].at);
         match self.interval {
             Interval::Minute if ends[0].date_naive() == ends[1].date_naive() => format::clock(at),
-            Interval::Minute => format!("{}일 {}", at.day(), format::clock(at)),
+            Interval::Minute => {
+                let (date, clock) = (at.date_naive(), format::clock(at));
+                match language() {
+                    Language::Korean => format!("{}일 {clock}", at.day()),
+                    Language::English => format!("{} {clock}", format::month_day(date)),
+                }
+            }
             Interval::Day if (ends[1] - ends[0]).num_days() > 300 => {
                 format::short_day(at.date_naive())
             }
-            Interval::Day => format!("{}월 {}일", at.month(), at.day()),
+            Interval::Day => format::month_day(at.date_naive()),
         }
     }
 
@@ -1021,7 +1027,7 @@ impl Drawing<'_> {
         let text = texts.join("\n");
         response
             .clone()
-            .on_hover_text_at_pointer(format!("공시·공지\n{text}"));
+            .on_hover_text_at_pointer(trf!("공시·공지\n{text}", "Filings and notices\n{text}"));
     }
 
     /// The numbers of the candle at the pointer, above the chart.
@@ -1036,10 +1042,10 @@ impl Drawing<'_> {
         let quiet = theme::muted();
         let small = || theme::regular(SMALL);
         for (name, value) in [
-            ("시", bar.open),
-            ("고", bar.high),
-            ("저", bar.low),
-            ("종", bar.close),
+            (tr!("시", "O"), bar.open),
+            (tr!("고", "H"), bar.high),
+            (tr!("저", "L"), bar.low),
+            (tr!("종", "C"), bar.close),
         ] {
             let end = text::paint(ui, pos2(x, y), Align2::LEFT_CENTER, name, small(), quiet);
             let at = pos2(end.right() + 4.0, y);
@@ -1060,7 +1066,7 @@ impl Drawing<'_> {
             x = end.right() + 14.0;
         }
         let volume = Decimal::from_f64_retain(bar.volume).unwrap_or_default();
-        let text = format!("거래량 {}", format::count(volume));
+        let text = trf!("거래량 {}", "Volume {}", format::count(volume));
         if x + 90.0 < rect.right() {
             text::paint_number(ui, pos2(x, y), Align2::LEFT_CENTER, &text, small(), quiet);
         }

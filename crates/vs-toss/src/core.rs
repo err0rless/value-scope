@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vs_core::{
     Account, Command, Elsewhere, Event, Limits, Link, MarketHours, Order, Portfolio, Rule, Symbol,
-    Time, Tone, TradeMode, sample,
+    Time, Tone, TradeMode, sample, tr, trf,
 };
 
 use crate::client::{Addresses, Call, Client, Keys, Pace};
@@ -398,23 +398,30 @@ impl Core {
             folder,
             setup,
         };
-        core.settings = core.load(SETTINGS, "설정").unwrap_or_default();
-        if let Some(ledger) = core.load(SAMPLES, "예시 모의투자") {
+        core.settings = core
+            .load(SETTINGS, tr!("설정", "settings"))
+            .unwrap_or_default();
+        if let Some(ledger) = core.load(SAMPLES, tr!("예시 모의투자", "sample paper trading"))
+        {
             core.samples = ledger;
         }
-        if let Some(ledger) = core.load::<Ledger>(PAPER, "모의투자") {
+        if let Some(ledger) = core.load::<Ledger>(PAPER, tr!("모의투자", "paper trading")) {
             core.paper = ledger;
             // Those of older versions don't say what a profit is taken for.
             let rules = core.paper.rules.iter_mut();
             rules.for_each(|rule| rule.draft.add_profit_limit());
         }
-        core.kept = core.load(RULES, "자동매매 규칙").unwrap_or_default();
+        core.kept = core
+            .load(RULES, tr!("자동매매 규칙", "rules"))
+            .unwrap_or_default();
         core.mend_rules();
         if is_lost {
             core.problem(
-                "주문 기록이 손상됨",
-                "오늘 보낸 주문을 모두 알 수 없어 다음 오전 8시까지 실거래를 막습니다. 토스증권 \
-                 앱에서 주문 내역을 확인해 주세요. 손상된 파일은 데이터 폴더에 남겨 두었습니다.",
+                tr!("주문 기록이 손상됨", "The order record is damaged"),
+                tr!("오늘 보낸 주문을 모두 알 수 없어 다음 오전 8시까지 실거래를 막습니다. 토스증권 \
+                 앱에서 주문 내역을 확인해 주세요. 손상된 파일은 데이터 폴더에 남겨 두었습니다.", "Not all orders sent today are known, so live trading is blocked \
+                     until the next 8:00 AM. Check the order history in the Toss \
+                     Securities app. The damaged file was kept in the data folder."),
             );
         }
         core
@@ -424,23 +431,37 @@ impl Core {
         let found = self.folder.load(name);
         let detail = match &found {
             Found::Older(_) => {
-                "바로 전 상태로 되돌렸습니다. 마지막 변경이 빠졌을 수 있으니 확인해 주세요."
+                tr!(
+                    "바로 전 상태로 되돌렸습니다. 마지막 변경이 빠졌을 수 있으니 확인해 주세요.",
+                    "The state from just before was restored. The last change may be \
+                     missing, so check it."
+                )
             }
             Found::Damaged => {
-                "읽을 수 없어 처음 상태로 시작합니다. 손상된 파일은 데이터 폴더에 남겨 두었습니다."
+                tr!(
+                    "읽을 수 없어 처음 상태로 시작합니다. 손상된 파일은 데이터 폴더에 남겨 두었습니다.",
+                    "It can't be read, so the app starts from the initial state. The \
+                     damaged file was kept in the data folder."
+                )
             }
             Found::Whole(_) | Found::Nothing => "",
         };
         if !detail.is_empty() {
-            self.problem(&format!("{what} 파일이 손상됨"), detail);
+            self.problem(
+                &trf!("{what} 파일이 손상됨", "Damaged file: {what}"),
+                detail,
+            );
         }
         found.value()
     }
 
     fn save(&self, name: &str, value: &impl Serialize) {
         if let Err(e) = self.folder.save(name, value) {
-            let detail = format!("변경한 내용이 다음 실행 때 사라질 수 있습니다 ({e}).");
-            self.problem("저장하지 못함", &detail);
+            let detail = trf!(
+                "변경한 내용이 다음 실행 때 사라질 수 있습니다 ({e}).",
+                "Changes may be lost at the next start ({e})."
+            );
+            self.problem(tr!("저장하지 못함", "Couldn't save"), &detail);
         }
     }
 
@@ -480,8 +501,12 @@ impl Core {
         self.go_paper();
         if is_new {
             self.problem(
-                "내부 오류",
-                "예상하지 못한 오류가 발생해 모의투자로 전환했습니다. 앱을 다시 시작해 주세요.",
+                tr!("내부 오류", "Internal error"),
+                tr!(
+                    "예상하지 못한 오류가 발생해 모의투자로 전환했습니다. 앱을 다시 시작해 주세요.",
+                    "An unexpected error occurred, so the app switched to paper trading. \
+                     Restart the app."
+                ),
             );
         }
     }
@@ -514,8 +539,11 @@ impl Core {
     fn obey(&mut self, command: Command) {
         if self.is_off(&command) {
             return self.problem(
-                "매매가 꺼져 있음",
-                "지금은 주문과 자동매매를 쓸 수 없습니다.",
+                tr!("매매가 꺼져 있음", "Trading is off"),
+                tr!(
+                    "지금은 주문과 자동매매를 쓸 수 없습니다.",
+                    "Orders and rules can't be used now."
+                ),
             );
         }
         match command {

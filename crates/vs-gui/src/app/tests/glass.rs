@@ -291,7 +291,7 @@ fn glass_leaves_opengl_as_it_was() {
     for (page, _, name) in PAGES {
         hand.app().go(page);
         for _ in 0..4 {
-            assert_eq!(draw(&mut hand, name), theme::canvas_top(), "{name}");
+            assert_eq!(draw(&mut hand, &name), theme::canvas_top(), "{name}");
         }
     }
     hand.key(Modifiers::COMMAND, Key::K);

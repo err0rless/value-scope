@@ -9,7 +9,7 @@ use eframe::egui::{
     Align2, Context, CornerRadius, CursorIcon, FocusDirection, Id, Key, Modifiers, PointerButton,
     Pos2, Rangef, Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{Country, Symbol, put_in_order};
+use vs_core::{Country, Symbol, put_in_order, tr, trf};
 
 use crate::theme;
 use crate::ui::chrome;
@@ -91,8 +91,8 @@ impl Step {
 
 pub(super) fn country_name(country: Country) -> &'static str {
     match country {
-        Country::Us => "미국",
-        Country::Kr => "국내",
+        Country::Us => tr!("미국", "US"),
+        Country::Kr => tr!("국내", "Korea"),
     }
 }
 
@@ -574,7 +574,7 @@ impl<'a> Scene<'a> {
             );
             let response = ui.interact(area, self.id.with(&part), Sense::click_and_drag());
             response.widget_info(|| {
-                let text = format!("{} 순서 바꾸기", country_name(country));
+                let text = trf!("{} 순서 바꾸기", "Reorder {}", country_name(country));
                 WidgetInfo::labeled(WidgetType::Button, true, text)
             });
             response
@@ -679,7 +679,13 @@ impl<'a> Scene<'a> {
                 });
             }
             if piece.symbol.is_none() && explains {
-                menus::hint(response, "끌어서 순서 바꾸기 · Alt+↑, Alt+↓");
+                menus::hint(
+                    response,
+                    tr!(
+                        "끌어서 순서 바꾸기 · Alt+↑, Alt+↓",
+                        "Drag to reorder · Alt+↑, Alt+↓"
+                    ),
+                );
             }
         }
         taken

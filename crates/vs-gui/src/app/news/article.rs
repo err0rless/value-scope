@@ -6,7 +6,7 @@ use eframe::egui::{
     Align2, CursorIcon, FontId, Galley, Layout, Rect, Response, Sense, Ui, WidgetInfo, WidgetType,
     pos2, vec2,
 };
-use vs_core::{News, Origin, Symbol};
+use vs_core::{News, Origin, Symbol, tr, trf};
 
 use crate::app::{Act, Cx};
 use crate::format;
@@ -68,7 +68,7 @@ pub fn lead(
     let at = pos2(left, y);
     let (place, _) = text::paint_elided(ui, at, room, &about, font, theme::muted());
     if news.origin == Origin::Sample {
-        put_tag(ui, pos2(place.right() + 8.0, y), "예시");
+        put_tag(ui, pos2(place.right() + 8.0, y), tr!("예시", "Sample"));
     }
     if let Some(summary) = summary {
         ui.painter()
@@ -163,9 +163,12 @@ impl Cell<'_> {
 fn open_on_click(cx: &mut Cx, response: Response, news: &News, is_cut: bool) {
     let has_page = !news.url.is_empty();
     let hint = if has_page {
-        "브라우저에서 원문 열기"
+        tr!("브라우저에서 원문 열기", "Open the original in the browser")
     } else {
-        "예시 기사라서 열 수 있는 원문이 없습니다."
+        tr!(
+            "예시 기사라서 열 수 있는 원문이 없습니다.",
+            "A sample article has no original to open."
+        )
     };
     if has_page && response.clicked() {
         cx.act(Act::Browse(news.url.clone()));
@@ -177,7 +180,11 @@ fn open_on_click(cx: &mut Cx, response: Response, news: &News, is_cut: bool) {
     };
     let title = is_cut.then(|| format!("{}\n", news.title));
     let title = title.unwrap_or_default();
-    response.on_hover_text(format!("{title}중요도 {} / 100\n{hint}", news.importance));
+    response.on_hover_text(trf!(
+        "{title}중요도 {} / 100\n{hint}",
+        "{title}Importance {} / 100\n{hint}",
+        news.importance
+    ));
 }
 
 /// What the line below a title says: how old the article is, why it is important, and who has
@@ -240,7 +247,7 @@ fn stocks(ui: &mut Ui, cx: &mut Cx, news: &News, place: Rect) {
         left += width + SPACE;
         let salt = ("stock", &news.id, symbol);
         let is_clicked = inside(ui, salt, rect, Layout::default(), |ui| {
-            let name = format!("{} 종목 보기", store.name(symbol));
+            let name = trf!("{} 종목 보기", "{}, open stock page", store.name(symbol));
             more(ui, store.name(symbol), &name).clicked()
         });
         if is_clicked {

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use vs_core::chrono::{FixedOffset, Utc};
 use vs_core::{
     AiAnswer, AiEffort, AiJob, AiJobId, AiModel, AiModels, AiSettings, AiState, AiTask, AiTool,
-    Command, Event, Filing, Link, Store, Symbol, Time,
+    Command, Event, Filing, Link, Store, Symbol, Time, tr,
 };
 
 use tool::Trouble;
@@ -284,12 +284,20 @@ impl Office {
         };
         let Some(tool) = self.store.ai.tool else {
             return tell(AiState::Failed(
-                "설정에서 사용할 AI를 먼저 선택해 주세요.".into(),
+                tr!(
+                    "설정에서 사용할 AI를 먼저 선택해 주세요.",
+                    "Choose an AI in Settings first."
+                )
+                .into(),
             ));
         };
         if self.jobs.len() >= AT_ONCE {
             return tell(AiState::Failed(
-                "이미 다른 요청을 처리하고 있습니다. 끝난 뒤 다시 시도해 주세요.".into(),
+                tr!(
+                    "이미 다른 요청을 처리하고 있습니다. 끝난 뒤 다시 시도해 주세요.",
+                    "Other requests are still running. Try again when they are done."
+                )
+                .into(),
             ));
         }
         let today = asked.date_naive();
@@ -299,7 +307,9 @@ impl Office {
                 let filings = self.store.filings.get(symbol).into_iter().flatten();
                 let found = filings.clone().find(|f| f.id == *id).cloned();
                 let Some(filing) = found else {
-                    return tell(AiState::Failed("공시를 찾지 못했습니다.".into()));
+                    return tell(AiState::Failed(
+                        tr!("공시를 찾지 못했습니다.", "Filing not found.").into(),
+                    ));
                 };
                 vec![(filing, WHOLE)]
             }
@@ -363,7 +373,7 @@ impl Office {
                     model.as_ref().map(|model| model.id.as_str()),
                     effort,
                     &folder,
-                    prompt.rules,
+                    &prompt.rules,
                     &prompt.question,
                     &prompt.schema,
                     &is_canceled,
@@ -435,7 +445,11 @@ fn finish(
             tool,
             model: None,
             effort: None,
-            summary: "문장을 규칙 양식에 옮겼습니다. 내용을 확인한 뒤 직접 만들어 주세요.".into(),
+            summary: tr!(
+                "문장을 규칙 양식에 옮겼습니다. 내용을 확인한 뒤 직접 만들어 주세요.",
+                "The rule form is filled in. Check it, then create the rule yourself."
+            )
+            .into(),
             sections: Vec::new(),
             sources: Vec::new(),
             rule: Some(rule),
@@ -457,7 +471,15 @@ fn finish(
             at,
         });
     }
-    let unreadable = || Trouble::Failed("AI의 답을 읽지 못했습니다. 다시 시도해 주세요.".into());
+    let unreadable = || {
+        Trouble::Failed(
+            tr!(
+                "AI의 답을 읽지 못했습니다. 다시 시도해 주세요.",
+                "Could not read the AI's answer. Try again."
+            )
+            .into(),
+        )
+    };
     let (summary, sections) =
         prompt::read_text(answer, prompt.sources.len()).ok_or_else(unreadable)?;
     Ok(AiAnswer {

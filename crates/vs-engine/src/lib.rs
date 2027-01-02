@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use vs_ai::Assistant;
-use vs_core::{Command, Event, Service};
+use vs_core::{Command, Event, Service, tr};
 use vs_data::{Emit, Research, Settings};
 
 use merge::Merge;
@@ -39,7 +39,8 @@ impl Engine {
                 settings.dir.clone(),
                 Arc::new(move |filing, most| {
                     let research = library.get().and_then(Weak::upgrade);
-                    let research = research.ok_or("앱을 시작하는 중입니다.")?;
+                    let research =
+                        research.ok_or(tr!("앱을 시작하는 중입니다.", "The app is starting."))?;
                     research.read_filing(filing, most)
                 }),
                 Arc::new(move |event| {

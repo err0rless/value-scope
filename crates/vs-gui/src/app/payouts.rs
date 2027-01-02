@@ -4,7 +4,10 @@
 
 use eframe::egui::{Id, Rect, Sense, Ui, WidgetInfo, WidgetType, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{Country, Currency, Decimal, Fundamentals, Origin, Payout, Payouts, Record, Symbol};
+use vs_core::{
+    Country, Currency, Decimal, Fundamentals, Origin, Payout, Payouts, Record, Symbol, is_english,
+    tr, trf,
+};
 
 use crate::chart::bars::{self, About, Figure, Unit};
 use crate::format;
@@ -12,13 +15,13 @@ use crate::format;
 /// How often something comes within a year.
 pub(super) fn rhythm(count: usize) -> String {
     match count {
-        0 => "없음".into(),
-        1 => "한 해 한 번".into(),
-        2 => "반년마다".into(),
-        4 => "분기마다".into(),
-        12 => "매월".into(),
-        50..=53 => "매주".into(),
-        count => format!("한 해 {count}번"),
+        0 => tr!("없음", "None").into(),
+        1 => tr!("한 해 한 번", "Yearly").into(),
+        2 => tr!("반년마다", "Twice a year").into(),
+        4 => tr!("분기마다", "Quarterly").into(),
+        12 => tr!("매월", "Monthly").into(),
+        50..=53 => tr!("매주", "Weekly").into(),
+        count => trf!("한 해 {count}번", "{count} times a year"),
     }
 }
 
@@ -193,10 +196,13 @@ impl History {
         };
         if !year.once.is_zero() {
             let once = format::per_share(currency, year.once);
-            return About::Words(format!("평소보다 크게 많은 배당 {once} 포함"));
+            return About::Words(trf!(
+                "평소보다 크게 많은 배당 {once} 포함",
+                "Includes an unusually large dividend of {once}"
+            ));
         }
         if !year.is_whole && i + 1 == self.years.len() {
-            return About::Words("지금까지".into());
+            return About::Words(tr!("지금까지", "So far").into());
         }
         let step = self.step(i);
         step.map_or(About::Words(String::new()), About::By)
@@ -242,8 +248,8 @@ impl History {
         let spans = spans.filter(|(span, _)| *span <= self.record.steps);
         spans
             .map(|(span, rate)| match span {
-                1 => (format!("{last}년"), rate),
-                span => (format!("{span}년 연평균"), rate),
+                1 => (trf!("{last}년", "{last}"), rate),
+                span => (trf!("{span}년 연평균", "{span}-yr average"), rate),
             })
             .collect()
     }
@@ -277,34 +283,50 @@ pub(super) fn next(payouts: &Payouts, today: NaiveDate, what: &str) -> Option<St
         return None;
     }
     let day = |day: NaiveDate| match day.year() == today.year() {
-        true => format!("{}월 {}일", day.month(), day.day()),
+        true => format::month_day(day),
         false => format::full_day(day),
     };
     if let Some(next) = payouts.announced(today) {
         let amount = format::per_share(payouts.symbol.country().currency(), next.amount);
-        let amount = format!("{amount}{}", format::particle(&amount, "을", "를"));
-        let owner = format!("{}에 주식을 가진 주주", day(next.day));
+        let amount = match is_english() {
+            false => format!("{amount}{}", format::particle(&amount, "을", "를")),
+            true => amount,
+        };
+        let owner = trf!("{}에 주식을 가진 주주", "Holders on {}", day(next.day));
         let words = match next.paid_on {
-            Some(paid) => format!("{owner}에게 {amount} {}에 줍니다.", day(paid)),
-            None => format!("{owner}에게 {amount} 줍니다. 지급일은 아직 알 수 없습니다."),
+            Some(paid) => trf!(
+                "{owner}에게 {amount} {}에 줍니다.",
+                "{owner} get {amount} per share on {}.",
+                day(paid)
+            ),
+            None => trf!(
+                "{owner}에게 {amount} 줍니다. 지급일은 아직 알 수 없습니다.",
+                "{owner} get {amount} per share. The pay date isn't known yet."
+            ),
         };
         return Some(match next.day >= today {
             true => words,
-            false => format!("{words} 지금 사면 이 배당은 받지 못합니다."),
+            false => trf!(
+                "{words} 지금 사면 이 배당은 받지 못합니다.",
+                "{words} Whoever buys now doesn't get it."
+            ),
         });
     }
     let before = payouts.last_time(today)?.day;
-    let was = format!(
-        "{}월 {}일이 {what}이었습니다.",
-        before.month(),
-        before.day()
-    );
-    Some(match today.year() - before.year() {
-        1 => format!("지난해에는 {was} 올해 날짜는 아직 확인되지 않았습니다."),
-        0 => format!("올해는 {was} 내년 날짜는 아직 확인되지 않았습니다."),
-        _ => format!(
-            "{}년에는 {was} 그다음 해 몫은 아직 발표되지 않았습니다.",
-            before.year()
+    let (date, year) = (format::month_day(before), before.year());
+    let was = trf!("{date}이 {what}이었습니다.", "the {what} was {date}.");
+    Some(match today.year() - year {
+        1 => trf!(
+            "지난해에는 {was} 올해 날짜는 아직 확인되지 않았습니다.",
+            "Last year {was} The date for this year isn't confirmed yet."
+        ),
+        0 => trf!(
+            "올해는 {was} 내년 날짜는 아직 확인되지 않았습니다.",
+            "This year {was} The date for next year isn't confirmed yet."
+        ),
+        _ => trf!(
+            "{year}년에는 {was} 그다음 해 몫은 아직 발표되지 않았습니다.",
+            "In {year} {was} Nothing has been announced for the year after."
         ),
     })
 }
@@ -604,6 +626,23 @@ pub(super) mod tests {
         assert_eq!(
             told(&samsung, "2026-12-31"),
             "12월 31일에 주식을 가진 주주에게 361원을 줍니다. 지급일은 아직 알 수 없습니다."
+        );
+    }
+
+    #[test]
+    fn the_next_day_is_told_in_english() {
+        vs_core::speak_here(vs_core::Language::English);
+        let ko = quarterly("KO", 2023, &[dec!(0.5); 4]);
+        assert_eq!(
+            next(&ko, day("2027-01-02"), "ex-date").unwrap(),
+            "Last year the ex-date was Mar 14. The date for this year isn't confirmed yet."
+        );
+        let mut samsung = quarterly("005930", 2025, &[dec!(361); 2]);
+        let last = samsung.paid.last_mut().unwrap();
+        (last.day, last.paid_on) = (day("2026-12-31"), Some(day("2027-04-17")));
+        assert_eq!(
+            next(&samsung, day("2027-01-02"), "record date").unwrap(),
+            "Holders on Dec 31, 2026 get ₩361 per share on Apr 17. Whoever buys now doesn't get it."
         );
     }
 

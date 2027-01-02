@@ -9,7 +9,7 @@ use eframe::egui::{
     Align2, Context, CursorIcon, Event, Id, ImeEvent, Key, Modifiers, Rect, Response, Sense, Ui,
     WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{Metric, Store, Symbol};
+use vs_core::{Metric, Phrase, Store, Symbol, phrase, tr, trf};
 
 use self::letters::Letters;
 #[cfg(test)]
@@ -29,9 +29,9 @@ use crate::ui::text;
 use crate::ui::widgets::{Touch, focus_ring};
 
 /// Behind what leads to several lines at once, in the place where others have their part.
-pub const START: &str = "모아 보기";
-const SUMMARY: &str = "요약";
-const NAME: &str = "지표 찾기";
+pub const START: Phrase = phrase("모아 보기", "Section");
+const SUMMARY: Phrase = phrase("요약", "Summary");
+const NAME: Phrase = phrase("지표 찾기", "Find a figure");
 
 // --- What there is ------------------------------------------------------------
 
@@ -90,7 +90,7 @@ impl Entry {
     pub fn start(name: &'static str, line: Id) -> Self {
         Self {
             is_start: true,
-            ..Self::line(name, START, Some(String::new()), line)
+            ..Self::line(name, START.get(), Some(String::new()), line)
         }
     }
 
@@ -100,7 +100,7 @@ impl Entry {
             name: name.into(),
             part,
             value: why.into(),
-            is_start: part == START,
+            is_start: part == START.get(),
             way: None,
         }
     }
@@ -113,7 +113,7 @@ impl Entry {
     /// As screen readers say it.
     pub fn spoken(&self) -> String {
         let value = match self.value.as_str() {
-            format::UNKNOWN => "알 수 없음",
+            format::UNKNOWN => tr!("알 수 없음", "Unknown"),
             value => value,
         };
         let words = format!("{} {value}", self.name);
@@ -140,7 +140,7 @@ pub fn entries(
         let Some(f) = f else {
             all.push(Entry {
                 is_start: true,
-                ..Entry::untold(subject.name(), SUMMARY, "알 수 없음")
+                ..Entry::untold(subject.name(), SUMMARY.get(), tr!("알 수 없음", "unknown"))
             });
             continue;
         };
@@ -148,7 +148,7 @@ pub fn entries(
         let turn = Turn::Subject(subject);
         all.push(Entry {
             is_start: true,
-            ..Entry::line(subject.name(), SUMMARY, finding.verdict, line).after(turn)
+            ..Entry::line(subject.name(), SUMMARY.get(), finding.verdict, line).after(turn)
         });
         let figures = finding.figures.into_iter();
         rest.extend(figures.map(|figure| {
@@ -190,12 +190,12 @@ struct Called {
 
 impl Called {
     fn of(entry: &Entry) -> Self {
-        let others = names::others(&entry.name).iter();
+        let others = names::others(&entry.name).into_iter();
         Self {
             name: Letters::of(&entry.name),
-            others: others.map(|name| Letters::of(name)).collect(),
+            others: others.map(Letters::of).collect(),
             part: match entry.part {
-                START => Letters::default(),
+                part if part == START.get() => Letters::default(),
                 part => Letters::of(part),
             },
         }
@@ -259,7 +259,7 @@ pub fn search<'a>(all: &'a [Entry], wanted: &str) -> Vec<&'a Entry> {
 
 fn well_known(all: &[Entry]) -> Vec<&Entry> {
     let names = names::WELL_KNOWN.iter();
-    let of = |name: &&str| all.iter().find(|entry| entry.name == **name);
+    let of = |name: &Phrase| all.iter().find(|entry| entry.name == name.get());
     names.filter_map(of).collect()
 }
 
@@ -348,13 +348,20 @@ pub fn show(
     let shown = state
         .lookup
         .show(ctx, "figures", page.control, |ui, lookup| {
-            lookup.field(ui, NAME, "지표 이름이나 약자");
+            lookup.field(ui, &NAME, tr!("지표 이름이나 약자", "Name or abbreviation"));
             if is_waiting {
-                page::empty(ui, "지표를 불러오고 있습니다.", None);
+                page::empty(
+                    ui,
+                    tr!("지표를 불러오고 있습니다.", "Loading the figures."),
+                    None,
+                );
                 return None;
             }
             if found.is_empty() {
-                let words = format!("'{wanted}'에 맞는 지표가 없습니다. 종목은 Ctrl+F로 찾습니다.");
+                let words = trf!(
+                    "'{wanted}'에 맞는 지표가 없습니다. 종목은 Ctrl+F로 찾습니다.",
+                    "No figure fits '{wanted}'. Stocks are found with Ctrl+F."
+                );
                 page::empty(ui, &words, None);
                 return None;
             }
@@ -381,7 +388,7 @@ fn list(
     sheet::scroll(ui, "found", height, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         if is_start {
-            lookup::title(ui, "많이 보는 지표");
+            lookup::title(ui, tr!("많이 보는 지표", "Popular figures"));
         }
         let mut index = 0;
         for entry in found {
@@ -453,7 +460,7 @@ fn paint(ui: &Ui, rect: Rect, entry: &Entry) {
 pub fn control(ui: &mut Ui, line: Rect) -> Response {
     const SIGN: f32 = 14.0;
     const KEY: f32 = 9.0;
-    let words = text::line(ui, NAME, theme::regular(14.0));
+    let words = text::line(ui, &NAME, theme::regular(14.0));
     let key = text::line(ui, "G", theme::semibold(13.0));
     let width = SIGN + 7.0 + words.size().x + KEY + key.size().x;
     let (right, left) = (Align2::RIGHT_CENTER, Align2::LEFT_CENTER);

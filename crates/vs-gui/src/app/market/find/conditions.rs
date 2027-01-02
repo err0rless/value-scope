@@ -7,7 +7,7 @@ use eframe::egui::{
     Align, Align2, CornerRadius, CursorIcon, Id, Key, Layout, Rect, Sense, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
-use vs_core::{Country, Metric, MetricGroup, Range};
+use vs_core::{Country, Metric, MetricGroup, Range, is_english, tr, trf};
 
 use super::{Condition, State, Wanted, scale, wish};
 use crate::app::{Cx, ai};
@@ -85,7 +85,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     unfolding.show(ui, "more", |ui| {
         more(ui, state);
         ui.add_space(18.0);
-        let text = "숫자가 조건에 맞는 종목을 거를 뿐, 투자 의견이 아닙니다.";
+        let text = tr!(
+            "숫자가 조건에 맞는 종목을 거를 뿐, 투자 의견이 아닙니다.",
+            "This only filters stocks by their figures. It is not investment advice."
+        );
         text::paragraph(ui, text, 13.0, theme::muted());
     });
 }
@@ -126,11 +129,13 @@ fn head(ui: &mut Ui, state: &mut State) {
     /// The ground of the chosen word is higher than the line.
     const BELOW: f32 = 4.0;
     let mut country = state.wanted.filter.country;
-    page::section(ui, "조건", |ui| {
+    page::section(ui, tr!("조건", "Filters"), |ui| {
         let choices = [
-            Choice::new(None, "전체").named("모든 나라"),
-            Choice::new(Some(Country::Us), "미국").named("미국 종목만"),
-            Choice::new(Some(Country::Kr), "국내").named("국내 종목만"),
+            Choice::new(None, tr!("전체", "All")).named(tr!("모든 나라", "All countries")),
+            Choice::new(Some(Country::Us), tr!("미국", "US"))
+                .named(tr!("미국 종목만", "US stocks only")),
+            Choice::new(Some(Country::Kr), tr!("국내", "Korea"))
+                .named(tr!("국내 종목만", "Korean stocks only")),
         ];
         let place = (ui.max_rect(), Align::Max);
         words(ui, "country", place, &mut country, &choices);
@@ -168,7 +173,7 @@ fn condition(ui: &mut Ui, state: &mut State, i: usize, line: Condition) {
     match line {
         Condition::Limits(metric) => limits(ui, state, metric, id, free),
         Condition::Turned => {
-            let about = "지난해 적자, 올해 흑자";
+            let about = tr!("지난해 적자, 올해 흑자", "Loss last year, profit now");
             let font = theme::regular(14.0);
             let galley = text::elided(ui, about, font, free.width());
             let (at, right) = (free.right_center(), Align2::RIGHT_CENTER);
@@ -177,7 +182,13 @@ fn condition(ui: &mut Ui, state: &mut State, i: usize, line: Condition) {
     }
     let place = Align2::RIGHT_CENTER.anchor_size(pos2(right, y), vec2(button, button));
     let is_removed = inside(ui, id.with("remove"), place, Layout::default(), |ui| {
-        icon_button(ui, Icon::Close, &format!("{name} 조건 빼기"), true).clicked()
+        icon_button(
+            ui,
+            Icon::Close,
+            &trf!("{name} 조건 빼기", "Remove filter {name}"),
+            true,
+        )
+        .clicked()
     });
     if let Condition::Limits(metric) = line {
         match state.typing.as_ref().is_some_and(|t| t.metric == metric) {
@@ -187,8 +198,14 @@ fn condition(ui: &mut Ui, state: &mut State, i: usize, line: Condition) {
         if !metric.is_korean() && state.wanted.filter.country != Some(Country::Us) {
             ui.add_space(4.0);
             let text = match state.wanted.filter.range(metric).is_open() {
-                true => "미국 기업에만 있는 자료라 범위를 정하면 국내 기업은 빠집니다.",
-                false => "미국 기업에만 있는 자료라 국내 기업은 빠집니다.",
+                true => tr!(
+                    "미국 기업에만 있는 자료라 범위를 정하면 국내 기업은 빠집니다.",
+                    "Only US companies have this figure. A range leaves out Korean ones."
+                ),
+                false => tr!(
+                    "미국 기업에만 있는 자료라 국내 기업은 빠집니다.",
+                    "Only US companies have this figure, so Korean ones are left out."
+                ),
             };
             text::paragraph(ui, text, 13.0, theme::muted());
         }
@@ -212,7 +229,7 @@ fn limits(ui: &mut Ui, state: &mut State, metric: Metric, id: Id, free: Rect) {
     let response = ui.interact(place, id.with("limits"), Sense::click());
     let is_open = state.typing.as_ref().is_some_and(|t| t.metric == metric);
     response.widget_info(|| {
-        let name = format!("{} 숫자로 적기, {text}", metric.name());
+        let name = trf!("{} 숫자로 적기, {text}", "Type {}, {text}", metric.name());
         WidgetInfo::selected(WidgetType::Button, true, is_open, name)
     });
     let touch = Touch::of(ui, &response);
@@ -268,7 +285,10 @@ fn fields(ui: &mut Ui, state: &mut State, id: Id) {
     let metric = typing.metric;
     let before = typing.texts.clone();
     let ids = ["least", "most"].map(|end| id.with(end));
-    for (i, name) in ["최소", "최대"].into_iter().enumerate() {
+    for (i, name) in [tr!("최소", "Min"), tr!("최대", "Max")]
+        .into_iter()
+        .enumerate()
+    {
         let left = rect.left() + i as f32 * (width + GAP);
         let corner = pos2(left, rect.top() + ABOVE);
         let place = Rect::from_min_size(corner, vec2(width, HEIGHT));
@@ -368,8 +388,8 @@ fn start_over(ui: &mut Ui, state: &mut State, [clears, returns]: [bool; 2]) {
             is_there && button.show(ui).clicked()
         };
         [
-            quiet(clears, "모두 지우기"),
-            quiet(returns, "이전 조건으로"),
+            quiet(clears, tr!("모두 지우기", "Clear all")),
+            quiet(returns, tr!("이전 조건으로", "Previous filters")),
         ]
     });
     ui.add_space(22.0);
@@ -386,9 +406,9 @@ fn start_over(ui: &mut Ui, state: &mut State, [clears, returns]: [bool; 2]) {
 /// Every figure by what it is about. Those that are conditions stand out.
 fn more(ui: &mut Ui, state: &mut State) {
     const ROW: f32 = 30.0;
-    const GROUP: f32 = 70.0;
+    let group_room = if is_english() { 80.0 } else { 70.0 };
     const BETWEEN: f32 = 24.0;
-    page::section(ui, "조건 더하기", |_| {});
+    page::section(ui, tr!("조건 더하기", "Add filters"), |_| {});
     let whole = ui.available_width();
     for group in MetricGroup::ALL {
         let metrics = Metric::ALL.into_iter().filter(|m| m.group() == group);
@@ -397,13 +417,13 @@ fn more(ui: &mut Ui, state: &mut State) {
             lines.push(Condition::Turned);
         }
         // Where each stands, by its line and the left end.
-        let (mut row, mut left) = (0, GROUP);
+        let (mut row, mut left) = (0, group_room);
         let words: Vec<(Condition, usize, f32, f32)> = lines
             .into_iter()
             .map(|line| {
                 let width = words_width(ui, &[Choice::new(line, line.name())]);
-                if left > GROUP && left + width > whole {
-                    (row, left) = (row + 1, GROUP);
+                if left > group_room && left + width > whole {
+                    (row, left) = (row + 1, group_room);
                 }
                 let place = (line, row, left, width);
                 left += width + BETWEEN;
@@ -414,11 +434,15 @@ fn more(ui: &mut Ui, state: &mut State) {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let at = pos2(rect.left(), rect.top() + ROW / 2.0);
         let (left, font) = (Align2::LEFT_CENTER, theme::regular(13.0));
-        text::paint(ui, at, left, group.name(), font, theme::muted());
+        let name = match group {
+            MetricGroup::Safety if is_english() => "Health",
+            group => group.name(),
+        };
+        text::paint(ui, at, left, name, font, theme::muted());
         for (line, row, left, width) in words {
             let corner = rect.min + vec2(left, row as f32 * ROW);
             let word = Rect::from_min_size(corner, vec2(width, ROW));
-            let name = format!("{} 조건", line.name());
+            let name = trf!("{} 조건", "Filter {}", line.name());
             let choice = Choice::new(line, line.name()).named(&name);
             let is_on = state.wanted.lines.contains(&line);
             let id = Id::new("more").with(line);

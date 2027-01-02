@@ -5,7 +5,9 @@ use eframe::egui::{
     Align, Align2, Color32, Context, CursorIcon, Id, Key, Layout, Rect, Response, Sense, Ui,
     WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{AiJob, AiJobId, AiState, AiTask, Store, Symbol};
+use vs_core::{
+    AiJob, AiJobId, AiState, AiTask, Phrase, Store, Symbol, is_english, phrase, tr, trf,
+};
 
 use super::{Act, Cx, ai};
 use crate::format::{self, own};
@@ -82,20 +84,38 @@ impl State {
 }
 
 /// Questions about facts. None of them asks what to do.
-const ABOUT_A_STOCK: [&str; 3] = [
-    "최근 분기 실적에서 무엇이 달라졌나요?",
-    "매출은 주로 어디에서 나오나요?",
-    "최근 공시에서 확인할 내용은 무엇인가요?",
+const ABOUT_A_STOCK: [Phrase; 3] = [
+    phrase(
+        "최근 분기 실적에서 무엇이 달라졌나요?",
+        "What changed in the latest quarter?",
+    ),
+    phrase(
+        "매출은 주로 어디에서 나오나요?",
+        "Where does most of the revenue come from?",
+    ),
+    phrase(
+        "최근 공시에서 확인할 내용은 무엇인가요?",
+        "What should I check in the recent filings?",
+    ),
 ];
-const ABOUT_WHAT_IS_SEEN: [&str; 3] = [
-    "이거 괜찮은 건가요?",
-    "왜 이런 값이 나왔나요?",
-    "앞으로도 계속될 수 있나요?",
+const ABOUT_WHAT_IS_SEEN: [Phrase; 3] = [
+    phrase("이거 괜찮은 건가요?", "Is this a healthy figure?"),
+    phrase("왜 이런 값이 나왔나요?", "Why is the value like this?"),
+    phrase("앞으로도 계속될 수 있나요?", "Can it go on like this?"),
 ];
-const ABOUT_ALL: [&str; 3] = [
-    "오늘 내 종목과 관련된 소식은 무엇인가요?",
-    "앞으로 확인할 경제 일정은 무엇인가요?",
-    "소식이 가장 많은 종목은 어디이고, 왜 그런가요?",
+const ABOUT_ALL: [Phrase; 3] = [
+    phrase(
+        "오늘 내 종목과 관련된 소식은 무엇인가요?",
+        "What is the news on my stocks today?",
+    ),
+    phrase(
+        "앞으로 확인할 경제 일정은 무엇인가요?",
+        "Which economic events are coming up?",
+    ),
+    phrase(
+        "소식이 가장 많은 종목은 어디이고, 왜 그런가요?",
+        "Which stock has the most news, and why?",
+    ),
 ];
 
 /// Returns whether the sheet stays.
@@ -140,15 +160,26 @@ pub(super) fn show(
 fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     let id = Id::new("question field");
     let hint = match state.subject() {
-        _ if state.seen.is_some() => "이것에 대해 궁금한 것".into(),
-        Some(symbol) => format!("{}에 대해 궁금한 것", cx.store.name(&symbol)),
-        None => "내 종목과 시장에 대해 궁금한 것".into(),
+        _ if state.seen.is_some() => tr!("이것에 대해 궁금한 것", "Ask about this").into(),
+        Some(symbol) => trf!(
+            "{}에 대해 궁금한 것",
+            "Ask about {}",
+            cx.store.name(&symbol)
+        ),
+        None => tr!(
+            "내 종목과 시장에 대해 궁금한 것",
+            "Ask about your stocks and the markets"
+        )
+        .into(),
     };
     let field = Field {
         hint: &hint,
         height: 46.0,
         inset: [44.0, 50.0],
-        ..Field::new("AI에 물어볼 내용", ui.available_width())
+        ..Field::new(
+            tr!("AI에 물어볼 내용", "Question for AI"),
+            ui.available_width(),
+        )
     };
     let size = vec2(field.width, field.height);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -164,7 +195,7 @@ fn field(ui: &mut Ui, cx: &mut Cx, state: &mut State, is_first: bool) {
     let is_ready = !question.is_empty();
     let place =
         Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(34.0, 34.0));
-    let is_sent = send_button(ui, place, "질문 보내기", is_ready);
+    let is_sent = send_button(ui, place, tr!("질문 보내기", "Send question"), is_ready);
     if is_ready && (is_entered || is_sent) {
         state.ask(cx, &question);
         state.text.clear();
@@ -205,23 +236,29 @@ fn about(ui: &mut Ui, store: &Store, state: &mut State) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut left = rect.left();
     if let Some(symbol) = &state.symbol {
+        // Latin letters are narrower.
+        let most = if is_english() { 20 } else { 14 };
         let name: String = match store.name(symbol) {
-            name if name.chars().count() > 14 => {
-                let start: String = name.chars().take(13).collect();
+            name if name.chars().count() > most => {
+                let start: String = name.chars().take(most - 1).collect();
                 format!("{}…", start.trim_end())
             }
             name => name.into(),
         };
         let choices = [
-            Choice::new(true, &name).named("이 종목에 대해"),
-            Choice::new(false, "내 종목 전체").named("내 종목 전체에 대해"),
+            Choice::new(true, &name).named(tr!("이 종목에 대해", "About this stock")),
+            Choice::new(false, tr!("내 종목 전체", "All my stocks"))
+                .named(tr!("내 종목 전체에 대해", "About all my stocks")),
         ];
         left += AROUND_WORD;
         let place = (rect.with_min_x(left), Align::Min);
         words(ui, "about", place, &mut state.is_about_it, &choices);
         left += words_width(ui, &choices) + AROUND_WORD + 16.0;
     }
-    let text = "질문마다 따로 답하며, 앞의 질문은 기억하지 않습니다.";
+    let text = tr!(
+        "질문마다 따로 답하며, 앞의 질문은 기억하지 않습니다.",
+        "Each question is answered on its own, without the earlier ones."
+    );
     let galley = text::elided(ui, text, theme::regular(13.0), rect.right() - left);
     // Alone it starts where everything does.
     let (at, anchor) = match state.symbol {
@@ -243,7 +280,7 @@ fn pointed_at(ui: &mut Ui, store: &Store, state: &mut State, seen: &str) {
     let words = text::wrapped(ui, rest, theme::regular(13.5), width, 2);
     let size = vec2(ui.available_width(), words.size().y + 29.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let said = format!("{name} {title}에 대해");
+    let said = trf!("{name} {title}에 대해", "About {name}, {title}");
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &said));
     let at = pos2(rect.left(), rect.top() + 11.0);
     let font = theme::regular(15.0);
@@ -257,7 +294,14 @@ fn pointed_at(ui: &mut Ui, store: &Store, state: &mut State, seen: &str) {
     let place = rect.with_min_x(rect.right() - END);
     let layout = Layout::right_to_left(Align::Min);
     inside(ui, "whole stock", place, layout, |ui| {
-        if icon_button(ui, Icon::Close, "이 항목 빼고 묻기", true).clicked() {
+        if icon_button(
+            ui,
+            Icon::Close,
+            tr!("이 항목 빼고 묻기", "Ask without this item"),
+            true,
+        )
+        .clicked()
+        {
             state.seen = None;
             state.shown = None;
         }
@@ -273,7 +317,7 @@ fn answer(ui: &mut Ui, cx: &mut Cx, state: &mut State, job: &AiJob, height: f32)
     ui.spacing_mut().item_spacing.y -= ROOM;
     let about = match symbol {
         Some(symbol) => cx.store.name(symbol),
-        None => "내 종목 전체",
+        None => tr!("내 종목 전체", "All my stocks"),
     };
     let about = match seen {
         Some(seen) => format!("{about} · {}", ai::first_line(seen)),
@@ -304,7 +348,14 @@ fn page_title(ui: &mut Ui, state: &mut State, about: &str, question: &str) {
     let place = rect.with_min_x(rect.right() - END);
     let layout = Layout::right_to_left(Align::Min);
     inside(ui, "back", place, layout, |ui| {
-        if icon_button(ui, Icon::Close, "질문 목록으로", true).clicked() {
+        if icon_button(
+            ui,
+            Icon::Close,
+            tr!("질문 목록으로", "Back to questions"),
+            true,
+        )
+        .clicked()
+        {
             state.shown = None;
         }
     });
@@ -316,13 +367,13 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
     let mut stays = true;
     sheet::scroll(ui, "questions", height, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        title(ui, "예를 들면");
+        title(ui, tr!("예를 들면", "For example"));
         let questions = match state.subject() {
             _ if state.seen.is_some() => ABOUT_WHAT_IS_SEEN,
             Some(_) => ABOUT_A_STOCK,
             None => ABOUT_ALL,
         };
-        for question in questions {
+        for question in questions.map(Phrase::get) {
             if row(ui, question, Icon::Sparkle, question, 0.0, |_, _| {}).clicked() {
                 state.ask(cx, question);
             }
@@ -332,16 +383,19 @@ fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, unread: &[AiJobId], height:
             return;
         }
         ui.add_space(10.0);
-        title(ui, "최근 답변");
+        title(ui, tr!("최근 답변", "Recent answers"));
         for job in recent {
             let name = ai::title(store, &job.task);
             let name = own::told(&name);
             let (note, color) = match &job.state {
                 AiState::Working => {
                     let passed = ai::seconds(ui.ctx(), cx.now, job);
-                    (format!("작성 중 {}", ai::duration(passed)), theme::text())
+                    (
+                        trf!("작성 중 {}", "Writing, {}", ai::duration(passed)),
+                        theme::text(),
+                    )
                 }
-                AiState::Failed(_) => ("실패".into(), theme::text()),
+                AiState::Failed(_) => (tr!("실패", "Failed").into(), theme::text()),
                 _ => (format::ago(cx.now, job.asked), theme::muted()),
             };
             let is_unread = unread.contains(&job.id);

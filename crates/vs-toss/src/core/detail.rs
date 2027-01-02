@@ -12,6 +12,7 @@ use super::{Core, Phase};
 use crate::client::{Call, Client, encoded};
 use crate::failure::Failure;
 use crate::limiter::Group;
+use crate::sectors;
 use crate::wire::{self, Branch};
 
 const FILE: &str = "sectors.json";
@@ -59,7 +60,7 @@ impl Tree {
             let members = &self.members[&key];
             if members.contains(symbol) {
                 found.push(Business {
-                    name: branch.name,
+                    name: sectors::shown(&branch.name).into(),
                     depth: branch.depth,
                     members: members.clone(),
                 });

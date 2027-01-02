@@ -41,23 +41,107 @@ impl Random {
 }
 
 /// Symbol, name, market, sample price, shares in millions.
-const STOCKS: &[(&str, &str, &str, f64, f64)] = &[
-    ("005930", "삼성전자", "KOSPI", 84_300.0, 5_919.0),
-    ("000660", "SK하이닉스", "KOSPI", 271_500.0, 728.0),
-    ("035420", "NAVER", "KOSPI", 214_000.0, 158.0),
-    ("005380", "현대차", "KOSPI", 246_500.0, 209.0),
-    ("068270", "셀트리온", "KOSPI", 178_900.0, 217.0),
-    ("035720", "카카오", "KOSPI", 52_700.0, 443.0),
-    ("247540", "에코프로비엠", "KOSDAQ", 131_200.0, 97.0),
-    ("196170", "알테오젠", "KOSDAQ", 402_500.0, 53.0),
-    ("AAPL", "애플", "NASDAQ", 231.42, 14_900.0),
-    ("MSFT", "마이크로소프트", "NASDAQ", 468.10, 7_430.0),
-    ("NVDA", "엔비디아", "NASDAQ", 172.35, 24_400.0),
-    ("GOOGL", "알파벳 A", "NASDAQ", 198.77, 12_200.0),
-    ("TSLA", "테슬라", "NASDAQ", 318.04, 3_210.0),
-    ("AMZN", "아마존", "NASDAQ", 224.90, 10_600.0),
-    ("KO", "코카콜라", "NYSE", 69.18, 4_300.0),
-    ("JPM", "JP모건", "NYSE", 287.55, 2_780.0),
+const STOCKS: &[(&str, Phrase, &str, f64, f64)] = &[
+    (
+        "005930",
+        phrase("삼성전자", "Samsung Electronics"),
+        "KOSPI",
+        84_300.0,
+        5_919.0,
+    ),
+    (
+        "000660",
+        phrase("SK하이닉스", "SK hynix"),
+        "KOSPI",
+        271_500.0,
+        728.0,
+    ),
+    (
+        "035420",
+        phrase("NAVER", "NAVER"),
+        "KOSPI",
+        214_000.0,
+        158.0,
+    ),
+    (
+        "005380",
+        phrase("현대차", "Hyundai Motor"),
+        "KOSPI",
+        246_500.0,
+        209.0,
+    ),
+    (
+        "068270",
+        phrase("셀트리온", "Celltrion"),
+        "KOSPI",
+        178_900.0,
+        217.0,
+    ),
+    (
+        "035720",
+        phrase("카카오", "Kakao"),
+        "KOSPI",
+        52_700.0,
+        443.0,
+    ),
+    (
+        "247540",
+        phrase("에코프로비엠", "EcoPro BM"),
+        "KOSDAQ",
+        131_200.0,
+        97.0,
+    ),
+    (
+        "196170",
+        phrase("알테오젠", "Alteogen"),
+        "KOSDAQ",
+        402_500.0,
+        53.0,
+    ),
+    ("AAPL", phrase("애플", "Apple"), "NASDAQ", 231.42, 14_900.0),
+    (
+        "MSFT",
+        phrase("마이크로소프트", "Microsoft"),
+        "NASDAQ",
+        468.10,
+        7_430.0,
+    ),
+    (
+        "NVDA",
+        phrase("엔비디아", "NVIDIA"),
+        "NASDAQ",
+        172.35,
+        24_400.0,
+    ),
+    (
+        "GOOGL",
+        phrase("알파벳 A", "Alphabet A"),
+        "NASDAQ",
+        198.77,
+        12_200.0,
+    ),
+    ("TSLA", phrase("테슬라", "Tesla"), "NASDAQ", 318.04, 3_210.0),
+    (
+        "AMZN",
+        phrase("아마존", "Amazon"),
+        "NASDAQ",
+        224.90,
+        10_600.0,
+    ),
+    (
+        "KO",
+        phrase("코카콜라", "Coca-Cola"),
+        "NYSE",
+        69.18,
+        4_300.0,
+    ),
+    (
+        "JPM",
+        phrase("JP모건", "JPMorgan Chase"),
+        "NYSE",
+        287.55,
+        2_780.0,
+    ),
 ];
 
 pub fn stocks() -> Vec<Stock> {
@@ -79,7 +163,7 @@ pub fn stock(symbol: &Symbol) -> Option<Stock> {
     })
 }
 
-fn find(symbol: &Symbol) -> Option<&'static (&'static str, &'static str, &'static str, f64, f64)> {
+fn find(symbol: &Symbol) -> Option<&'static (&'static str, Phrase, &'static str, f64, f64)> {
     STOCKS.iter().find(|s| s.0 == symbol.as_str())
 }
 
@@ -231,7 +315,10 @@ pub fn sectors(symbol: &Symbol) -> Vec<Business> {
         depth,
         members: part(step),
     };
-    vec![sector("예시 업종", 2, 25), sector("예시 산업", 0, 6)]
+    vec![
+        sector(tr!("예시 업종", "Sample sector"), 2, 25),
+        sector(tr!("예시 산업", "Sample industry"), 0, 6),
+    ]
 }
 
 pub fn pressure(symbol: &Symbol) -> Option<Pressure> {
@@ -337,7 +424,13 @@ pub fn indicators() -> Vec<Indicator> {
         };
         dates.reverse();
         let values: Vec<(NaiveDate, Decimal)> = dates.into_iter().zip(values).collect();
-        Indicator::of(kind.id, &values, None, "예시", Origin::Sample)
+        Indicator::of(
+            kind.id,
+            &values,
+            None,
+            tr!("예시", "Sample"),
+            Origin::Sample,
+        )
     });
     all.collect()
 }
@@ -546,7 +639,7 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
         currency: symbol.country().currency(),
         price: number(*last, places),
         market_cap: amount(cap),
-        latest: figures("최근 4분기".into(), 1.0),
+        latest: figures(tr!("최근 4분기", "Last 4 quarters").into(), 1.0),
         years,
         quarters,
         history,
@@ -573,9 +666,15 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
         current_ratio: ratio(0.9 / 0.55),
         dividend_yield: ratio(income * 0.28 / cap),
         revenue_growth: ratio(random.swing() * 0.2),
-        source: "예시 데이터".into(),
+        source: tr!("예시 데이터", "Sample data").into(),
         as_of: NaiveDate::from_ymd_opt(2026, 9, 30),
-        notes: vec!["화면 확인용으로 만든 수치이며 실제 재무제표가 아닙니다.".into()],
+        notes: vec![
+            tr!(
+                "화면 확인용으로 만든 수치이며 실제 재무제표가 아닙니다.",
+                "Made-up figures to show the screen, not real financial statements."
+            )
+            .into(),
+        ],
         origin: Origin::Sample,
     })
 }
@@ -628,7 +727,7 @@ pub fn payouts(symbol: &Symbol) -> Option<Payouts> {
         symbol: symbol.clone(),
         since: NaiveDate::from_ymd_opt(today.year() - count + 1, 1, 2)?,
         paid,
-        source: "예시 데이터".into(),
+        source: tr!("예시 데이터", "Sample data").into(),
         origin: Origin::Sample,
     })
 }
@@ -721,7 +820,7 @@ pub fn screening() -> Screening {
         }
         rows.push(Row {
             symbol: Symbol::new(code),
-            name: format!("예시 기업 {}", i + 1),
+            name: trf!("예시 기업 {}", "Sample company {}", i + 1),
             market: market.into(),
             price,
             values,
@@ -783,38 +882,105 @@ pub fn filings(symbol: &Symbol) -> Vec<Filing> {
     let is_kr = symbol.country() == Country::Kr;
     let rows: &[(i64, FilingKind, &str, bool)] = if is_kr {
         &[
-            (0, FilingKind::Notice, "투자주의종목 지정 예고", true),
+            (
+                0,
+                FilingKind::Notice,
+                tr!(
+                    "투자주의종목 지정 예고",
+                    "Notice of investment caution designation"
+                ),
+                true,
+            ),
             (
                 1,
                 FilingKind::Earnings,
-                "연결재무제표기준영업(잠정)실적(공정공시)",
+                tr!(
+                    "연결재무제표기준영업(잠정)실적(공정공시)",
+                    "Preliminary consolidated results (fair disclosure)"
+                ),
                 false,
             ),
             (
                 4,
                 FilingKind::Ownership,
-                "임원ㆍ주요주주특정증권등소유상황보고서",
+                tr!(
+                    "임원ㆍ주요주주특정증권등소유상황보고서",
+                    "Insider ownership report"
+                ),
                 false,
             ),
-            (9, FilingKind::Material, "단일판매ㆍ공급계약체결", false),
+            (
+                9,
+                FilingKind::Material,
+                tr!("단일판매ㆍ공급계약체결", "Supply contract signed"),
+                false,
+            ),
             (
                 16,
                 FilingKind::Capital,
-                "주요사항보고서(자기주식취득결정)",
+                tr!(
+                    "주요사항보고서(자기주식취득결정)",
+                    "Decision to buy back shares"
+                ),
                 true,
             ),
-            (23, FilingKind::Dividend, "현금ㆍ현물배당결정", false),
-            (47, FilingKind::Periodic, "분기보고서 (2026.09)", false),
-            (139, FilingKind::Periodic, "반기보고서 (2026.06)", false),
+            (
+                23,
+                FilingKind::Dividend,
+                tr!("현금ㆍ현물배당결정", "Dividend declared"),
+                false,
+            ),
+            (
+                47,
+                FilingKind::Periodic,
+                tr!("분기보고서 (2026.09)", "Quarterly report (Sep 2026)"),
+                false,
+            ),
+            (
+                139,
+                FilingKind::Periodic,
+                tr!("반기보고서 (2026.06)", "Half-year report (Jun 2026)"),
+                false,
+            ),
         ]
     } else {
         &[
-            (1, FilingKind::Ownership, "임원·주요주주 지분 변동", false),
-            (6, FilingKind::Material, "중요 계약 체결", true),
-            (28, FilingKind::Earnings, "실적 발표", false),
-            (31, FilingKind::Periodic, "분기 보고서", false),
-            (122, FilingKind::Periodic, "분기 보고서", false),
-            (214, FilingKind::Periodic, "연간 보고서", false),
+            (
+                1,
+                FilingKind::Ownership,
+                tr!("임원·주요주주 지분 변동", "Insider transaction"),
+                false,
+            ),
+            (
+                6,
+                FilingKind::Material,
+                tr!("중요 계약 체결", "Material agreement"),
+                true,
+            ),
+            (
+                28,
+                FilingKind::Earnings,
+                tr!("실적 발표", "Earnings release"),
+                false,
+            ),
+            (
+                31,
+                FilingKind::Periodic,
+                tr!("분기 보고서", "Quarterly report"),
+                false,
+            ),
+            (
+                122,
+                FilingKind::Periodic,
+                tr!("분기 보고서", "Quarterly report"),
+                false,
+            ),
+            (
+                214,
+                FilingKind::Periodic,
+                tr!("연간 보고서", "Annual report"),
+                false,
+            ),
         ]
     };
     rows.iter()
@@ -826,7 +992,7 @@ pub fn filings(symbol: &Symbol) -> Vec<Filing> {
             kind: *kind,
             date: today - Duration::days(*days),
             source: match (is_kr, kind) {
-                (_, FilingKind::Notice) => "토스증권",
+                (_, FilingKind::Notice) => tr!("토스증권", "Toss Securities"),
                 (true, _) => "DART",
                 (false, _) => "SEC",
             }
@@ -912,6 +1078,67 @@ const NEWS: &str = "\
 790 | 44 | 기업 | 068270 | | 셀트리온, 해외 판매망 정비
 ";
 
+/// The reasons and the titles of [`NEWS`], row by row.
+const NEWS_IN_ENGLISH: &str = "\
+Interest rates, 5 outlets | Bank of Korea holds its policy rate and watches inflation
+Inflation, 4 outlets | US consumer prices meet forecasts, dollar weakens
+Exports, Chips, 7 outlets | Chip exports rise for a third month
+6 outlets | Samsung Electronics sets a date for mass production of next-generation memory
+Earnings, 2 outlets | Apple's services take a larger share of revenue
+3 outlets | NAVER redesigns its search service
+4 outlets | NVIDIA's supply chain draws attention as turnover jumps
+Orders & contracts | EcoPro BM trading surges after a supply contract filing
+Earnings | Hyundai Motor reports its US sales
+Treasury yields | Korean treasury yields fall, 3-year at 2.61%
+Trade, 12 outlets | US considers lower tariffs on imported parts as talks resume next week
+Exports, 8 outlets | Exports rose 3.1% last month, the third gain in a row
+Trade, 3 outlets | \"Lower tariffs, same factories\": why carmakers keep building abroad
+Trade, 2 outlets | [Focus] Three open questions in the tariff talks
+Exports | Trade surplus narrows as energy imports grow
+Trade | Small manufacturers change suppliers of parts, tariffs still weigh
+Exports | Half of exporters expect higher shipping costs next year
+Trade | Plan for simpler customs clearance due next month
+US market, 9 outlets | Wall Street closes mixed as tech stocks rebound after four days
+US market, Earnings | Wall Street waits for earnings: \"Watch the outlook, not the numbers\"
+US market | A year of seven big tech stocks: which rose and which fell
+US market | US markets closed next Monday for a holiday
+Federal Reserve, 4 outlets | Fed official: \"We need to see more inflation data\"
+Korean market, 6 outlets | KOSPI rises for a second day on ₩300bn of net foreign buying
+Korean market | KOSDAQ turnover at its highest in a month
+Exchange rates, 3 outlets | Dollar falls against the won for a third day, relief for importers
+Oil | Oil edges up ahead of a producers' meeting
+ | Key economic events this week
+3 outlets | DRAM contract prices flat for a second month, supported by server demand
+Orders & contracts, 2 outlets | Supply contracts for memory in AI servers keep coming
+Orders & contracts, Chips | Chip equipment makers settle their investment plans for next year
+Chips | Foundry utilization back at 80%, expansion under discussion
+Exports, Chips | Exports of used chip equipment rise for the first time in three years
+ | Chip training courses to take 1,200 people this year
+5 outlets | US debates extending its EV tax credit, industry welcomes it
+Earnings, 2 outlets | Five Korean carmakers sold 2.4% more last month
+Trade | Shipping costs of car parts ease as freight rates fall for a third month
+ | Registrations of imported cars fall slightly
+4 outlets | Power demand of data centers surges, regional supply plans redrawn
+ | More than half of companies use generative AI, mostly for writing documents
+3 outlets | Bitcoin falls 2% on lower volume
+ | Crypto exchanges revise their rules to protect users
+2 outlets | Drug makers to publish trial results this week
+Orders & contracts | Shipbuilders' order backlog covers three years
+11 outlets | NVIDIA shows plans for a new accelerator at its developer event
+Orders & contracts, 2 outlets | NVIDIA and Microsoft widen their data center partnership
+ | Microsoft changes the pricing of its business software
+Earnings, 9 outlets | Samsung Electronics to publish preliminary Q4 results next week
+3 outlets | Samsung Electronics and SK hynix join a next-generation memory standard
+ | Samsung Electronics sets the date of its product launch
+ | SK hynix board approves a larger research center
+6 outlets | Tesla changes the price of some models, buyers are divided
+ | Tesla opens more chargers to cars of other makers
+ | Apple starts the beta of its new operating system
+Dividend | Coca-Cola keeps its quarterly dividend
+ | Alteogen to hold a briefing on its licensing talks
+ | Celltrion reorganizes its sales network abroad
+";
+
 pub fn news() -> Vec<News> {
     let rows = NEWS.lines().enumerate();
     rows.filter_map(|(i, row)| article(i, row)).collect()
@@ -919,7 +1146,12 @@ pub fn news() -> Vec<News> {
 
 /// None for a row that can't be read.
 fn article(i: usize, row: &str) -> Option<News> {
-    const PUBLISHERS: [&str; 4] = ["예시경제", "예시뉴스", "예시일보", "예시테크"];
+    let publishers = [
+        tr!("예시경제", "Sample Economy"),
+        tr!("예시뉴스", "Sample News"),
+        tr!("예시일보", "Sample Daily"),
+        tr!("예시테크", "Sample Tech"),
+    ];
     fn list(text: &str) -> Vec<&str> {
         text.split(", ").filter(|part| !part.is_empty()).collect()
     }
@@ -928,12 +1160,16 @@ fn article(i: usize, row: &str) -> Option<News> {
     let importance = parts.next()?.parse().ok()?;
     let about = list(parts.next()?);
     let symbols: Vec<Symbol> = list(parts.next()?).into_iter().map(Symbol::new).collect();
-    let reasons = list(parts.next()?).into_iter().map(Into::into).collect();
-    let title = parts.next()?;
-    let theme = Theme::ALL.into_iter().find(|t| about == [t.name()]);
+    let (mut reasons, mut title) = (parts.next()?, parts.next()?);
+    if is_english() {
+        (reasons, title) = NEWS_IN_ENGLISH.lines().nth(i)?.split_once('|')?;
+    }
+    let reasons = list(reasons.trim()).into_iter().map(Into::into).collect();
+    let title = title.trim();
+    let theme = Theme::ALL.into_iter().find(|t| about == [t.names().korean]);
     let sectors = Sector::ALL
         .into_iter()
-        .filter(|s| about.contains(&s.name()));
+        .filter(|s| about.contains(&s.names().korean));
     let sectors: Vec<Sector> = sectors.collect();
     let scope = match about[..] {
         ["기업"] => Scope::Company,
@@ -952,10 +1188,16 @@ fn article(i: usize, row: &str) -> Option<News> {
     let topics = topics.into_iter().filter(|(_, is_it)| *is_it);
     Some(News {
         id: format!("sample-{i}"),
-        title: format!("[예시] {title}"),
-        publisher: PUBLISHERS[i % PUBLISHERS.len()].into(),
+        title: trf!("[예시] {title}", "[Sample] {title}"),
+        publisher: publishers[i % publishers.len()].into(),
         url: String::new(),
-        summary: Some("화면 확인용 예시 기사입니다. 실제 뉴스가 아닙니다.".into()),
+        summary: Some(
+            tr!(
+                "화면 확인용 예시 기사입니다. 실제 뉴스가 아닙니다.",
+                "A made-up article to show the screen. Not real news."
+            )
+            .into(),
+        ),
         at: Some(now() - Duration::minutes(minutes)),
         topics: topics.map(|(topic, _)| topic).collect(),
         scope,
@@ -973,20 +1215,41 @@ pub fn notable() -> Vec<Notable> {
     let rows: &[(&str, &[(ReasonKind, &str)])] = &[
         (
             "247540",
-            &[(Turnover, "거래대금 4위"), (Filing, "공급계약 공시")],
+            &[
+                (Turnover, tr!("거래대금 4위", "Turnover #4")),
+                (Filing, tr!("공급계약 공시", "Supply contract filed")),
+            ],
         ),
         (
             "NVDA",
-            &[(Turnover, "미국 거래대금 1위"), (News, "관련 기사 12건")],
+            &[
+                (Turnover, tr!("미국 거래대금 1위", "US turnover #1")),
+                (News, tr!("관련 기사 12건", "12 related articles")),
+            ],
         ),
         (
             "196170",
-            &[(ForeignBuying, "외국인 순매수 3위"), (Gain, "상승률 8위")],
+            &[
+                (
+                    ForeignBuying,
+                    tr!("외국인 순매수 3위", "Foreign net buying #3"),
+                ),
+                (Gain, tr!("상승률 8위", "Gainers #8")),
+            ],
         ),
-        ("068270", &[(InstitutionBuying, "기관 순매수 2위")]),
+        (
+            "068270",
+            &[(
+                InstitutionBuying,
+                tr!("기관 순매수 2위", "Institutional net buying #2"),
+            )],
+        ),
         (
             "TSLA",
-            &[(Loss, "하락률 15위"), (Turnover, "미국 거래대금 3위")],
+            &[
+                (Loss, tr!("하락률 15위", "Losers #15")),
+                (Turnover, tr!("미국 거래대금 3위", "US turnover #3")),
+            ],
         ),
     ];
     rows.iter()
@@ -1050,7 +1313,7 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
     };
     let rule = match task {
         AiTask::Rule(symbol, _) => Some(RuleDraft {
-            name: "하락 시 매수".into(),
+            name: tr!("하락 시 매수", "Buy the dip").into(),
             symbol: symbol.clone(),
             trigger: Trigger::PriceAtMost(dec!(200)),
             side: Side::Buy,
@@ -1062,8 +1325,14 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
         _ => None,
     };
     let summary = match task {
-        AiTask::Screen(_) => "예시 답변이라 적은 내용과 상관없이 늘 같은 조건입니다.",
-        _ => "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.",
+        AiTask::Screen(_) => tr!(
+            "예시 답변이라 적은 내용과 상관없이 늘 같은 조건입니다.",
+            "A sample answer: the conditions are always the same, whatever was asked."
+        ),
+        _ => tr!(
+            "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.",
+            "A sample answer. Revenue and profit both grew, but so did the burden of capex."
+        ),
     };
     AiAnswer {
         tool: AiTool::Claude,
@@ -1072,27 +1341,51 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
         summary: summary.into(),
         sections: vec![
             section(
-                "무엇이 달라졌나",
+                tr!("무엇이 달라졌나", "What changed"),
                 vec![
-                    point("최근 4분기 매출이 직전 사업연도보다 늘었습니다.", &[0]),
-                    point("영업이익률이 개선됐습니다.", &[0]),
+                    point(
+                        tr!(
+                            "최근 4분기 매출이 직전 사업연도보다 늘었습니다.",
+                            "Revenue of the last 4 quarters is above the last fiscal year."
+                        ),
+                        &[0],
+                    ),
+                    point(
+                        tr!(
+                            "영업이익률이 개선됐습니다.",
+                            "The operating margin improved."
+                        ),
+                        &[0],
+                    ),
                 ],
             ),
             section(
-                "확인할 위험",
+                tr!("확인할 위험", "Risks to check"),
                 vec![
-                    point("설비투자가 늘어 잉여현금흐름이 줄었습니다.", &[0]),
-                    point("규제 관련 보도가 이어지고 있습니다.", &[1]),
+                    point(
+                        tr!(
+                            "설비투자가 늘어 잉여현금흐름이 줄었습니다.",
+                            "Higher capex reduced free cash flow."
+                        ),
+                        &[0],
+                    ),
+                    point(
+                        tr!(
+                            "규제 관련 보도가 이어지고 있습니다.",
+                            "Reports about regulation continue."
+                        ),
+                        &[1],
+                    ),
                 ],
             ),
         ],
         sources: vec![
             AiSource {
-                title: "분기 보고서 (10-Q)".into(),
+                title: tr!("분기 보고서 (10-Q)", "Quarterly report (10-Q)").into(),
                 url: Some("https://www.sec.gov/".into()),
             },
             AiSource {
-                title: "예시 뉴스".into(),
+                title: tr!("예시 뉴스", "Sample news").into(),
                 url: None,
             },
         ],
@@ -1160,7 +1453,7 @@ pub fn orders() -> Vec<Order> {
             1,
             OrderState::Filled,
             210,
-            Some("하이닉스 골든크로스"),
+            Some(tr!("하이닉스 골든크로스", "SK hynix golden cross")),
         ),
         order(
             "p-1",
@@ -1211,7 +1504,7 @@ pub fn rules() -> Vec<Rule> {
     vec![
         rule(
             "r-1",
-            "삼성전자 손절·익절",
+            tr!("삼성전자 손절·익절", "Samsung stop-loss/take-profit"),
             "005930",
             Trigger::Bracket {
                 stop_loss: dec!(76_000),
@@ -1220,11 +1513,17 @@ pub fn rules() -> Vec<Rule> {
             Side::Sell,
             20,
             RuleState::Watching,
-            &[(2, "현재가 확인: 조건 미충족")],
+            &[(
+                2,
+                tr!(
+                    "현재가 확인: 조건 미충족",
+                    "Price checked: condition not met"
+                ),
+            )],
         ),
         rule(
             "r-2",
-            "하이닉스 골든크로스",
+            tr!("하이닉스 골든크로스", "SK hynix golden cross"),
             "000660",
             Trigger::GoldenCross {
                 short: 20,
@@ -1233,11 +1532,17 @@ pub fn rules() -> Vec<Rule> {
             Side::Buy,
             1,
             RuleState::Done,
-            &[(3, "20일선이 60일선을 상향 돌파, 모의 매수 1주")],
+            &[(
+                3,
+                tr!(
+                    "20일선이 60일선을 상향 돌파, 모의 매수 1주",
+                    "20-day average crossed above the 60-day, paper buy of 1 share"
+                ),
+            )],
         ),
         rule(
             "r-3",
-            "엔비디아 과매도 매수",
+            tr!("엔비디아 과매도 매수", "NVIDIA oversold buy"),
             "NVDA",
             Trigger::RsiAtMost {
                 period: 14,
@@ -1246,7 +1551,7 @@ pub fn rules() -> Vec<Rule> {
             Side::Buy,
             2,
             RuleState::Paused,
-            &[(20, "일시 정지됨")],
+            &[(20, tr!("일시 정지됨", "Paused"))],
         ),
     ]
 }
@@ -1367,7 +1672,11 @@ impl Service for SampleService {
                     Some(f) => Event::Fundamentals(Box::new(f)),
                     None => Event::NoFundamentals(
                         symbol.clone(),
-                        "예시 데이터에 없는 종목입니다.".into(),
+                        tr!(
+                            "예시 데이터에 없는 종목입니다.",
+                            "This stock is not in the sample data."
+                        )
+                        .into(),
                     ),
                 });
                 inner
@@ -1382,14 +1691,13 @@ impl Service for SampleService {
             }
             Command::Search(text) => {
                 let wanted = text.trim().to_lowercase();
-                let found = stocks()
-                    .into_iter()
-                    .filter(|s| {
-                        !wanted.is_empty()
-                            && (s.name.to_lowercase().contains(&wanted)
-                                || s.symbol.as_str().to_lowercase().contains(&wanted))
-                    })
-                    .collect();
+                // Both names find it, whatever the app speaks.
+                let is_wanted = |text: &str| text.to_lowercase().contains(&wanted);
+                let found = STOCKS.iter().filter(|(symbol, name, ..)| {
+                    let all = [*symbol, name.korean, name.english];
+                    !wanted.is_empty() && all.into_iter().any(is_wanted)
+                });
+                let found = found.filter_map(|s| stock(&Symbol::new(s.0))).collect();
                 inner.events.push(Event::Found(text, found));
             }
             Command::LoadDetail(symbol) => {
@@ -1405,7 +1713,16 @@ impl Service for SampleService {
             Command::LoadPayouts(symbol) => {
                 let found = symbol.map(|symbol| {
                     let found = payouts(&symbol).map(Box::new);
-                    (symbol, found.ok_or("예시 데이터에 없는 종목입니다.".into()))
+                    (
+                        symbol,
+                        found.ok_or(
+                            tr!(
+                                "예시 데이터에 없는 종목입니다.",
+                                "This stock is not in the sample data."
+                            )
+                            .into(),
+                        ),
+                    )
                 });
                 inner.events.push(Event::Payouts(found));
             }
@@ -1413,7 +1730,16 @@ impl Service for SampleService {
                 let is_wanted = symbols.is_some();
                 let all = symbols.into_iter().flatten().map(|symbol| {
                     let found = yearly(&symbol);
-                    (symbol, found.ok_or("예시 데이터에 없는 종목입니다.".into()))
+                    (
+                        symbol,
+                        found.ok_or(
+                            tr!(
+                                "예시 데이터에 없는 종목입니다.",
+                                "This stock is not in the sample data."
+                            )
+                            .into(),
+                        ),
+                    )
                 });
                 inner.events.push(Event::Yearly(all.collect()));
                 if is_wanted {
@@ -1454,11 +1780,17 @@ impl Service for SampleService {
                     fee: Some((amount * dec!(0.00015)).round_dp(2)),
                     available: None,
                     warnings: matches!(draft.price, OrderPrice::Market)
-                        .then(|| "시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.".into())
+                        .then(|| {
+                            tr!(
+                                "시장가 주문은 표시된 금액과 다르게 체결될 수 있습니다.",
+                                "A market order may fill at a different amount than shown."
+                            )
+                            .into()
+                        })
                         .into_iter()
                         .collect(),
                     blocks: if amount.is_zero() {
-                        vec!["수량을 입력해 주세요.".into()]
+                        vec![tr!("수량을 입력해 주세요.", "Enter a quantity.").into()]
                     } else {
                         Vec::new()
                     },
@@ -1496,9 +1828,11 @@ impl Service for SampleService {
                     },
                 );
                 inner.events.push(Event::Orders(inner.orders.clone()));
-                inner
-                    .events
-                    .push(say(Tone::Done, "모의 주문 접수", &ticket.name));
+                inner.events.push(say(
+                    Tone::Done,
+                    tr!("모의 주문 접수", "Paper order placed"),
+                    &ticket.name,
+                ));
             }
             Command::CancelOrder(id) => {
                 for order in inner.orders.iter_mut().filter(|o| o.id == id) {
@@ -1510,8 +1844,11 @@ impl Service for SampleService {
                 inner.events.push(Event::Mode(TradeMode::Paper));
                 inner.events.push(say(
                     Tone::Problem,
-                    "실거래를 켤 수 없음",
-                    "먼저 설정에서 토스증권 키를 연결해 주세요.",
+                    tr!("실거래를 켤 수 없음", "Can't turn on live trading"),
+                    tr!(
+                        "먼저 설정에서 토스증권 키를 연결해 주세요.",
+                        "Connect your Toss Securities keys in Settings first."
+                    ),
                 ));
             }
             Command::SetMode(mode) => inner.events.push(Event::Mode(mode)),
@@ -1528,8 +1865,11 @@ impl Service for SampleService {
                 inner.events.push(Event::Mode(TradeMode::Paper));
                 inner.events.push(say(
                     Tone::Done,
-                    "모두 중지함",
-                    "자동매매 규칙을 일시 정지했습니다.",
+                    tr!("모두 중지함", "All stopped"),
+                    tr!(
+                        "자동매매 규칙을 일시 정지했습니다.",
+                        "Trading rules are paused."
+                    ),
                 ));
             }
             Command::CheckRule(draft) => {
@@ -1624,6 +1964,45 @@ impl Service for SampleService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_speak_english() {
+        let korean = format!(
+            "{:?}",
+            news().iter().map(|n| n.importance).collect::<Vec<_>>()
+        );
+        assert_eq!(NEWS.lines().count(), NEWS_IN_ENGLISH.lines().count());
+        speak_here(Language::English);
+        let english = format!(
+            "{:?}",
+            news().iter().map(|n| n.importance).collect::<Vec<_>>()
+        );
+        assert_eq!(korean, english);
+        let service = SampleService::new();
+        service.send(Command::SetMode(TradeMode::Live));
+        service.send(Command::StopAll);
+        service.send(Command::LoadScreening);
+        service.send(Command::LoadPayouts(Some(Symbol::new("MSFT"))));
+        for stock in stocks() {
+            service.send(Command::LoadDetail(stock.symbol.clone()));
+            service.send(Command::AskAi(1, AiTask::Company(stock.symbol.clone())));
+            service.send(Command::Open(stock.symbol));
+        }
+        for event in service.poll() {
+            let text = format!("{event:?}");
+            let is_korean = |c: char| ('가'..='힣').contains(&c);
+            assert!(!text.contains(is_korean), "{text}");
+        }
+        let names = (Theme::ALL.iter().map(|t| t.name()))
+            .chain(Sector::ALL.iter().map(|s| s.name()))
+            .chain(Metric::ALL.iter().flat_map(|m| [m.name(), m.about()]))
+            .chain(Preset::ALL.iter().flat_map(|p| [p.name(), p.about()]))
+            .chain(MetricGroup::ALL.iter().map(|g| g.name()))
+            .chain(AiEffort::ALL.iter().map(|e| e.name()));
+        for name in names {
+            assert!(name.is_ascii(), "{name}");
+        }
+    }
 
     #[test]
     fn samples_fill_every_screen() {

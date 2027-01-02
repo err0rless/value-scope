@@ -11,7 +11,7 @@ use eframe::egui::{
     TextEdit, Ui, Vec2, WidgetInfo, WidgetType, emath::GuiRounding, layers::ShapeIdx, lerp, pos2,
     vec2,
 };
-use vs_core::Decimal;
+use vs_core::{Decimal, tr};
 
 use super::glass;
 use super::icons::{Icon, paint_arrow, paint_eye, paint_icon, paint_turning};
@@ -181,9 +181,9 @@ pub fn strong_change(ui: &mut Ui, left: Pos2, text: &str, trend: Trend) -> Rect 
     let response = ui.interact(rect, ui.id().with("change"), Sense::hover());
     response.widget_info(|| {
         let way = match trend {
-            Trend::Up => "상승",
-            Trend::Down => "하락",
-            Trend::Flat => "변동 없음",
+            Trend::Up => tr!("상승", "Up"),
+            Trend::Down => tr!("하락", "Down"),
+            Trend::Flat => tr!("변동 없음", "Unchanged"),
         };
         WidgetInfo::labeled(WidgetType::Label, true, format!("{way} {text}"))
     });
@@ -514,7 +514,7 @@ fn round_button(
 
 /// Closes a sheet.
 pub fn close_button(ui: &mut Ui) -> Response {
-    way_out(ui, Icon::Close, 12.0, "닫기")
+    way_out(ui, Icon::Close, 12.0, tr!("닫기", "Close"))
 }
 
 /// Leads from a page back to the one above it.
@@ -1015,8 +1015,10 @@ fn paint_tag(ui: &Ui, rect: Rect, text: &str, color: Color32) {
 
 /// What marks everything that is made up. Quiet, but always there.
 pub fn sample_tag(ui: &mut Ui) {
-    tag(ui, "예시", theme::muted())
-        .on_hover_text("화면을 보여 드리려고 만든 값입니다. 실제 시세나 계좌가 아닙니다.");
+    tag(ui, tr!("예시", "Sample"), theme::muted()).on_hover_text(tr!(
+        "화면을 보여 드리려고 만든 값입니다. 실제 시세나 계좌가 아닙니다.",
+        "Made-up values to show how the screen looks. Not real quotes or accounts."
+    ));
 }
 
 /// A field for one line of text, in a well.

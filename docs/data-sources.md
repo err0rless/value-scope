@@ -92,11 +92,18 @@ To check everything without the broker: `VS_SEC_CONTACT=… VS_DART_KEY=… VS_S
 - `subject.rs` decides what an article is about: the market, a field or a company (`Scope`). A title that starts with a company is about it; one about an index, interest rates or a crisis is about the market. Each list keeps at most 100 articles.
 - The same story from several publishers becomes one article. Titles count as the same if they share enough pairs of letters, or the same amounts and some letters.
 - Searches contain the names of stocks, so Google can tell which ones the user follows. They contain nothing else about the user.
+- In English (`english.rs`) the searches go to the English edition of Google News with the English names, and the feeds are those of Yonhap, the Korea Herald, the Fed, the BEA and the Bank of Korea. As these don't cover the market alone, its seven themes are searched every 15 minutes, too. There, titles count as the same by their words and amounts.
 - The importance follows fixed rules in `news.rs`: words, number of publishers, age, and whether the stock is held. Each article shows the reasons.
+
+## Two languages
+
+- Names of stocks come from Toss in both languages. `names.rs` writes the English ones, which are in capitals there, in usual letters. Until the English one is known, the Korean one is shown.
+- Toss only names its sectors in Korean, so `vs-toss/src/sectors.rs` has the English names. A new sector stays Korean until it is added. So do titles of Korean filings that `dart/titles.rs` doesn't know in every part.
+- Files in `cache/` with texts in them have `-en` in their name for English. All others serve both languages.
 
 ## Terms
 
 - Data from Toss may only be used for the user's own trading. It must not be passed on to anyone, not even for free. The app has no feature to export or share it.
-- Tiingo gives its free plan for personal use only and forbids passing data on to others. So each user has a token of their own. [Its terms](https://www.tiingo.com/tos) forbid the free plan to store anything (1.6), so what stocks and funds pay is never in a file, and it leaves the memory with the page that shows it: `LoadPayouts(None)` and `LoadIncome` without stocks say that nobody looks any more. They allow every plan to ask an AI about the data (1.7 b) if its provider doesn't train on it, and make the user responsible for that. So the assistant reads the payments only after the user has confirmed it for that tool (`AiSettings::untrained`), which is off at first. The plan allows 50 requests an hour and 500 tickers a month.
+- Tiingo gives its free plan for personal use only and forbids passing data on to others. So each user has a token of their own. [Its terms](https://www.tiingo.com/tos) forbid the free plan to store anything (1.6), so what stocks and funds pay is never in a file, and it leaves the memory with the page that shows it: `LoadPayouts(None)` and `LoadIncome(None)` say that nobody looks any more. They allow every plan to ask an AI about the data (1.7 b) if its provider doesn't train on it, and make the user responsible for that. So the assistant reads the payments only after the user has confirmed it for that tool (`AiSettings::untrained`), which is off at first. The plan allows 50 requests an hour and 500 tickers a month.
 - News shows the title, the publisher and a link. Articles open in the browser, and their full text isn't stored.
 - Requests name the app, never the user. The SEC asks for a contact address; it is only sent if the user enters one in the settings. Without it, `www.sec.gov` may refuse requests. That refusal is respected, not worked around.

@@ -9,7 +9,7 @@ pub use store::{delete, get, set};
 mod store {
     use std::ptr::null_mut;
 
-    use vs_core::APP_ID;
+    use vs_core::{APP_ID, tr, trf};
     use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
     use windows_sys::Win32::Security::Credentials::{
         CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW,
@@ -52,7 +52,11 @@ mod store {
         let mut target = target(name);
         let mut bytes = secret.0.clone().into_bytes();
         if bytes.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err("저장하기에 너무 긴 값입니다.".into());
+            return Err(tr!(
+                "저장하기에 너무 긴 값입니다.",
+                "The value is too long to save."
+            )
+            .into());
         }
         // SAFETY: a credential of zeros is valid: null pointers and sizes of 0.
         let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
@@ -66,7 +70,7 @@ mod store {
         let is_done = unsafe { CredWriteW(&credential, 0) };
         bytes.fill(0);
         if is_done == 0 {
-            return Err(trouble("저장"));
+            return Err(trouble(tr!("저장", "save to")));
         }
         Ok(())
     }
@@ -77,7 +81,7 @@ mod store {
         let is_done = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
         // SAFETY: reads a number of this thread.
         if is_done == 0 && unsafe { GetLastError() } != ERROR_NOT_FOUND {
-            return Err(trouble("삭제"));
+            return Err(trouble(tr!("삭제", "delete from")));
         }
         Ok(())
     }
@@ -85,7 +89,10 @@ mod store {
     fn trouble(what: &str) -> String {
         // SAFETY: reads a number of this thread.
         let code = unsafe { GetLastError() };
-        format!("Windows 자격 증명 관리자에서 {what}하지 못했습니다 (오류 {code}).")
+        trf!(
+            "Windows 자격 증명 관리자에서 {what}하지 못했습니다 (오류 {code}).",
+            "Couldn't {what} Windows Credential Manager (error {code})."
+        )
     }
 }
 

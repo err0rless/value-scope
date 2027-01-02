@@ -38,8 +38,9 @@ use eframe::egui::{
     Rect, Sense, Theme, Ui,
 };
 use vs_core::{
-    AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Service,
-    Side, Source, Store, Symbol, Time, Tone, TradeMode, put_in_order,
+    AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Phrase,
+    Service, Side, Source, Store, Symbol, Time, Tone, TradeMode, is_english, phrase, put_in_order,
+    tr, trf,
 };
 
 use self::looking::Looking;
@@ -89,14 +90,14 @@ impl Page {
     }
 }
 
-const PAGES: [(Page, Icon, &str); 7] = [
-    (Page::Home, Icon::Home, "홈"),
-    (Page::Account, Icon::Account, "계좌"),
-    (Page::Stock, Icon::Stock, "종목"),
-    (Page::Trade, Icon::Trade, "매매"),
-    (Page::Market, Icon::Market, "시장"),
-    (Page::News, Icon::News, "뉴스"),
-    (Page::Settings, Icon::Gear, "설정"),
+const PAGES: [(Page, Icon, Phrase); 7] = [
+    (Page::Home, Icon::Home, phrase("홈", "Home")),
+    (Page::Account, Icon::Account, phrase("계좌", "Account")),
+    (Page::Stock, Icon::Stock, phrase("종목", "Stock")),
+    (Page::Trade, Icon::Trade, phrase("매매", "Trade")),
+    (Page::Market, Icon::Market, phrase("시장", "Markets")),
+    (Page::News, Icon::News, phrase("뉴스", "News")),
+    (Page::Settings, Icon::Gear, phrase("설정", "Settings")),
 ];
 
 /// What a part of the screen wants to happen. It is done after the frame has been laid
@@ -373,8 +374,16 @@ impl App {
         let name = || ai::title(&self.store, &job.task);
         let (tone, title, detail) = match &job.state {
             _ if self.is_read(&job.task) => return,
-            AiState::Done(_) => (Tone::Done, "답변이 준비됐습니다", name()),
-            AiState::Failed(why) => (Tone::Problem, "답변을 받지 못했습니다", why.clone()),
+            AiState::Done(_) => (
+                Tone::Done,
+                tr!("답변이 준비됐습니다", "The answer is ready"),
+                name(),
+            ),
+            AiState::Failed(why) => (
+                Tone::Problem,
+                tr!("답변을 받지 못했습니다", "No answer was received"),
+                why.clone(),
+            ),
             AiState::Working | AiState::Canceled => return,
         };
         let task = job.task.clone();
@@ -475,8 +484,12 @@ impl App {
             Act::Choose(symbol) => self.choose(symbol),
             Act::Browse(address) => {
                 if !crate::browse(ctx, &address) {
-                    let title = "브라우저에서 열 수 없음".into();
-                    let detail = "웹 주소가 올바르지 않습니다.".into();
+                    let title = tr!("브라우저에서 열 수 없음", "Cannot open in the browser").into();
+                    let detail = tr!(
+                        "웹 주소가 올바르지 않습니다.",
+                        "The web address is not valid."
+                    )
+                    .into();
                     self.notices.add(ctx, Tone::Problem, title, detail);
                 }
             }
@@ -534,8 +547,15 @@ impl App {
         let kept = self.dir.as_ref().map(|dir| choices.write(dir));
         self.choices = choices;
         if let Some(Err(why)) = kept {
-            let title = "화면 설정을 저장하지 못했습니다".into();
-            let detail = format!("앱을 다시 켜면 이전 설정으로 보입니다. {why}");
+            let title = tr!(
+                "화면 설정을 저장하지 못했습니다",
+                "Display settings could not be saved"
+            )
+            .into();
+            let detail = trf!(
+                "앱을 다시 켜면 이전 설정으로 보입니다. {why}",
+                "The previous settings will be back after a restart. {why}"
+            );
             self.notices.add(ctx, Tone::Problem, title, detail);
         }
     }
@@ -586,7 +606,7 @@ impl App {
     }
 
     /// The pages that have a tab.
-    fn pages(&self) -> Vec<(Page, Icon, &'static str)> {
+    fn pages(&self) -> Vec<(Page, Icon, Phrase)> {
         let is_there = |page| self.trades || page != Page::Trade;
         let pages = PAGES.into_iter();
         pages.filter(|(page, ..)| is_there(*page)).collect()
@@ -953,7 +973,7 @@ impl App {
             self.mode(ui, mode);
         } else {
             let ([state, _], _) = self.connection();
-            let state = state.trim_start_matches("토스증권 ");
+            let state = state.trim_start_matches(tr!("토스증권 ", "Toss Securities "));
             if chrome::broker_end(ui, mode, self.store.link(Source::Toss), state).clicked() {
                 *page = Page::Settings;
             }
@@ -997,23 +1017,31 @@ impl App {
             .accounts
             .iter()
             .find(|account| Some(account.id) == store.account);
-        let broker = |state: &str| [format!("토스증권 {state}"), state.into()];
+        let broker = |state: &str| {
+            [
+                trf!("토스증권 {state}", "Toss Securities {state}"),
+                state.into(),
+            ]
+        };
         match store.link(Source::Toss) {
             Link::Missing => {
                 let is_sample = |q: &vs_core::Quote| q.origin == Origin::Sample;
                 let state = if store.quotes.values().any(is_sample) {
-                    ["예시 시세 · 연결 전".into(), "예시 시세".into()]
+                    [
+                        tr!("예시 시세 · 연결 전", "Sample quotes · not connected").into(),
+                        tr!("예시 시세", "Sample quotes").into(),
+                    ]
                 } else {
-                    broker("연결 전")
+                    broker(tr!("연결 전", "not connected"))
                 };
                 (state, false)
             }
-            Link::Connecting => (broker("연결 중"), false),
+            Link::Connecting => (broker(tr!("연결 중", "connecting")), false),
             Link::Connected => match account {
                 Some(account) => (broker(&account.label), false),
-                None => (broker("연결됨"), false),
+                None => (broker(tr!("연결됨", "connected")), false),
             },
-            Link::Failed(_) => (broker("연결 안 됨"), true),
+            Link::Failed(_) => (broker(tr!("연결 안 됨", "connection failed")), true),
         }
     }
 
@@ -1143,8 +1171,12 @@ impl eframe::App for App {
 /// The words for buying and selling, in the kind of money that is used.
 pub(crate) fn order_name(mode: TradeMode, side: Side) -> String {
     let side = crate::format::side(side);
+    let side = match is_english() {
+        true => side.to_lowercase(),
+        false => side.into(),
+    };
     match mode {
-        TradeMode::Paper => format!("모의 {side}"),
-        TradeMode::Live => format!("실제 {side}"),
+        TradeMode::Paper => trf!("모의 {side}", "Paper {side}"),
+        TradeMode::Live => trf!("실제 {side}", "Live {side}"),
     }
 }

@@ -12,7 +12,10 @@ use eframe::egui::{
     Align, Align2, Context, Layout, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{Command, Country, Decimal, Filter, Metric, Origin, Preset, Row, ScreenState};
+use vs_core::{
+    Command, Country, Decimal, Filter, Metric, Origin, Preset, Row, ScreenState, is_english, tr,
+    trf,
+};
 
 use self::conditions::Typing;
 use self::wish::Wish;
@@ -39,14 +42,17 @@ impl Condition {
     fn name(self) -> &'static str {
         match self {
             Self::Limits(metric) => metric.name(),
-            Self::Turned => "흑자 전환",
+            Self::Turned => tr!("흑자 전환", "Turned profitable"),
         }
     }
 
     fn about(self) -> &'static str {
         match self {
             Self::Limits(metric) => metric.about(),
-            Self::Turned => "최근 1년은 흑자이고, 그 전 1년은 적자였던 기업.",
+            Self::Turned => tr!(
+                "최근 1년은 흑자이고, 그 전 1년은 적자였던 기업.",
+                "Companies with a profit in the last year and a loss in the year before."
+            ),
         }
     }
 
@@ -343,9 +349,9 @@ impl State {
         let now = ui.input(|i| i.time);
         let is_asked = self.retried_at.is_some_and(|at| now - at < ANSWER);
         let text = if is_asked {
-            "다시 받는 중"
+            tr!("다시 받는 중", "Trying again")
         } else {
-            "다시 시도"
+            tr!("다시 시도", "Try again")
         };
         let button = Button::new(text).emphasis(emphasis).enabled(!is_asked);
         if button.show(ui).clicked() {
@@ -363,10 +369,10 @@ impl State {
         let filter = &self.wanted.filter;
         match (self.wanted.preset(), filter.country) {
             (Some(preset), _) => preset.name(),
-            _ if !filter.is_empty() => "내 조건",
-            (_, None) => "모든 종목",
-            (_, Some(Country::Us)) => "모든 미국 종목",
-            (_, Some(Country::Kr)) => "모든 국내 종목",
+            _ if !filter.is_empty() => tr!("내 조건", "My filters"),
+            (_, None) => tr!("모든 종목", "All stocks"),
+            (_, Some(Country::Us)) => tr!("모든 미국 종목", "All US stocks"),
+            (_, Some(Country::Kr)) => tr!("모든 국내 종목", "All Korean stocks"),
         }
     }
 }
@@ -464,27 +470,51 @@ fn count(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &State) -> Rect {
     let all = match (filter.country, filter.is_empty()) {
         _ if !has_rows => None,
         (None, true) => Some(match found.counts {
-            [_, 0] => "모두 미국 종목".into(),
-            [0, _] => "모두 국내 종목".into(),
-            _ => format!("미국 {american}, 국내 {korean}"),
+            [_, 0] => tr!("모두 미국 종목", "all US").into(),
+            [0, _] => tr!("모두 국내 종목", "all Korean").into(),
+            _ => trf!(
+                "미국 {american}, 국내 {korean}",
+                "US {american}, Korea {korean}"
+            ),
         }),
         // The big number says it.
         (Some(_), true) => None,
-        (None, _) => Some(format!("전체 {} 중", count_of(screening.rows.len()))),
-        (Some(Country::Us), _) => Some(format!("미국 {american} 중")),
-        (Some(Country::Kr), _) => Some(format!("국내 {korean} 중")),
+        (None, _) => Some(trf!("전체 {} 중", "of {}", count_of(screening.rows.len()))),
+        (Some(Country::Us), _) => Some(trf!("미국 {american} 중", "of {american} in the US")),
+        (Some(Country::Kr), _) => Some(trf!("국내 {korean} 중", "of {korean} in Korea")),
     };
     let (progress, state) = match &screening.state {
         ScreenState::Loading(part) => {
             let part = part.clamp(0.0, 1.0);
             let percent = (100.0 * part).floor();
-            (Some(part), Some(format!("재무 정보 모으는 중 {percent}%")))
+            (
+                Some(part),
+                Some(trf!(
+                    "재무 정보 모으는 중 {percent}%",
+                    "Collecting financials {percent}%"
+                )),
+            )
         }
-        ScreenState::Idle if !has_rows => (None, Some("재무 정보를 기다리는 중".into())),
-        ScreenState::Failed(_) if !has_rows => (None, Some("재무 정보를 받지 못했습니다".into())),
+        ScreenState::Idle if !has_rows => (
+            None,
+            Some(tr!("재무 정보를 기다리는 중", "Waiting for financials").into()),
+        ),
+        ScreenState::Failed(_) if !has_rows => (
+            None,
+            Some(
+                tr!(
+                    "재무 정보를 받지 못했습니다",
+                    "Financials could not be loaded"
+                )
+                .into(),
+            ),
+        ),
         ScreenState::Ready if !has_rows => (None, None),
         _ => {
-            let month = |day: NaiveDate| format!("{}년 {}월 실적 기준", day.year(), day.month());
+            let month = |day: NaiveDate| {
+                let month = format::year_month(day);
+                trf!("{month} 실적 기준", "Results as of {month}")
+            };
             (None, found.month.map(month))
         }
     };
@@ -517,18 +547,25 @@ fn count(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &State) -> Rect {
 
 /// `1,212개`
 fn count_of(stocks: usize) -> String {
-    format::number(Decimal::from(stocks), 0) + "개"
+    format::number(Decimal::from(stocks), 0) + tr!("개", "")
 }
 
 /// Conditions that are there already. A click fills them in, where they can be changed.
 fn presets(ui: &mut Ui, state: &mut State, below: Rect) {
     const ROW: f32 = 34.0;
     const COLUMNS: usize = 2;
-    page::section(ui, "바로 찾기", |_| {});
+    page::section(ui, tr!("바로 찾기", "Quick screens"), |_| {});
     let rows = Preset::ALL.len().div_ceil(COLUMNS) as f32;
     let size = vec2(ui.available_width(), rows * ROW);
     let (place, _) = ui.allocate_exact_size(size, Sense::hover());
-    let choices = Preset::ALL.map(|preset| Choice::new(preset, preset.name()));
+    let choices = Preset::ALL.map(|preset| {
+        let text = match preset {
+            // All of it is wider than its column.
+            Preset::Payer if is_english() => "Low-debt payers",
+            preset => preset.name(),
+        };
+        Choice::new(preset, text).named(preset.name())
+    });
     let chosen = state.wanted.preset();
     let pointed = words_in_columns(ui, "presets", place, COLUMNS, chosen, &choices);
     if let Some(preset) = pointed.clicked {
@@ -537,7 +574,10 @@ fn presets(ui: &mut Ui, state: &mut State, below: Rect) {
     }
     // What it is about, in line with the last one beside it.
     let about = pointed.at.or(chosen).map(Preset::about);
-    let about = about.unwrap_or("누르면 조건이 바로 채워집니다.");
+    let about = about.unwrap_or(tr!(
+        "누르면 조건이 바로 채워집니다.",
+        "Click one to fill in its filters."
+    ));
     let line = Rect::from_x_y_ranges(place.x_range(), below.y_range());
     let response = ui.interact(line, ui.id().with("about"), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, about));
@@ -565,7 +605,10 @@ fn notes(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     const PADDING: f32 = 16.0;
     ui.add_space(ABOVE);
     let rest = ui.available_rect_before_wrap();
-    let text = format!("새로 받지 못해 이전 정보를 보여 드립니다. {why}");
+    let text = trf!(
+        "새로 받지 못해 이전 정보를 보여 드립니다. {why}",
+        "Showing earlier data, as new data could not be loaded. {why}"
+    );
     let place = rest.with_max_x(rest.right() - BUTTON.x);
     let height = inside(ui, "stale", place, Layout::default(), |ui| {
         page::note(ui, &text, Note::Problem);
@@ -587,6 +630,12 @@ fn notes(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 fn foreign(filter: &Filter) -> Option<String> {
     let names: Vec<&str> = filter.foreign().map(Metric::name).collect();
     let (last, others) = names.split_last()?;
+    if is_english() {
+        return Some(match others {
+            [] => (*last).into(),
+            others => format!("{} and {last}", others.join(", ")),
+        });
+    }
     let mut text = String::new();
     for name in others {
         text += name;

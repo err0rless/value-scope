@@ -1,7 +1,7 @@
 //! All groups of a part, with how much there is of each and how important it is.
 
 use eframe::egui::{Align2, Color32, Rect, RectAlign, Response, Ui, pos2, remap_clamp, vec2};
-use vs_core::{Decimal, Sector, Store, Symbol, Theme};
+use vs_core::{Decimal, Sector, Store, Symbol, Theme, is_english, tr, trf};
 
 use super::groups::{self, About, Group, Part, Tie};
 use super::{Spot, State, article};
@@ -22,13 +22,22 @@ const NUMBER: f32 = 44.0;
 const BAR: f32 = 130.0;
 /// In front of the name of a stock, for what it is to the user.
 const TIE: f32 = 44.0;
+/// The English words are longer.
+const ENGLISH_TIE: f32 = 64.0;
+
+fn tie_room() -> f32 {
+    match is_english() {
+        true => ENGLISH_TIE,
+        false => TIE,
+    }
+}
 
 /// What all groups of a part are called.
 pub fn all_name(part: Part) -> &'static str {
     match part {
-        Part::Market => "모든 주제",
-        Part::Fields => "모든 분야",
-        Part::Stocks => "모든 종목",
+        Part::Market => tr!("모든 주제", "All topics"),
+        Part::Fields => tr!("모든 분야", "All sectors"),
+        Part::Stocks => tr!("모든 종목", "All stocks"),
     }
 }
 
@@ -73,22 +82,30 @@ pub fn show(ui: &mut Ui, cx: &Cx, grid: &Grid, state: &mut State, spot: &Spot, g
         }
     }
     if !others.is_empty() {
-        let text = format!("다른 종목 {}개", others.len());
+        let text = trf!("다른 종목 {}개", "{} other stocks", others.len());
         let button = look.others(ui, &text);
-        menus::menu(&button, "다른 종목", RectAlign::BOTTOM_START, |ui| {
-            let mut tie = None;
-            for group in others {
-                if look.has_ties && tie != group.tie {
-                    tie = group.tie;
-                    menus::heading(ui, tie.map_or("", Tie::title));
+        menus::menu(
+            &button,
+            tr!("다른 종목", "Other stocks"),
+            RectAlign::BOTTOM_START,
+            |ui| {
+                let mut tie = None;
+                for group in others {
+                    if look.has_ties && tie != group.tie {
+                        tie = group.tie;
+                        menus::heading(ui, tie.map_or("", Tie::title));
+                    }
+                    let (name, count) = (group.about.name(store), group.news.len());
+                    let note = match is_english() {
+                        true => format!("{count} article{}", format::plural(count)),
+                        false => format!("기사 {count}건"),
+                    };
+                    if menus::choice(ui, name, &note, is_open(&group)).clicked() {
+                        state.open(Spot::of(spot.part, Some(group.about.clone())), true);
+                    }
                 }
-                let (name, count) = (group.about.name(store), group.news.len());
-                let note = format!("기사 {count}건");
-                if menus::choice(ui, name, &note, is_open(&group)).clicked() {
-                    state.open(Spot::of(spot.part, Some(group.about.clone())), true);
-                }
-            }
-        });
+            },
+        );
     }
     if let Some(words) = silent(store, spot.part, groups).or_else(|| hint(store, spot.part)) {
         ui.add_space(8.0);
@@ -107,7 +124,10 @@ struct Look {
 
 impl Look {
     fn all(&self, ui: &mut Ui, name: &str, count: usize, is_chosen: bool) -> bool {
-        let label = format!("{name}, 기사 {count}건");
+        let label = match is_english() {
+            true => format!("{name}, {count} article{}", format::plural(count)),
+            false => format!("{name}, 기사 {count}건"),
+        };
         let id = ("group", None::<&About>);
         let row = page::choice_row(ui, id, self.height, &label, is_chosen, |ui, rect, on| {
             let (left, room) = (rect.left_center(), rect.width() - NUMBER);
@@ -138,7 +158,10 @@ impl Look {
         if let Some(rate) = change {
             label += &format!(", {}", format::signed_percent(rate));
         }
-        label += &format!(", 기사 {count}건");
+        label += &match is_english() {
+            true => format!(", {count} article{}", format::plural(count)),
+            false => format!(", 기사 {count}건"),
+        };
         let id = ("group", Some(&group.about));
         let row = page::choice_row(ui, id, self.height, &label, is_chosen, |ui, rect, on| {
             let (mut left, right) = (rect.left_center(), rect.right_center());
@@ -147,7 +170,7 @@ impl Look {
                     let (font, color) = (theme::regular(14.0), theme::muted());
                     text::paint(ui, left, Align2::LEFT_CENTER, tie.name(), font, color);
                 }
-                left.x += TIE;
+                left.x += tie_room();
             }
             paint_count(ui, rect, count);
             let mut end = right.x - NUMBER;
@@ -164,7 +187,11 @@ impl Look {
             text::paint_choice(ui, left, end - left.x, name, 15.0, on);
         });
         if group.tie.is_none() {
-            let text = format!("가장 중요한 기사의 중요도 {} / 100", group.importance());
+            let text = trf!(
+                "가장 중요한 기사의 중요도 {} / 100",
+                "Its most important article has an importance of {} / 100",
+                group.importance()
+            );
             menus::hint_beside(&row, &text);
         }
         row.clicked()
@@ -183,9 +210,9 @@ impl Look {
 
     /// Opens the list of those that have no line of their own.
     fn others(&self, ui: &mut Ui, words: &str) -> Response {
-        let label = format!("{words} 보기");
+        let label = trf!("{words} 보기", "Show {words}");
         page::row(ui, "others", self.height, &label, |ui, rect, touch| {
-            let left = if self.has_ties { TIE } else { 0.0 };
+            let left = if self.has_ties { tie_room() } else { 0.0 };
             let at = rect.left_center() + vec2(left, 0.0);
             let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
             let font = theme::regular(15.0);
@@ -249,13 +276,25 @@ fn silent(store: &Store, part: Part, groups: &[Group]) -> Option<String> {
     let names = names.join(", ");
     match (names.as_str(), more) {
         ("", _) => None,
-        (names, 0) => Some(format!("최근 기사 없음: {names}")),
-        (names, more) => Some(format!("최근 기사 없음: {names} 외 {more}개")),
+        (names, 0) => Some(trf!(
+            "최근 기사 없음: {names}",
+            "No recent articles: {names}"
+        )),
+        (names, more) => Some(trf!(
+            "최근 기사 없음: {names} 외 {more}개",
+            "No recent articles: {names} and {more} more"
+        )),
     }
 }
 
 /// Stocks of the user would come first if there were any.
 fn hint(store: &Store, part: Part) -> Option<String> {
     let has_none = part == Part::Stocks && own(store).next().is_none();
-    has_none.then(|| "보유 종목과 관심 종목의 뉴스가 있으면 맨 위에 표시합니다.".into())
+    has_none.then(|| {
+        tr!(
+            "보유 종목과 관심 종목의 뉴스가 있으면 맨 위에 표시합니다.",
+            "News on your holdings and watchlist comes first when there is any."
+        )
+        .into()
+    })
 }

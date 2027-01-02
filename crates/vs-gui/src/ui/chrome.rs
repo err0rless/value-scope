@@ -6,7 +6,7 @@ use eframe::egui::{
     Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, remap_clamp, vec2,
 };
 
-use vs_core::Link;
+use vs_core::{Link, Phrase, phrase, tr, trf};
 
 use super::glass::{self, Look};
 use super::icons::{Icon, paint_hatching, paint_icon};
@@ -59,7 +59,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
     ui: &mut Ui,
     rect: Rect,
     current: &mut T,
-    tabs: &[(T, Icon, &str)],
+    tabs: &[(T, Icon, Phrase)],
 ) -> bool {
     let id = Id::new("tab bar");
     glass::panel(ui.painter(), rect, Look::BAR);
@@ -99,7 +99,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
             paint_icon(ui.painter(), pos2(x, area.top() + 17.0), 20.0, icon, color);
             let at = pos2(x, area.top() + 37.5);
             let font = theme::semibold(12.5);
-            text::paint(ui, at, Align2::CENTER_CENTER, name, font, color);
+            text::paint(ui, at, Align2::CENTER_CENTER, &name, font, color);
         });
         focus_ring(ui, &response, area.shrink(2.0), radius - 2.0);
         response
@@ -144,7 +144,7 @@ pub struct Pressed {
 
 /// Ends everything that is live. There is one at the left end, and one above every sheet.
 fn stop_button<'a>(is_live: bool) -> Button<'a> {
-    let button = Button::new("모두 중지").icon(Icon::Stop);
+    let button = Button::new(tr!("모두 중지", "Stop all")).icon(Icon::Stop);
     if is_live {
         return button.emphasis(Emphasis::OnSolid);
     }
@@ -164,7 +164,11 @@ pub fn stop_above(ui: &mut Ui, is_live: bool) -> Response {
 
 /// The name of a kind of money.
 pub fn mode_name(is_live: bool) -> &'static str {
-    if is_live { "실거래" } else { "모의투자" }
+    if is_live {
+        tr!("실거래", "Live")
+    } else {
+        tr!("모의투자", "Paper")
+    }
 }
 
 /// A full disc stands for real money, a hatched one for what isn't real. The full one lies on
@@ -231,7 +235,7 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
     ui.interact(rect, id.with("bar"), COVER);
     let response = ui.interact(area, id, Sense::click());
     response.widget_info(|| {
-        let text = format!("거래 방식: {title}");
+        let text = trf!("거래 방식: {title}", "Trading mode: {title}");
         WidgetInfo::labeled(WidgetType::Button, true, text)
     });
     let touch = Touch::of(ui, &response);
@@ -285,9 +289,9 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
             pressed.stop = button.clicked();
             pressed.stop_place = Some(button.rect);
             button.on_hover_text(if mode.is_live {
-                "모의투자로 돌아가고, 모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다."
+                tr!("모의투자로 돌아가고, 모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다.", "Returns to paper trading, stops the rules of all accounts and cancels open live orders.")
             } else {
-                "모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다."
+                tr!("모든 계좌의 규칙을 멈추고, 미체결 실주문을 취소합니다.", "Stops the rules of all accounts and cancels open live orders.")
             });
         });
     }
@@ -299,16 +303,19 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
 pub fn broker_end(ui: &mut Ui, most: Rect, link: &Link, state: &str) -> Response {
     /// Around the sign.
     const FRONT: f32 = 38.0;
-    const TITLE: &str = "토스증권";
+    const TITLE: Phrase = phrase("토스증권", "Toss Securities");
     let id = Id::new("broker");
     let words = text::line(ui, state, theme::regular(12.5)).size().x;
-    let title = text::line(ui, TITLE, theme::semibold(14.5)).size().x;
+    let title = text::line(ui, &TITLE, theme::semibold(14.5)).size().x;
     let wanted = FRONT + words.max(title) + 24.0;
     let width = motion::follow(ui.ctx(), id.with("width"), wanted, Spring::SMOOTH);
     let rect = most.with_max_x(most.left() + within(width.round(), HEIGHT, most.width()));
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
-        let text = format!("{TITLE} {state}, 설정 열기");
+        let text = trf!(
+            "{TITLE} {state}, 설정 열기",
+            "{TITLE} {state}, open settings"
+        );
         WidgetInfo::labeled(WidgetType::Button, true, text)
     });
     let touch = Touch::of(ui, &response);
@@ -321,7 +328,7 @@ pub fn broker_end(ui: &mut Ui, most: Rect, link: &Link, state: &str) -> Response
         let width = rect.width() - FRONT - 18.0;
         let at = |y: f32| pos2(rect.left() + FRONT, rect.top() + y);
         let font = theme::semibold(14.5);
-        text::paint_elided(ui, at(20.0), width, TITLE, font, theme::text());
+        text::paint_elided(ui, at(20.0), width, &TITLE, font, theme::text());
         let (color, font) = match link {
             Link::Failed(_) => (theme::text(), theme::semibold(12.5)),
             _ => (theme::muted(), theme::regular(12.5)),
@@ -381,8 +388,8 @@ pub fn mode_line(ui: &mut Ui, is_live: bool, about: &str) {
 /// The same for what is ordered now.
 pub fn order_line(ui: &mut Ui, is_live: bool) {
     let about = match is_live {
-        true => "실제 돈으로 주문합니다",
-        false => "실제 주문이 아닙니다",
+        true => tr!("실제 돈으로 주문합니다", "Orders use real money"),
+        false => tr!("실제 주문이 아닙니다", "Orders are not real"),
     };
     mode_line(ui, is_live, about);
 }
@@ -411,16 +418,22 @@ pub fn tool_bar(ui: &mut Ui, rect: Rect, asking: Option<&Asking>) -> Tools {
         let at = rect.min + vec2(INSET + side * i as f32, INSET);
         Rect::from_min_size(at, Vec2::splat(side))
     };
-    let search = tool(ui, place(0), Icon::Search, "종목 검색", |_, _| {});
+    let search = tool(
+        ui,
+        place(0),
+        Icon::Search,
+        tr!("종목 검색", "Search stocks"),
+        |_, _| {},
+    );
     let question = asking.map(|asking| {
         let name = match asking {
             Asking {
                 seconds: Some(_), ..
-            } => "AI에 질문, 답변 작성 중",
+            } => tr!("AI에 질문, 답변 작성 중", "Ask AI, writing an answer"),
             Asking {
                 is_unread: true, ..
-            } => "AI에 질문, 새 답변 있음",
-            _ => "AI에 질문",
+            } => tr!("AI에 질문, 새 답변 있음", "Ask AI, new answer"),
+            _ => tr!("AI에 질문", "Ask AI"),
         };
         tool(ui, place(1), Icon::Sparkle, name, |ui, center| {
             if let Some(seconds) = asking.seconds {
@@ -436,8 +449,9 @@ pub fn tool_bar(ui: &mut Ui, rect: Rect, asking: Option<&Asking>) -> Tools {
         })
     });
     Tools {
-        search: search.on_hover_text("종목 검색 · Ctrl+F"),
-        question: question.map(|question| question.on_hover_text("AI에 질문 · Ctrl+J")),
+        search: search.on_hover_text(tr!("종목 검색 · Ctrl+F", "Search stocks · Ctrl+F")),
+        question: question
+            .map(|question| question.on_hover_text(tr!("AI에 질문 · Ctrl+J", "Ask AI · Ctrl+J"))),
     }
 }
 

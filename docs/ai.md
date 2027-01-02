@@ -1,6 +1,6 @@
 # The assistant
 
-It explains figures, filings and news, and turns a sentence into a rule form or into conditions that stocks have to meet. It is off until the user chooses a tool in the settings.
+It explains figures, filings and news, and turns a sentence into a rule form or into conditions that stocks have to meet. It is off until the user chooses a tool in the settings. It answers in the language of the app.
 
 ## The tools
 

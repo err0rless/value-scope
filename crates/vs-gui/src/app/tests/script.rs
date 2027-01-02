@@ -42,7 +42,7 @@ impl Hand {
             let at = |i: usize| pos2(numbers[i], numbers[i + 1]);
             match name {
                 "page" => {
-                    let page = PAGES.iter().find(|(.., name)| *name == rest);
+                    let page = PAGES.iter().find(|(.., name)| name.korean == rest);
                     let page = page.expect("a page").0;
                     self.app().go(page);
                     self.rest();

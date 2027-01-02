@@ -3,7 +3,7 @@
 use eframe::egui::{
     Align, Align2, CornerRadius, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use vs_core::{Decimal, Figures, Fundamentals, Part};
+use vs_core::{Decimal, Figures, Fundamentals, Part, Phrase, is_english, phrase, tr, trf};
 
 use super::findings::{self, Subject};
 use crate::app::figures::course::Courses;
@@ -32,7 +32,7 @@ pub struct State {
 }
 
 /// A chart over the years or the quarters: its name, what it counts, and where that stands.
-type Series = (&'static str, Unit, Part);
+type Series = (Phrase, Unit, Part);
 
 /// As on the page of the stock.
 const CHART: f32 = 168.0;
@@ -46,35 +46,47 @@ pub fn show(
     subject: Subject,
 ) {
     const MARGINS: &[Series] = &[
-        ("영업이익률", Unit::Share, |f| {
-            f.margin(|f| f.operating_income)
+        (
+            phrase("영업이익률", "Operating margin"),
+            Unit::Share,
+            |f| f.margin(|f| f.operating_income),
+        ),
+        (phrase("순이익률", "Net margin"), Unit::Share, |f| {
+            f.margin(|f| f.net_income)
         }),
-        ("순이익률", Unit::Share, |f| f.margin(|f| f.net_income)),
     ];
-    const RETURNS: &[Series] = &[("ROE", Unit::Share, Figures::roe)];
-    const BUYBACKS: &str = "자사주 매입";
-    const SHARES: &str = "주식 수";
+    const RETURNS: &[Series] = &[(phrase("ROE", "ROE"), Unit::Share, Figures::roe)];
+    const BUYBACKS: Phrase = phrase("자사주 매입", "Buybacks");
+    const SHARES: Phrase = phrase("주식 수", "Number of shares");
     let money = Unit::Money(f.currency);
     let title = subject.name();
     match subject {
         Subject::Price => price(ui, state, f, courses),
         Subject::Growth => {
             let sales: &[Series] = &[
-                ("매출", money, |f| f.revenue),
-                ("영업이익", money, |f| f.operating_income),
-                ("순이익", money, |f| f.net_income),
+                (phrase("매출", "Revenue"), money, |f| f.revenue),
+                (phrase("영업이익", "Operating income"), money, |f| {
+                    f.operating_income
+                }),
+                (phrase("순이익", "Net income"), money, |f| f.net_income),
             ];
             results(ui, state, f, title, sales, true);
             explain(
                 ui,
-                "영업이익은 매출에서 만들고 파는 데 든 비용을 뺀, 본업으로 번 돈입니다.",
+                tr!(
+                    "영업이익은 매출에서 만들고 파는 데 든 비용을 뺀, 본업으로 번 돈입니다.",
+                    "Operating income is what the core business earns: revenue minus the costs of making and selling."
+                ),
             );
         }
         Subject::Profit if has_any(f, MARGINS) => {
             results(ui, state, f, title, MARGINS, true);
             explain(
                 ui,
-                "매출 가운데 이익으로 남은 비율입니다. 순이익은 이자와 세금까지 뺀 것입니다.",
+                tr!(
+                    "매출 가운데 이익으로 남은 비율입니다. 순이익은 이자와 세금까지 뺀 것입니다.",
+                    "The share of revenue left as profit. Net income is after interest and taxes, too."
+                ),
             );
         }
         Subject::Profit => {
@@ -86,7 +98,7 @@ pub fn show(
         Subject::Owners => {
             // Who gets nothing may still have to share it with more and more others.
             let given: &[Series] = &[
-                ("배당", money, |f| f.dividends),
+                (phrase("배당", "Dividends"), money, |f| f.dividends),
                 (BUYBACKS, money, |f| f.buybacks),
                 (SHARES, Unit::Shares, |f| f.shares),
             ];
@@ -94,12 +106,18 @@ pub fn show(
             if shown.contains(&SHARES) {
                 explain(
                     ui,
-                    "주식 수가 늘면 한 주의 몫이 작아지고, 줄면 커집니다. 액면분할은 빼고 견줍니다.",
+                    tr!(
+                        "주식 수가 늘면 한 주의 몫이 작아지고, 줄면 커집니다. 액면분할은 빼고 견줍니다.",
+                        "More shares make the part of each one smaller, fewer make it larger. Stock splits are left out."
+                    ),
                 );
             } else if shown.contains(&BUYBACKS) {
                 explain(
                     ui,
-                    "회사가 자기 주식을 사들이면 남은 주식이 줄어 한 주의 몫이 커집니다.",
+                    tr!(
+                        "회사가 자기 주식을 사들이면 남은 주식이 줄어 한 주의 몫이 커집니다.",
+                        "When a company buys back its own shares, fewer are left and the part of each one grows."
+                    ),
                 );
             }
         }
@@ -129,7 +147,10 @@ fn price(ui: &mut Ui, state: &mut State, f: &Fundamentals, courses: Option<&Cour
         .flatten();
     let mut all = first.chain(known.iter().copied());
     let Some((mut kind, course)) = all.find_map(|kind| Some((kind, of(kind)?))) else {
-        let text = "예전과 견줄 만큼 기록이 쌓이지 않았습니다.";
+        let text = tr!(
+            "예전과 견줄 만큼 기록이 쌓이지 않았습니다.",
+            "The history is too short to compare with the past."
+        );
         page::empty(ui, text, None);
         return;
     };
@@ -160,14 +181,14 @@ fn results(
     title: &str,
     all: &[Series],
     has_quarters: bool,
-) -> Vec<&'static str> {
+) -> Vec<Phrase> {
     const MOST: usize = 2;
     let has_quarters = has_quarters && f.quarters.len() > 1;
     page::section(ui, title, |ui| {
         if has_quarters {
             let choices = [
-                Choice::new(By::Years, "연간"),
-                Choice::new(By::Quarters, "분기"),
+                Choice::new(By::Years, tr!("연간", "Yearly")),
+                Choice::new(By::Quarters, tr!("분기", "Quarterly")),
             ];
             let place = (ui.max_rect(), Align::Max);
             words(ui, "by", place, &mut state.by, &choices);
@@ -190,7 +211,10 @@ fn results(
     let (none, mut shown): (Vec<_>, Vec<_>) = all.iter().filter(is_known).partition(is_none);
     shown.truncate(MOST);
     if none.is_empty() && shown.is_empty() {
-        let text = format!("공시에서 {title} 자료를 찾지 못했습니다.");
+        let text = trf!(
+            "공시에서 {title} 자료를 찾지 못했습니다.",
+            "Nothing on this was found in the filings."
+        );
         page::empty(ui, &text, None);
     }
     for (i, &&(name, unit, part)) in shown.iter().enumerate() {
@@ -200,12 +224,14 @@ fn results(
         let size = vec2(ui.available_width(), CHART);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let values: Vec<_> = list.iter().map(|f| (f.period.clone(), part(f))).collect();
-        let figure = Figure::new(name, unit, &values);
+        let figure = Figure::new(&name, unit, &values);
         response.widget_info(|| {
-            let all = format!("{name} 추이, {}", figure.said());
+            let all = trf!("{name} 추이, {}", "{name} over time, {}", figure.said());
             WidgetInfo::labeled(WidgetType::Other, true, all)
         });
-        let id = ui.id().with(("evidence", &f.symbol, name, by == By::Years));
+        let id = ui
+            .id()
+            .with(("evidence", &f.symbol, name.get(), by == By::Years));
         bars::figure(ui, id, rect, &figure);
     }
     if !none.is_empty() {
@@ -213,10 +239,17 @@ fn results(
             ui.add_space(16.0);
         }
         let time = match by {
-            By::Years => "사업연도",
-            By::Quarters => "분기",
+            By::Years => tr!("사업연도", "fiscal year"),
+            By::Quarters => tr!("분기", "quarter"),
         };
-        let names: Vec<&str> = none.iter().map(|(name, ..)| *name).collect();
+        let names: Vec<&str> = none.iter().map(|(name, ..)| name.get()).collect();
+        if is_english() {
+            let names = findings::and(&names).to_lowercase();
+            let (count, time) = (list.len(), time.to_owned() + format::plural(list.len()));
+            let words = format!("There were no {names} in the last {count} {time}.");
+            page::empty(ui, &words, None);
+            return shown.into_iter().map(|(name, ..)| *name).collect();
+        }
         let names = findings::with(&findings::and(&names), "은", "는");
         let words = format!("최근 {}개 {time} 동안 {names} 없었습니다.", list.len());
         page::empty(ui, &words, None);
@@ -228,12 +261,24 @@ fn results(
 fn safety(ui: &mut Ui, f: &Fundamentals) {
     page::section(ui, Subject::Safety.name(), |_| {});
     let pairs = [
-        [("빌린 돈", f.debt), ("가진 현금", f.cash)],
         [
-            ("1년 안에 갚을 돈", f.current_liabilities),
-            ("1년 안에 현금이 될 자산", f.current_assets),
+            (tr!("빌린 돈", "Debt"), f.debt),
+            (tr!("가진 현금", "Cash"), f.cash),
         ],
-        [("모든 부채", f.liabilities), ("자기 자본", f.equity)],
+        [
+            (
+                tr!("1년 안에 갚을 돈", "Due within a year"),
+                f.current_liabilities,
+            ),
+            (
+                tr!("1년 안에 현금이 될 자산", "Cash within a year"),
+                f.current_assets,
+            ),
+        ],
+        [
+            (tr!("모든 부채", "All liabilities"), f.liabilities),
+            (tr!("자기 자본", "Equity"), f.equity),
+        ],
     ];
     let known = pairs
         .into_iter()
@@ -246,14 +291,20 @@ fn safety(ui: &mut Ui, f: &Fundamentals) {
         against(ui, f, pair);
     }
     if is_first {
-        let text = "공시에서 부채와 현금을 찾지 못했습니다.";
+        let text = tr!(
+            "공시에서 부채와 현금을 찾지 못했습니다.",
+            "No liabilities or cash were found in the filings."
+        );
         page::empty(ui, text, None);
         return;
     }
     explain(
         ui,
-        "현금에는 1년 안에 찾을 수 있는 예금도 들어갑니다. 벌이(EBITDA)는 이자와 세금, \
+        tr!(
+            "현금에는 1년 안에 찾을 수 있는 예금도 들어갑니다. 벌이(EBITDA)는 이자와 세금, \
          감가상각비를 빼기 전의 이익입니다.",
+            "Cash includes deposits that can be withdrawn within a year. Earnings (EBITDA) are profit before interest, taxes, depreciation and amortization."
+        ),
     );
 }
 

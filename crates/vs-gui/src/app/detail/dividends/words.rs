@@ -3,9 +3,11 @@
 //! on like that.
 
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{Country, Decimal, Figures, Fundamentals, Payout, Payouts, Symbol};
+use vs_core::{
+    Country, Decimal, Figures, Fundamentals, Payout, Payouts, Symbol, is_english, tr, trf,
+};
 
-use crate::app::detail::findings::{self, whole_percent};
+use crate::app::detail::findings::{self, in_words, whole_percent};
 use crate::app::payouts::{self, History, Year};
 use crate::format;
 
@@ -72,7 +74,8 @@ impl Known<'_> {
     /// only tell that in a note.
     pub fn is_converted(&self) -> bool {
         let notes = self.f.map_or(&[][..], |f| &f.notes);
-        let is_it = |note: &String| note.contains("공시한 금액을 지금 환율");
+        let mark = tr!("공시한 금액을 지금 환율", "converted at the current rate");
+        let is_it = |note: &String| note.contains(mark);
         notes.iter().any(is_it)
     }
 
@@ -158,6 +161,9 @@ impl Known<'_> {
     /// What has become of it, as the start of a sentence that still needs its end.
     fn so_far(&self) -> Option<String> {
         let way = self.way()?;
+        if is_english() {
+            return Some(self.so_far_in_english(way));
+        }
         let is_converted = self.is_converted();
         // They raise it, or it only has become more.
         let verb = |own: &'static str, other: &'static str| if is_converted { other } else { own };
@@ -219,8 +225,75 @@ impl Known<'_> {
         Some(format!("{front}{words}"))
     }
 
+    /// The same in English, which needs a full stop or something behind a comma.
+    fn so_far_in_english(&self, way: Way) -> String {
+        let last = self.history.record.last;
+        let until = match last.filter(|last| *last < self.today.year() - 1) {
+            Some(year) => format!(" through {year}"),
+            None => String::new(),
+        };
+        let years = |run: usize| match (run, self.is_open_ended(run)) {
+            (run, true) => format!("{run}+ years"),
+            (1, false) => "1 year".into(),
+            (run, false) => format!("{run} years"),
+        };
+        // They raise it, or it only has become more.
+        if self.is_converted() {
+            let words = match way {
+                Way::Raised(run) if self.is_open_ended(run) => {
+                    format!("rose every year for {}{until}", years(run))
+                }
+                Way::Raised(run) => format!("rose {run} years in a row{until}"),
+                Way::Kept(run) => format!("didn't fall for {}{until}", years(run)),
+                Way::Level(run) => format!("stayed the same for {}{until}", years(run)),
+                Way::More(year, by) => format!("rose {} in {year}", rounded(by)),
+                Way::Same(year) => format!("was the same in {year} as the year before"),
+                Way::Less(year, by) => format!("fell {} in {year}", rounded(by)),
+                Way::Again([less, more]) => format!("fell in {less} and rose again in {more}"),
+                Way::Begun(year, is_again) => return begun_in_english(year, is_again),
+            };
+            return format!("In dollars, the dividend {words}");
+        }
+        match way {
+            Way::Raised(run) if self.is_open_ended(run) => {
+                format!("Raised every year for {}{until}", years(run))
+            }
+            Way::Raised(run) => format!("Raised {run} years in a row{until}"),
+            Way::Kept(run) => format!("Not cut for {}{until}", years(run)),
+            Way::Level(run) => format!("Kept at the same amount for {}{until}", years(run)),
+            Way::More(year, by) => format!("Raised {} in {year}", rounded(by)),
+            Way::Same(year) => format!("Kept at the same amount in {year} as the year before"),
+            Way::Less(year, by) => format!("Cut {} in {year}", rounded(by)),
+            Way::Again([less, more]) => format!("Cut in {less} and raised again in {more}"),
+            Way::Begun(year, is_again) => begun_in_english(year, is_again),
+        }
+    }
+
+    /// What part of the earnings of now it is, behind `so far,` or as a sentence of its own.
+    fn of_earnings_in_english(&self, is_alone: bool) -> Option<String> {
+        let latest = &self.f?.latest;
+        let paid = latest.dividends.filter(|paid| *paid > Decimal::ZERO)?;
+        let earned = latest.net_income?;
+        let verb = if is_alone { "It pays" } else { "paying" };
+        if earned <= Decimal::ZERO {
+            return Some(format!("{verb} dividends despite a loss."));
+        }
+        let share = paid.checked_div(earned)?;
+        let percent = in_words(&whole_percent(share));
+        Some(match share {
+            share if share <= Decimal::ONE => format!("{verb} out {percent} of net income."),
+            share if share <= Decimal::TEN => {
+                format!("{verb} out more than it earns: {percent} of net income.")
+            }
+            _ => format!("{verb} out far more than its net income."),
+        })
+    }
+
     /// What part of the earnings of now it is, as the end of a sentence.
     fn of_earnings(&self) -> Option<String> {
+        if is_english() {
+            return self.of_earnings_in_english(true);
+        }
         let latest = &self.f?.latest;
         let paid = latest.dividends.filter(|paid| *paid > Decimal::ZERO)?;
         let earned = latest.net_income?;
@@ -241,27 +314,49 @@ impl Known<'_> {
         if !self.history.has_paid() {
             return match (self.payouts, self.history.is_reported) {
                 (Some(payouts), _) => {
-                    format!("{}년 이후 배당한 기록이 없습니다.", payouts.since.year())
+                    trf!(
+                        "{}년 이후 배당한 기록이 없습니다.",
+                        "No record of a dividend since {}.",
+                        payouts.since.year()
+                    )
                 }
                 (None, _) => {
                     let count = self.history.years.len();
-                    format!("최근 {count}개 사업연도 동안 배당이 없었습니다.")
+                    match count {
+                        1 if is_english() => "No dividends in the last fiscal year.".into(),
+                        _ => trf!(
+                            "최근 {count}개 사업연도 동안 배당이 없었습니다.",
+                            "No dividends in the last {count} fiscal years."
+                        ),
+                    }
                 }
             };
         }
         if let Some(day) = self.quiet_since() {
-            let time = format!("{}년 {}월", day.year(), day.month());
+            let time = format::year_month(day);
             return match (self.today - day).num_days() {
-                400.. => format!("{time}을 끝으로 배당이 멈췄습니다."),
-                _ => format!("{time} 뒤로 배당이 나오지 않았습니다."),
+                400.. => trf!(
+                    "{time}을 끝으로 배당이 멈췄습니다.",
+                    "Dividends stopped after {time}."
+                ),
+                _ => trf!(
+                    "{time} 뒤로 배당이 나오지 않았습니다.",
+                    "No dividend has come since {time}."
+                ),
             };
         }
         if let Some(year) = self.ended_in() {
-            return format!("{year} 사업연도를 끝으로 배당이 멈췄습니다.");
+            return trf!(
+                "{year} 사업연도를 끝으로 배당이 멈췄습니다.",
+                "Dividends stopped after FY{year}."
+            );
         }
         let now = self.of_earnings();
         let Some(so_far) = self.so_far() else {
-            let young = "배당 기록이 짧아 늘고 있는지는 아직 알 수 없습니다.";
+            let young = tr!(
+                "배당 기록이 짧아 늘고 있는지는 아직 알 수 없습니다.",
+                "The dividend history is too short to tell whether it is growing."
+            );
             return match now {
                 Some(now) => format!("{young} {now}"),
                 None => young.into(),
@@ -269,21 +364,29 @@ impl Known<'_> {
         };
         let less = self.is_less_lately();
         let is_told = matches!(self.way(), Some(Way::Less(..)));
+        let now = match is_english() && !matches!(self.way(), Some(Way::Begun(..))) {
+            true => self.of_earnings_in_english(false),
+            false => now,
+        };
         match (less.filter(|_| !is_told), now) {
+            (None, Some(now)) if now.starts_with("It ") => format!("{so_far}. {now}"),
             (Some(less), _) => {
                 let less = rounded(less);
-                format!("{so_far}지만, 가장 최근 배당은 1년 전보다 {less} 적습니다.")
+                trf!(
+                    "{so_far}지만, 가장 최근 배당은 1년 전보다 {less} 적습니다.",
+                    "{so_far}, but the latest dividend is {less} lower than a year earlier."
+                )
             }
-            (None, Some(now)) => format!("{so_far}고 {now}"),
-            (None, None) => format!("{so_far}습니다."),
+            (None, Some(now)) => trf!("{so_far}고 {now}", "{so_far}, {now}"),
+            (None, None) => trf!("{so_far}습니다.", "{so_far}."),
         }
     }
 
     /// When something comes next.
     pub fn next(&self) -> Option<String> {
         let what = match self.is_korean() {
-            true => "배당 기준일",
-            false => "배당락일",
+            true => tr!("배당 기준일", "record date"),
+            false => tr!("배당락일", "ex-date"),
         };
         payouts::next(self.payouts?, self.today, what)
     }
@@ -291,8 +394,14 @@ impl Known<'_> {
     /// Who gets a payment.
     pub fn who(&self) -> &'static str {
         match self.is_korean() {
-            true => "기준일의 2거래일 전까지 산 주주가 받습니다.",
-            false => "배당락일 전날까지 산 주주가 받습니다.",
+            true => tr!(
+                "기준일의 2거래일 전까지 산 주주가 받습니다.",
+                "Paid to those who bought at least 2 trading days before the record date."
+            ),
+            false => tr!(
+                "배당락일 전날까지 산 주주가 받습니다.",
+                "Paid to those who bought before the ex-date."
+            ),
         }
     }
 
@@ -301,8 +410,8 @@ impl Known<'_> {
         let record = &self.history.record;
         if let Some((year, by)) = record.cut {
             return Some(match by <= -Decimal::ONE {
-                true => format!("{year}년에 중단"),
-                false => format!("{year}년 {}", format::growth(by)),
+                true => trf!("{year}년에 중단", "Stopped in {year}"),
+                false => trf!("{year}년 {}", "{year}, {}", format::growth(by)),
             });
         }
         let first = self
@@ -310,8 +419,13 @@ impl Known<'_> {
             .years
             .iter()
             .find(|year| !year.total.is_zero())?;
-        (record.steps > 0).then(|| format!("{}년 이후 없음", first.year))
+        (record.steps > 0).then(|| trf!("{}년 이후 없음", "None since {}", first.year))
     }
+}
+
+fn begun_in_english(year: i32, is_again: bool) -> String {
+    let verb = if is_again { "resumed" } else { "began" };
+    format!("Dividends {verb} in {year}")
 }
 
 /// How much of a hundred, as people say it: `30%`, `5.2%`.
@@ -363,8 +477,10 @@ pub fn afforded(f: &Fundamentals) -> Vec<Afford> {
         .last()
         .is_some_and(|last| (last.revenue, last.net_income) == (latest.revenue, latest.net_income));
     let now = (!is_over).then(|| {
-        let time =
-            findings::end_of(latest).map_or("최근 4분기".into(), |(year, _)| year.to_string());
+        let time = findings::end_of(latest).map_or(
+            tr!("최근 4분기", "Last 4 quarters").into(),
+            |(year, _)| year.to_string(),
+        );
         of(latest, time)
     });
     let years = f.years.iter().rev().filter_map(|figures| {
@@ -382,7 +498,7 @@ pub fn afforded(f: &Fundamentals) -> Vec<Afford> {
 #[cfg(test)]
 mod tests {
     use vs_core::rust_decimal::dec;
-    use vs_core::sample;
+    use vs_core::{Language, sample, speak_here};
 
     use super::*;
     use crate::app::payouts::tests::{day, quarterly};
@@ -626,6 +742,104 @@ mod tests {
             let said = of(Some(&payouts), Some(&f), TODAY, |known| known.headline());
             assert_eq!(said, "2026년에 25% 늘렸습니다.");
         }
+    }
+
+    #[test]
+    fn everything_can_be_told_in_english() {
+        speak_here(Language::English);
+        let rising = [dec!(1), dec!(1.1), dec!(1.2), dec!(1.3), dec!(1.4)];
+        for (each, wanted) in [
+            (&rising[..], "Raised every year for 4+ years."),
+            (
+                &[dec!(1), dec!(1), dec!(1.1), dec!(1.2)],
+                "Raised 2 years in a row.",
+            ),
+            (
+                &[dec!(1), dec!(1.1), dec!(1.1), dec!(1.2), dec!(1.2)],
+                "Not cut for 4+ years.",
+            ),
+            (&[dec!(1); 5], "Kept at the same amount for 4+ years."),
+            (
+                &[dec!(1.2), dec!(1), dec!(1), dec!(1)],
+                "Kept at the same amount for 2 years.",
+            ),
+            (&[dec!(1), dec!(1.25)], "Raised 25% in 2026."),
+            (
+                &[dec!(1), dec!(1)],
+                "Kept at the same amount in 2026 as the year before.",
+            ),
+            (&[dec!(1), dec!(1.2), dec!(0.6)], "Cut 50% in 2026."),
+            (
+                &[dec!(1.2), dec!(1.2), dec!(0.6), dec!(0.9)],
+                "Cut in 2025 and raised again in 2026.",
+            ),
+        ] {
+            assert_eq!(said(each), wanted);
+        }
+        let payouts = quarterly("KO", 2022, &rising);
+        for ([paid, earned], end) in [
+            ([28, 100], "paying out 28% of net income."),
+            ([1, 1000], "paying out less than 1% of net income."),
+            (
+                [150, 100],
+                "paying out more than it earns: 150% of net income.",
+            ),
+            ([5_000, 100], "paying out far more than its net income."),
+            ([68, -100], "paying dividends despite a loss."),
+        ] {
+            let f = company(paid, earned);
+            let said = of(Some(&payouts), Some(&f), TODAY, |known| known.headline());
+            assert_eq!(said, format!("Raised every year for 4+ years, {end}"));
+        }
+        // A last payment with less, a beginning, an end, and nothing at all.
+        let f = company(50, 100);
+        let each = [dec!(1), dec!(1.1), dec!(1.2), dec!(1.3), dec!(1.6)];
+        let mut less = quarterly("WBA", 2022, &each);
+        less.paid.last_mut().unwrap().amount = dec!(0.65);
+        let words = of(Some(&less), Some(&f), TODAY, |known| known.headline());
+        let wanted = "Raised every year for 4+ years, \
+                      but the latest dividend is 50% lower than a year earlier.";
+        assert_eq!(words, wanted);
+        let mut begun = quarterly("META", 2026, &[dec!(1)]);
+        begun.since = day("1997-01-02");
+        let words = of(Some(&begun), Some(&f), TODAY, |known| known.headline());
+        assert_eq!(
+            words,
+            "Dividends began in 2026. It pays out 50% of net income."
+        );
+        let ended = quarterly(
+            "INTC",
+            2020,
+            &[dec!(0.3), dec!(0.34), dec!(0.36), dec!(0.12)],
+        );
+        let words = |today| of(Some(&ended), None, today, |known| known.headline());
+        assert_eq!(words("2024-07-01"), "No dividend has come since Dec 2023.");
+        assert_eq!(words(TODAY), "Dividends stopped after Dec 2023.");
+        let cut = of(Some(&ended), None, TODAY, |known| known.last_cut());
+        assert_eq!(cut.unwrap(), "Stopped in 2024");
+        for (count, wanted) in [
+            (5, "No dividends in the last 5 fiscal years."),
+            (1, "No dividends in the last fiscal year."),
+        ] {
+            let f = reporting("AMZN", 2026 - count, &vec![dec!(0); count as usize]);
+            assert_eq!(of(None, Some(&f), TODAY, |known| known.headline()), wanted);
+        }
+        let f = reporting(
+            "000660",
+            2021,
+            &[dec!(1000), dec!(1100), dec!(1200), dec!(1300)],
+        );
+        let words = of(None, Some(&f), TODAY, |known| known.headline());
+        assert_eq!(words, "Raised every year for 3+ years through 2024.");
+        // What moves with the rate of a currency is nobody's decision.
+        let mut f = company(50, 100);
+        f.notes = vec![
+            "Amounts reported in TWD are converted at the current rate (1 TWD = $0.031).".into(),
+        ];
+        let words = of(Some(&payouts), Some(&f), TODAY, |known| known.headline());
+        let wanted = "In dollars, the dividend rose every year for 4+ years, \
+                      paying out 50% of net income.";
+        assert_eq!(words, wanted);
     }
 
     #[test]

@@ -118,14 +118,14 @@ fn without_a_key_the_reports_tell_the_years() {
     let headline = hand.said("2025년까지 ");
     assert!(headline.ends_with("순이익의 28%를 줍니다."), "{headline}");
     // What they can't tell is missing, and why.
-    assert!(hand.has(KEYLESS));
+    assert!(hand.has(&KEYLESS));
     assert!(!hand.has("주기 ") && !hand.has("지난 배당 모두 보기"));
     assert!(hand.has("주당 배당 $0.6137"));
     hand.play("enter 설정 열기; rest");
     assert_eq!(hand.app().page, Page::Settings);
     // The button helps against nothing else.
     hand.play("detail KO; linked Tiingo; dividends keyless KO");
-    assert!(hand.has(KEYLESS) && !hand.has("설정 열기"));
+    assert!(hand.has(&KEYLESS) && !hand.has("설정 열기"));
     hand.play("detail AAPL; dividends never AAPL");
     assert!(hand.has("이 회사의 배당 기록을 찾지 못했습니다."));
     assert!(!hand.has("설정 열기"));

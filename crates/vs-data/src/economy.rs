@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rust_decimal::{Decimal, dec};
 use vs_core::chrono::{Datelike, Days, Months, NaiveDate, Weekday};
-use vs_core::{Command, Event, INDICATORS, Indicator, Origin};
+use vs_core::{Command, Event, INDICATORS, Indicator, Origin, tr};
 
 use crate::company::Cache;
 use crate::http::{Failure, Http, agent};
@@ -28,6 +28,20 @@ const STATISTICS_LAST: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
 const DAILY_CURRENCIES: &str = "유럽중앙은행";
 const LIVE_CURRENCIES: &str = "Coinbase";
+const TREASURY: &str = "미국 재무부";
+const NEW_YORK_FED: &str = "뉴욕 연방준비은행";
+const LABOR: &str = "미국 노동통계국";
+
+/// What an office is called on screen. Its name is what the values are found by.
+fn shown(office: &str) -> &str {
+    match office {
+        DAILY_CURRENCIES => tr!("유럽중앙은행", "ECB"),
+        TREASURY => tr!("미국 재무부", "US Treasury"),
+        NEW_YORK_FED => tr!("뉴욕 연방준비은행", "New York Fed"),
+        LABOR => tr!("미국 노동통계국", "BLS"),
+        name => name,
+    }
+}
 /// Without an answer for so long a live rate isn't one any more, and the daily one is shown.
 const LIVE_LASTS: Duration = Duration::from_secs(10 * 60);
 
@@ -71,13 +85,13 @@ const OFFICES: [Office; 6] = [
         past: None,
     },
     Office {
-        name: "미국 재무부",
+        name: TREASURY,
         ask: yields,
         every: DAILY,
         past: Some(("past-yields", past_yields)),
     },
     Office {
-        name: "뉴욕 연방준비은행",
+        name: NEW_YORK_FED,
         ask: policy_rate,
         every: DAILY,
         past: Some(("past-policy-rate", past_policy_rate)),
@@ -89,7 +103,7 @@ const OFFICES: [Office; 6] = [
         past: None,
     },
     Office {
-        name: "미국 노동통계국",
+        name: LABOR,
         ask: statistics,
         every: MONTHLY,
         past: None,
@@ -238,7 +252,7 @@ fn indicators(known: &HashMap<&str, Found>) -> Vec<Indicator> {
     let mut all: HashMap<&str, Indicator> = HashMap::new();
     for (name, found) in known.iter().filter(|(name, _)| **name != LIVE_CURRENCIES) {
         let found = found.iter().filter_map(|(id, values)| {
-            let indicator = Indicator::of(id, values, None, name, Origin::Live)?;
+            let indicator = Indicator::of(id, values, None, shown(name), Origin::Live)?;
             Some((*id, indicator))
         });
         all.extend(found);
@@ -627,6 +641,18 @@ mod tests {
 
         known.remove(LIVE_CURRENCIES);
         assert_eq!(find(&indicators(&known), "JPYKRW").value, dec!(1005));
+    }
+
+    #[test]
+    fn offices_have_names_in_english() {
+        vs_core::speak_here(vs_core::Language::English);
+        for office in &OFFICES {
+            let values = vec![(day("2026-12-31"), dec!(1))];
+            let known = HashMap::from([(office.name, vec![("US_2Y", values)])]);
+            for indicator in indicators(&known) {
+                assert!(indicator.source.is_ascii(), "{}", indicator.source);
+            }
+        }
     }
 
     #[test]

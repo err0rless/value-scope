@@ -3,7 +3,10 @@
 //! compared with its own past here, what can't be known is said to be unknown, and nothing tells
 //! anybody what to do about it.
 
-use vs_core::{Currency, Decimal, Figures, Fundamentals, Part};
+use vs_core::chrono::NaiveDate;
+use vs_core::{
+    Currency, Decimal, Figures, Fundamentals, Part, Phrase, is_english, phrase, tr, trf,
+};
 
 use crate::app::figures::course::{Course, Courses};
 use crate::app::figures::kind::{Kind, Value};
@@ -34,13 +37,13 @@ impl Subject {
         Self::Owners,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Price => "가격",
-            Self::Growth => "성장",
-            Self::Profit => "수익성",
-            Self::Safety => "재무 안전",
-            Self::Owners => "주주환원",
+            Self::Price => tr!("가격", "Price"),
+            Self::Growth => tr!("성장", "Growth"),
+            Self::Profit => tr!("수익성", "Profitability"),
+            Self::Safety => tr!("재무 안전", "Financial health"),
+            Self::Owners => tr!("주주환원", "Shareholder returns"),
         }
     }
 }
@@ -103,24 +106,33 @@ pub fn of(subject: Subject, f: &Fundamentals, courses: Option<&Courses>) -> Find
 pub fn headline(f: &Fundamentals, courses: Option<&Courses>) -> String {
     let business = business(f).map(str::to_owned);
     let other = valued(f, courses).or_else(|| {
-        let words = match safety(f).verdict?.as_str() {
-            MORE_CASH => "가진 현금이 빚보다 많습니다.",
-            LIGHT => "빚 부담은 작습니다.",
-            HEAVY => "빚 부담이 큽니다.",
-            _ => return None,
+        let verdict = safety(f).verdict?;
+        let is = |word: Phrase| verdict == word.get();
+        let words = match () {
+            () if is(MORE_CASH) => tr!(
+                "가진 현금이 빚보다 많습니다.",
+                "It has more cash than debt."
+            ),
+            () if is(LIGHT) => tr!("빚 부담은 작습니다.", "Its debt burden is light."),
+            () if is(HEAVY) => tr!("빚 부담이 큽니다.", "Its debt burden is heavy."),
+            () => return None,
         };
         Some(words.to_owned())
     });
     let all: Vec<String> = [business, other].into_iter().flatten().collect();
     match all.is_empty() {
-        true => "아직 견줄 만한 실적이 없습니다.".into(),
+        true => tr!(
+            "아직 견줄 만한 실적이 없습니다.",
+            "There are no results to compare yet."
+        )
+        .into(),
         false => all.join("\n"),
     }
 }
 
 // --- Words ----------------------------------------------------------------------
 
-/// A word with the particle that fits it.
+/// A word with the particle that fits it. Only Korean has those.
 pub fn with(word: &str, with_final: &'static str, without: &'static str) -> String {
     format!("{word}{}", format::particle(word, with_final, without))
 }
@@ -130,6 +142,7 @@ pub fn and(names: &[&str]) -> String {
     match names {
         [] => String::new(),
         [one] => (*one).into(),
+        [all @ .., last] if is_english() => format!("{} and {last}", all.join(", ")),
         [all @ .., last] => format!("{} {last}", with(&all.join(", "), "과", "와")),
     }
 }
@@ -142,26 +155,72 @@ pub fn end_of(figures: &Figures) -> Option<(i32, i32)> {
 }
 
 fn year_of(figures: &Figures) -> Option<String> {
-    Some(format!("{}년", end_of(figures)?.0))
+    let year = end_of(figures)?.0;
+    Some(trf!("{year}년", "FY{year}"))
 }
 
 /// The same for a sentence. Not every business year ends with the year that it is called by.
 fn business_year(figures: &Figures) -> Option<String> {
     Some(match end_of(figures)? {
-        (year, 12) => format!("{year}년"),
-        (year, month) => format!("{year}년({month}월 결산)"),
+        (year, 12) => trf!("{year}년", "FY{year}"),
+        (year, month) => {
+            let end = format::month(month.unsigned_abs());
+            trf!("{year}년({month}월 결산)", "FY{year} (ended {end})")
+        }
     })
 }
 
 /// What the earnings of now are about.
 fn time(f: &Fundamentals) -> String {
-    year_of(&f.latest).unwrap_or("최근 1년".into())
+    year_of(&f.latest).unwrap_or(tr!("최근 1년", "the last year").into())
+}
+
+/// The same as the end of an English sentence: `over the last year`, `in FY2025`.
+fn during(f: &Fundamentals) -> String {
+    match year_of(&f.latest) {
+        Some(year) => format!("in {year}"),
+        None => "over the last year".into(),
+    }
+}
+
+/// How much time has passed, as a part of a sentence: `4년 3개월`, `4 years 3 months`, and `year`
+/// for a single one.
+pub fn span(from: NaiveDate, to: NaiveDate) -> String {
+    let time = format::duration(from, to);
+    if !is_english() {
+        return time;
+    }
+    let (words, count) = (time.split(' ').collect::<Vec<_>>(), time.as_str());
+    let is_single = matches!(count, "1 yr" | "1 mo");
+    let all = words.chunks(2).map(|pair| {
+        let [number, unit] = pair else {
+            return pair.concat();
+        };
+        let unit = match *unit {
+            "yr" => "year",
+            _ => "month",
+        };
+        match *number {
+            _ if is_single => unit.into(),
+            "1" => format!("1 {unit}"),
+            number => format!("{number} {unit}s"),
+        }
+    });
+    all.collect::<Vec<_>>().join(" ")
+}
+
+/// Less than something, as a part of a sentence. Alone it is a sign.
+pub fn in_words(part: &str) -> String {
+    match part.strip_prefix('<') {
+        Some(part) => format!("less than {part}"),
+        None => part.into(),
+    }
 }
 
 fn hundred(currency: Currency) -> &'static str {
     match currency {
-        Currency::Krw => "100원",
-        Currency::Usd => "100달러",
+        Currency::Krw => tr!("100원", "₩100"),
+        Currency::Usd => tr!("100달러", "$100"),
     }
 }
 
@@ -170,6 +229,24 @@ fn hundred(currency: Currency) -> &'static str {
 fn of_hundred(currency: Currency, part: Decimal) -> String {
     const TENTH: Decimal = Decimal::from_parts(1, 0, 0, false, 1);
     let value = part.abs().saturating_mul(Decimal::ONE_HUNDRED);
+    if is_english() {
+        return match (value, currency) {
+            (value, _) if value.is_zero() => format::amount(currency, value),
+            (value, Currency::Krw) if value < TENTH => "less than ₩0.1".into(),
+            (value, Currency::Usd) if value < TENTH => "less than $0.10".into(),
+            (value, Currency::Krw) => {
+                format!(
+                    "₩{}",
+                    format::number(value, u32::from(value < Decimal::TEN))
+                )
+            }
+            // Nobody writes a single digit of the cents.
+            (value, Currency::Usd) => {
+                let places = if value < Decimal::TEN { 2 } else { 0 };
+                format!("${}", format::number(value, places))
+            }
+        };
+    }
     let unit = match currency {
         Currency::Krw => "원",
         Currency::Usd => "달러",
@@ -184,14 +261,14 @@ fn of_hundred(currency: Currency, part: Decimal) -> String {
 
 /// How many times something is another, with three digits: `20.9배`.
 fn times(value: Decimal) -> String {
-    format!("{}배", past::short(format::float(value)))
+    trf!("{}배", "{}x", past::short(format::float(value)))
 }
 
 /// 0.628 is `63%`.
 pub fn whole_percent(share: Decimal) -> String {
     let share = share.saturating_mul(Decimal::ONE_HUNDRED);
     match share > Decimal::ZERO && share < Decimal::ONE {
-        true => "1% 미만".into(),
+        true => tr!("1% 미만", "<1%").into(),
         false => format!("{}%", format::number(share, 0)),
     }
 }
@@ -245,9 +322,9 @@ pub fn level(rank: Decimal) -> Trend {
 /// The same as the end of a sentence.
 fn level_name(level: Trend) -> &'static str {
     match level {
-        Trend::Up => "높은 편",
-        Trend::Down => "낮은 편",
-        Trend::Flat => "중간쯤",
+        Trend::Up => tr!("높은 편", "on the high side"),
+        Trend::Down => tr!("낮은 편", "on the low side"),
+        Trend::Flat => tr!("중간쯤", "around the middle"),
     }
 }
 
@@ -269,53 +346,82 @@ pub fn measured(f: &Fundamentals) -> Option<Kind> {
 fn price(f: &Fundamentals, courses: Option<&Courses>) -> Finding {
     let Some((kind, now)) = measure(f) else {
         return Finding::unknown(match f.is_loss() {
-            true => "적자라서 이익과는 견줄 수 없고, 순자산과 매출은 알 수 없습니다.".into(),
+            true => tr!("적자라서 이익과는 견줄 수 없고, 순자산과 매출은 알 수 없습니다.", "After a loss there are no earnings to compare the price with, and book value and revenue are unknown.").into(),
             false => Kind::Per.why_unknown(f),
         });
     };
     // The business itself may have earned something.
     let loss = match f.latest.operating_income.is_some_and(|v| is_above_zero(&v)) {
-        true => "순손실이 나서",
-        false => "적자라서",
+        true => tr!("순손실이 나서", "Because of a net loss,"),
+        false => tr!("적자라서", "Because the company is losing money,"),
     };
     let (front, base) = match (kind, f.equity) {
-        (Kind::Pbr, _) => (format!("{loss} 순자산과 견줍니다. "), "순자산"),
+        (Kind::Pbr, _) => (
+            trf!(
+                "{loss} 순자산과 견줍니다. ",
+                "{loss} the price is measured against book value. "
+            ),
+            tr!("순자산", "book value"),
+        ),
         (Kind::Psr, Some(_)) => (
-            format!("{loss} 이익과 견줄 수 없고 순자산도 남지 않아, 매출과 견줍니다. "),
-            "1년 매출",
+            trf!(
+                "{loss} 이익과 견줄 수 없고 순자산도 남지 않아, 매출과 견줍니다. ",
+                "{loss} earnings can't be used, and no book value is left, so the price is measured against revenue. "
+            ),
+            tr!("1년 매출", "annual revenue"),
         ),
         (Kind::Psr, None) => (
-            format!("{loss} 이익과 견줄 수 없고 순자산은 알 수 없어, 매출과 견줍니다. "),
-            "1년 매출",
+            trf!(
+                "{loss} 이익과 견줄 수 없고 순자산은 알 수 없어, 매출과 견줍니다. ",
+                "{loss} earnings can't be used, and book value is unknown, so the price is measured against revenue. "
+            ),
+            tr!("1년 매출", "annual revenue"),
         ),
-        _ => (String::new(), "1년 이익"),
+        _ => (String::new(), tr!("1년 이익", "annual earnings")),
     };
-    let costs = format!("{front}지금 주가는 {base}의 {}", times(now));
+    let costs = trf!(
+        "{front}지금 주가는 {base}의 {}",
+        "{front}The stock trades at {} {base}",
+        times(now)
+    );
     let Some(Course { past, .. }) = courses.and_then(|courses| courses.of(kind)) else {
         let why = match courses {
             // Nobody works that out for earlier days.
             _ if kind == Kind::Psr => "",
-            None => " 지난 시세가 없어 예전과는 견줄 수 없습니다.",
-            Some(_) => " 기록이 짧아 예전과는 견줄 수 없습니다.",
+            None => tr!(
+                " 지난 시세가 없어 예전과는 견줄 수 없습니다.",
+                " Without past prices this can't be compared with earlier times."
+            ),
+            Some(_) => tr!(
+                " 기록이 짧아 예전과는 견줄 수 없습니다.",
+                " The history is too short to compare this with earlier times."
+            ),
         };
         return Finding {
             figures: figure(kind, f).into_iter().collect(),
-            ..Finding::unknown(format!("{costs}입니다.{why}"))
+            ..Finding::unknown(trf!("{costs}입니다.{why}", "{costs}.{why}"))
         };
     };
     let level = level(past.rank);
-    let time = format::duration(past.from, past.to);
+    let time = span(past.from, past.to);
     Finding::new(
         match level {
-            Trend::Up => "예전보다 높은 편",
-            Trend::Down => "예전보다 낮은 편",
-            Trend::Flat => "예전의 중간쯤",
+            Trend::Up => tr!("예전보다 높은 편", "High vs. past"),
+            Trend::Down => tr!("예전보다 낮은 편", "Low vs. past"),
+            Trend::Flat => tr!("예전의 중간쯤", "Mid-range"),
         },
-        format!("{costs}로, 지난 {time} 가운데 {}입니다.", level_name(level)),
+        trf!(
+            "{costs}로, 지난 {time} 가운데 {}입니다.",
+            "{costs}, {} for the past {time}.",
+            level_name(level)
+        ),
         [
             figure(kind, f),
-            named("예전 중간값", times(past.middle)),
-            named("지금보다 낮았던 날", whole_percent(past.rank)),
+            named(tr!("예전 중간값", "Past median"), times(past.middle)),
+            named(
+                tr!("지금보다 낮았던 날", "Days lower than now"),
+                whole_percent(past.rank),
+            ),
         ],
     )
 }
@@ -325,16 +431,18 @@ fn valued(f: &Fundamentals, courses: Option<&Courses>) -> Option<String> {
     let (kind, _) = measure(f)?;
     let Course { past, .. } = courses?.of(kind)?;
     let base = match kind {
-        Kind::Pbr => "순자산",
-        _ => "이익",
+        Kind::Pbr => tr!("순자산", "book value"),
+        _ => tr!("이익", "earnings"),
     };
     let time = match (past.to - past.from).num_days() / 365 {
-        0 => format::duration(past.from, past.to),
-        years => format!("{years}년"),
+        0 => span(past.from, past.to),
+        1 if is_english() => "year".into(),
+        years => trf!("{years}년", "{years} years"),
     };
     let level = level_name(level(past.rank));
-    Some(format!(
-        "{base}에 견준 주가는 지난 {time} 가운데 {level}입니다."
+    Some(trf!(
+        "{base}에 견준 주가는 지난 {time} 가운데 {level}입니다.",
+        "Relative to {base}, the stock is {level} for the past {time}."
     ))
 }
 
@@ -392,6 +500,9 @@ impl Change {
 
     /// What has happened, as a sentence without its end.
     fn stem(self) -> String {
+        if is_english() {
+            return self.verb(None);
+        }
         match self {
             // Three times as much is easier than 200 % more.
             Self::Up(rate) if rate >= Decimal::ONE => {
@@ -410,6 +521,9 @@ impl Change {
 
     /// The same with what it is compared with.
     fn stem_since(self, time: &str) -> String {
+        if is_english() {
+            return self.verb(Some(time));
+        }
         let stem = self.stem();
         match self {
             Self::Same => format!("{} {stem}", with(time, "과", "와")),
@@ -418,24 +532,49 @@ impl Change {
         }
     }
 
+    /// The same in English, behind what has changed: `rose 12.0% from the year before`.
+    fn verb(self, since: Option<&str>) -> String {
+        let (words, link) = match self {
+            Self::Up(rate) if rate >= Decimal::ONE => {
+                let times = times(rate.saturating_add(Decimal::ONE));
+                match since {
+                    Some(time) => return format!("grew to {times} the level of {time}"),
+                    None => return format!("grew to {times}"),
+                }
+            }
+            Self::Up(rate) => (format!("rose {}", format::percent(rate)), "from"),
+            Self::Down(rate) => (format!("fell {}", format::percent(rate)), "from"),
+            Self::Same => ("was about the same".into(), "as"),
+            Self::Recovered => return "turned positive".into(),
+            Self::Lost => return "turned negative".into(),
+            // It is about the loss then.
+            Self::LessLoss => ("narrowed".into(), "from"),
+            Self::MoreLoss => ("widened".into(), "from"),
+        };
+        match since {
+            Some(time) => format!("{words} {link} {time}"),
+            None => words,
+        }
+    }
+
     /// As a figure.
     fn text(self) -> String {
         match self {
             Self::Up(rate) => format::growth(rate),
             Self::Down(rate) => format::growth(-rate),
-            Self::Same => "비슷함".into(),
-            Self::Recovered => "흑자 전환".into(),
-            Self::Lost => "적자 전환".into(),
-            Self::LessLoss => "적자 감소".into(),
-            Self::MoreLoss => "적자 확대".into(),
+            Self::Same => tr!("비슷함", "Little change").into(),
+            Self::Recovered => tr!("흑자 전환", "To profit").into(),
+            Self::Lost => tr!("적자 전환", "To loss").into(),
+            Self::LessLoss => tr!("적자 감소", "Loss narrowed").into(),
+            Self::MoreLoss => tr!("적자 확대", "Loss widened").into(),
         }
     }
 }
 
 /// What a company earns: with its business if it tells that, or else what is left in the end.
 struct Earned {
-    name: &'static str,
-    loss: &'static str,
+    name: Phrase,
+    loss: Phrase,
     part: Part,
     /// The share of sales that is left.
     margin: Part,
@@ -444,15 +583,15 @@ struct Earned {
 
 static EARNED: [Earned; 2] = [
     Earned {
-        name: "영업이익",
-        loss: "영업손실",
+        name: phrase("영업이익", "Operating income"),
+        loss: phrase("영업손실", "Operating loss"),
         part: |f| f.operating_income,
         margin: |f| f.margin(|f| f.operating_income),
         kind: Kind::OperatingMargin,
     },
     Earned {
-        name: "순이익",
-        loss: "순손실",
+        name: phrase("순이익", "Net income"),
+        loss: phrase("순손실", "Net loss"),
         part: |f| f.net_income,
         margin: |f| f.margin(|f| f.net_income),
         kind: Kind::NetMargin,
@@ -508,52 +647,69 @@ fn turn(year: &Steps, quarter: Option<&Steps>) -> Option<Change> {
 }
 
 fn growth(f: &Fundamentals) -> Finding {
-    const BEFORE: &str = "한 해 전";
+    const BEFORE: Phrase = phrase("한 해 전", "the year before");
     let quarter = Steps::quarter(f);
     let Some(steps) = Steps::year(f) else {
         return lately(f, quarter);
     };
     let turn = turn(&steps, quarter.as_ref());
     let last = f.years.last();
-    let named_year = last.and_then(year_of).unwrap_or("지난해".into());
+    let named_year = last
+        .and_then(year_of)
+        .unwrap_or(tr!("지난해", "Last FY").into());
     let when = last
         .and_then(business_year)
-        .unwrap_or("지난 사업연도".into());
+        .unwrap_or(tr!("지난 사업연도", "the last fiscal year").into());
     let words = match (steps.sales, &steps.earned, turn) {
-        (Some(sales), _, Some(turn)) => format!(
+        (Some(sales), _, Some(turn)) => trf!(
             "매출은 {}지만, 최근 분기에는 {}습니다.",
-            sales.stem_since(BEFORE),
-            turn.stem_since("1년 전 같은 때")
+            "revenue {}, but in the last quarter it {}.",
+            sales.stem_since(&BEFORE),
+            turn.stem_since(tr!("1년 전 같은 때", "the same quarter a year earlier"))
         ),
-        (Some(sales), Some((earned, change)), None) => both(sales, earned, *change, BEFORE),
-        (Some(sales), None, None) => format!("매출은 {}습니다.", sales.stem_since(BEFORE)),
+        (Some(sales), Some((earned, change)), None) => both(sales, earned, *change, &BEFORE),
+        (Some(sales), None, None) => {
+            trf!("매출은 {}습니다.", "revenue {}.", sales.stem_since(&BEFORE))
+        }
         (None, Some((earned, change)), _) => {
-            format!(
+            trf!(
                 "{} {}습니다.",
+                "{} {}.",
                 about(earned, *change),
-                change.stem_since(BEFORE)
+                change.stem_since(&BEFORE)
             )
         }
         // There are no such steps.
         (None, None, _) => return lately(f, quarter),
     };
     let verdict = match turn.map(Change::way) {
-        Some(Trend::Up) => "최근 늘어남",
-        Some(_) => "최근 줄어듦",
+        Some(Trend::Up) => tr!("최근 늘어남", "Up lately"),
+        Some(_) => tr!("최근 줄어듦", "Down lately"),
         None => pace(&steps),
     };
-    let recent = quarter.and_then(|quarter| named("최근 분기 매출", quarter.sales?.text()));
+    let recent = quarter.and_then(|quarter| {
+        named(
+            tr!("최근 분기 매출", "Last quarter revenue"),
+            quarter.sales?.text(),
+        )
+    });
     let average = || {
         let (rate, years) = f.yearly_growth(|f| f.revenue)?;
-        named(format!("{years}년 연평균 매출"), format::growth(rate))
+        named(
+            trf!("{years}년 연평균 매출", "Revenue, {years}-yr avg"),
+            format::growth(rate),
+        )
     };
     Finding::new(
         verdict,
-        format!("{when} {words}"),
+        trf!("{when} {words}", "In {when}, {words}"),
         [
-            steps
-                .sales
-                .and_then(|change| named(format!("{named_year} 매출"), change.text())),
+            steps.sales.and_then(|change| {
+                named(
+                    trf!("{named_year} 매출", "{named_year} revenue"),
+                    change.text(),
+                )
+            }),
             steps
                 .earned
                 .and_then(|(earned, change)| named(earned.name, change.text())),
@@ -566,8 +722,14 @@ fn growth(f: &Fundamentals) -> Finding {
 fn lately(f: &Fundamentals, quarter: Option<Steps>) -> Finding {
     let Some(sales) = quarter.and_then(|quarter| quarter.sales) else {
         return Finding::unknown(match f.years.len() {
-            0 | 1 => "두 사업연도의 실적이 있어야 늘었는지 알 수 있습니다.",
-            _ => "공시에서 견줄 매출과 이익을 찾지 못했습니다.",
+            0 | 1 => tr!(
+                "두 사업연도의 실적이 있어야 늘었는지 알 수 있습니다.",
+                "It takes results of two fiscal years to tell whether it has grown."
+            ),
+            _ => tr!(
+                "공시에서 견줄 매출과 이익을 찾지 못했습니다.",
+                "No revenue or profit to compare was found in the filings."
+            ),
         });
     };
     let steps = Steps {
@@ -576,11 +738,15 @@ fn lately(f: &Fundamentals, quarter: Option<Steps>) -> Finding {
     };
     Finding::new(
         pace(&steps),
-        format!(
+        trf!(
             "최근 분기 매출은 {}습니다.",
-            sales.stem_since("1년 전 같은 때")
+            "Revenue in the last quarter {}.",
+            sales.stem_since(tr!("1년 전 같은 때", "the same quarter a year earlier"))
         ),
-        [named("최근 분기 매출", sales.text())],
+        [named(
+            tr!("최근 분기 매출", "Last quarter revenue"),
+            sales.text(),
+        )],
     )
 }
 
@@ -590,12 +756,26 @@ fn about(earned: &Earned, change: Change) -> String {
         Change::LessLoss | Change::MoreLoss => earned.loss,
         _ => earned.name,
     };
-    with(name, "은", "는")
+    if is_english() {
+        return name.to_lowercase();
+    }
+    with(&name, "은", "는")
 }
 
 /// Sales and what is earned in one sentence.
 fn both(sales: Change, earned: &Earned, change: Change, before: &str) -> String {
     let (name, than) = (earned.name, sales.stem_since(before));
+    if is_english() {
+        let what = about(earned, change);
+        let link = match (sales.way(), change.way()) {
+            (Trend::Flat, Trend::Flat) => {
+                return format!("revenue and {what} were about the same as {before}.");
+            }
+            (Trend::Up, Trend::Down) | (Trend::Down, Trend::Up) => ", but",
+            _ => " and",
+        };
+        return format!("revenue {than}{link} {what} {}.", change.stem());
+    }
     match (sales, change) {
         (Change::Same, Change::Same) => format!("매출과 {name} 모두 {than}습니다."),
         // It went the same way, which needs to be said only once.
@@ -632,21 +812,21 @@ fn pace(steps: &Steps) -> &'static str {
     use Trend::{Down, Flat, Up};
     let earned = steps.earned.as_ref().map(|(_, change)| *change);
     match earned {
-        Some(Change::Recovered) => return "흑자 전환",
-        Some(Change::Lost) => return "적자 전환",
-        Some(Change::LessLoss | Change::MoreLoss) => return "적자 지속",
+        Some(Change::Recovered) => return tr!("흑자 전환", "Now profitable"),
+        Some(Change::Lost) => return tr!("적자 전환", "Now at a loss"),
+        Some(Change::LessLoss | Change::MoreLoss) => return tr!("적자 지속", "Still at a loss"),
         _ => {}
     }
     match (steps.sales.map(Change::way), earned.map(Change::way)) {
-        (Some(Up), Some(Up) | None) => "늘고 있음",
-        (Some(Down), Some(Down) | None) => "줄고 있음",
-        (Some(Up), Some(Down)) => "매출만 늘어남",
-        (Some(Down), Some(Up)) => "이익만 늘어남",
-        (Some(Up), Some(Flat)) => "매출이 늘어남",
-        (Some(Down), Some(Flat)) => "매출이 줄어듦",
-        (_, Some(Up)) => "이익이 늘어남",
-        (_, Some(Down)) => "이익이 줄어듦",
-        _ => "비슷함",
+        (Some(Up), Some(Up) | None) => tr!("늘고 있음", "Growing"),
+        (Some(Down), Some(Down) | None) => tr!("줄고 있음", "Shrinking"),
+        (Some(Up), Some(Down)) => tr!("매출만 늘어남", "Only revenue up"),
+        (Some(Down), Some(Up)) => tr!("이익만 늘어남", "Only profit up"),
+        (Some(Up), Some(Flat)) => tr!("매출이 늘어남", "Revenue up"),
+        (Some(Down), Some(Flat)) => tr!("매출이 줄어듦", "Revenue down"),
+        (_, Some(Up)) => tr!("이익이 늘어남", "Profit up"),
+        (_, Some(Down)) => tr!("이익이 줄어듦", "Profit down"),
+        _ => tr!("비슷함", "Little changed"),
     }
 }
 
@@ -657,10 +837,16 @@ fn business(f: &Fundamentals) -> Option<&'static str> {
     // What the business earns may get lost elsewhere, and the other way around.
     match (f.latest.operating_income, f.latest.net_income) {
         (Some(own), Some(all)) if own > NONE && all < NONE => {
-            return Some("본업에서는 벌었지만 순손실이 났습니다.");
+            return Some(tr!(
+                "본업에서는 벌었지만 순손실이 났습니다.",
+                "The core business made money, but there was a net loss."
+            ));
         }
         (Some(own), Some(all)) if own < NONE && all > NONE => {
-            return Some("본업은 적자지만 순이익은 남겼습니다.");
+            return Some(tr!(
+                "본업은 적자지만 순이익은 남겼습니다.",
+                "The core business lost money, but there was a net profit."
+            ));
         }
         _ => {}
     }
@@ -672,28 +858,54 @@ fn business(f: &Fundamentals) -> Option<&'static str> {
     let sales = turn.or(year.and_then(|year| year.sales)).map(Change::way);
     Some(match (is_loss, earned, sales) {
         (true, Some(Change::LessLoss | Change::MoreLoss), Some(Up)) => {
-            "매출은 늘지만 아직 적자입니다."
+            tr!(
+                "매출은 늘지만 아직 적자입니다.",
+                "Revenue is growing, but it is still losing money."
+            )
         }
         (true, Some(Change::LessLoss | Change::MoreLoss), Some(Down)) => {
-            "매출이 줄고 적자가 이어지고 있습니다."
+            tr!(
+                "매출이 줄고 적자가 이어지고 있습니다.",
+                "Revenue is shrinking and losses continue."
+            )
         }
-        (true, Some(Change::LessLoss | Change::MoreLoss), _) => "적자가 이어지고 있습니다.",
-        (true, Some(_), _) => "적자로 돌아섰습니다.",
-        (true, None, _) => "적자를 내고 있습니다.",
+        (true, Some(Change::LessLoss | Change::MoreLoss), _) => {
+            tr!("적자가 이어지고 있습니다.", "Losses continue.")
+        }
+        (true, Some(_), _) => tr!("적자로 돌아섰습니다.", "It has turned to a loss."),
+        (true, None, _) => tr!("적자를 내고 있습니다.", "It is losing money."),
         (false, Some(change), _) if change.is_from_loss() || change == Change::Lost => {
-            "흑자로 돌아섰습니다."
+            tr!("흑자로 돌아섰습니다.", "It has become profitable.")
         }
         (false, earned, sales) => match (sales, earned.map(Change::way)) {
-            (Some(Up), Some(Up)) => "매출과 이익이 함께 늘고 있습니다.",
-            (Some(Down), Some(Down)) => "매출과 이익이 함께 줄고 있습니다.",
-            (Some(Up), Some(Down)) => "매출은 늘지만 이익은 줄었습니다.",
-            (Some(Down), Some(Up)) => "이익은 늘었지만 매출이 줄고 있습니다.",
-            (Some(Up), _) => "매출이 늘고 있습니다.",
-            (Some(Down), _) => "매출이 줄고 있습니다.",
-            (Some(Flat), Some(Flat) | None) => "매출이 한 해 전과 비슷합니다.",
-            (_, Some(Up)) => "이익이 늘었습니다.",
-            (_, Some(Down)) => "이익이 줄었습니다.",
-            (None, Some(Flat)) => "이익이 한 해 전과 비슷합니다.",
+            (Some(Up), Some(Up)) => tr!(
+                "매출과 이익이 함께 늘고 있습니다.",
+                "Revenue and profit are both growing."
+            ),
+            (Some(Down), Some(Down)) => tr!(
+                "매출과 이익이 함께 줄고 있습니다.",
+                "Revenue and profit are both shrinking."
+            ),
+            (Some(Up), Some(Down)) => tr!(
+                "매출은 늘지만 이익은 줄었습니다.",
+                "Revenue is growing, but profit fell."
+            ),
+            (Some(Down), Some(Up)) => tr!(
+                "이익은 늘었지만 매출이 줄고 있습니다.",
+                "Profit rose, but revenue is shrinking."
+            ),
+            (Some(Up), _) => tr!("매출이 늘고 있습니다.", "Revenue is growing."),
+            (Some(Down), _) => tr!("매출이 줄고 있습니다.", "Revenue is shrinking."),
+            (Some(Flat), Some(Flat) | None) => tr!(
+                "매출이 한 해 전과 비슷합니다.",
+                "Revenue is about the same as a year earlier."
+            ),
+            (_, Some(Up)) => tr!("이익이 늘었습니다.", "Profit rose."),
+            (_, Some(Down)) => tr!("이익이 줄었습니다.", "Profit fell."),
+            (None, Some(Flat)) => tr!(
+                "이익이 한 해 전과 비슷합니다.",
+                "Profit is about the same as a year earlier."
+            ),
             (None, None) => return None,
         },
     })
@@ -736,9 +948,9 @@ fn against(now: Decimal, usual: Decimal) -> Trend {
 /// The word for a share that was compared with the usual one.
 fn usually(way: Trend) -> &'static str {
     match way {
-        Trend::Up => "예년보다 높음",
-        Trend::Down => "예년보다 낮음",
-        Trend::Flat => "예년 수준",
+        Trend::Up => tr!("예년보다 높음", "Above usual"),
+        Trend::Down => tr!("예년보다 낮음", "Below usual"),
+        Trend::Flat => tr!("예년 수준", "Usual level"),
     }
 }
 
@@ -749,10 +961,16 @@ fn profit(f: &Fundamentals) -> Finding {
     };
     let usual = usual(f, earned.margin);
     let way = usual.map(|usual| against(now, usual));
+    let before = usual.and_then(|usual| named(tr!("예년", "Usual"), format::percent(usual)));
+    let figures = [figure(earned.kind, f), before, figure(Kind::Roe, f)];
+    if is_english() {
+        let (word, words) = profit_in_english(f.currency, earned, now, usual.zip(way));
+        return Finding::new(word, words, figures);
+    }
     let hundred = hundred(f.currency);
     let part = with(&of_hundred(f.currency, now), "이", "가");
     let (word, words) = if now < Decimal::ZERO {
-        let loss = with(earned.loss, "이", "가");
+        let loss = with(&earned.loss, "이", "가");
         let words = match now < -Decimal::ONE {
             true => format!("{loss} 매출보다 컸"),
             false => format!(
@@ -769,7 +987,7 @@ fn profit(f: &Fundamentals) -> Finding {
         ("적자", format!("{words}{end}"))
     } else if now > Decimal::ONE {
         // It comes from elsewhere then, so it isn't a part of the sales.
-        let words = format!("{} 매출보다 많습니다.", with(earned.name, "이", "가"));
+        let words = format!("{} 매출보다 많습니다.", with(&earned.name, "이", "가"));
         (way.map_or("흑자", usually), words)
     } else {
         let left = format!("매출 {hundred} 가운데 {part} {}으로 남", earned.name);
@@ -790,12 +1008,65 @@ fn profit(f: &Fundamentals) -> Finding {
             }
         }
     };
-    let before = usual.and_then(|usual| named("예년", format::percent(usual)));
-    Finding::new(
-        word,
-        words,
-        [figure(earned.kind, f), before, figure(Kind::Roe, f)],
-    )
+    Finding::new(word, words, figures)
+}
+
+/// The verdict about a margin, and the sentence.
+fn profit_in_english(
+    currency: Currency,
+    earned: &Earned,
+    now: Decimal,
+    usual: Option<(Decimal, Trend)>,
+) -> (&'static str, String) {
+    let hundred = hundred(currency);
+    let way = usual.map(|(_, way)| way);
+    let verdict = way.map_or("Profitable", usually);
+    if now < Decimal::ZERO {
+        let (loss, end) = (
+            earned.loss.to_lowercase(),
+            match way {
+                Some(Trend::Up) => ", smaller than usual.",
+                Some(Trend::Down) => ", larger than usual.",
+                Some(Trend::Flat) => ", about the same as usual.",
+                None => ".",
+            },
+        );
+        let words = match now < -Decimal::ONE {
+            true => format!("The {loss} was larger than revenue itself{end}"),
+            false => {
+                let article = if loss.starts_with('o') { "an" } else { "a" };
+                let lost = of_hundred(currency, now);
+                format!("Every {hundred} of revenue came with {article} {loss} of {lost}{end}")
+            }
+        };
+        return ("Loss", words);
+    }
+    if now > Decimal::ONE {
+        // It comes from elsewhere then, so it isn't a part of the sales.
+        return (verdict, format!("{} is larger than revenue.", earned.name));
+    }
+    let (left, name) = (of_hundred(currency, now), earned.name.to_lowercase());
+    let front = format!("Of every {hundred} of revenue, {left} was left as {name}");
+    match usual {
+        None => (verdict, format!("{front}.")),
+        Some((usual, _)) if usual < Decimal::ZERO => (
+            usually(Trend::Up),
+            format!("{front}. In earlier years there was usually a loss."),
+        ),
+        Some((usual, way)) => {
+            let usual = of_hundred(currency, usual);
+            let usual = match usual.starts_with("less") {
+                true => format!("usual ({usual})"),
+                false => format!("the usual {usual}"),
+            };
+            let end = match way {
+                Trend::Up => format!("more than {usual}"),
+                Trend::Down => format!("less than {usual}"),
+                Trend::Flat => "about as much as usual".into(),
+            };
+            (verdict, format!("{front}, {end}."))
+        }
+    }
 }
 
 /// Banks and insurers tell no sales. What they earn with their equity says as much.
@@ -808,6 +1079,22 @@ fn returns(f: &Fundamentals) -> Finding {
     let hundred = hundred(f.currency);
     let part = with(&of_hundred(f.currency, now), "을", "를");
     let (word, words) = match now < Decimal::ZERO {
+        is_loss if is_english() => {
+            let part = of_hundred(f.currency, now);
+            let (verb, end) = match (is_loss, way) {
+                (true, _) => ("lost", ""),
+                (false, Some(Trend::Up)) => ("earned", ", more than usual"),
+                (false, Some(Trend::Down)) => ("earned", ", less than usual"),
+                (false, Some(Trend::Flat)) => ("earned", ", about as much as usual"),
+                (false, None) => ("earned", ""),
+            };
+            let word = match is_loss {
+                true => "Loss",
+                false => way.map_or("Profitable", usually),
+            };
+            let words = format!("Every {hundred} of equity {verb} {part} in a year{end}.");
+            (word, words)
+        }
         true => (
             "적자",
             format!("자본 {hundred}마다 1년에 {part} 잃었습니다."),
@@ -826,16 +1113,16 @@ fn returns(f: &Fundamentals) -> Finding {
             )
         }
     };
-    let before = usual.and_then(|usual| named("예년", format::percent(usual)));
+    let before = usual.and_then(|usual| named(tr!("예년", "Usual"), format::percent(usual)));
     Finding::new(word, words, [figure(Kind::Roe, f), before])
 }
 
 // --- What it owes ---------------------------------------------------------------
 
-const MORE_CASH: &str = "현금이 더 많음";
-const LIGHT: &str = "빚 부담 작음";
-const MIDDLING: &str = "빚 부담 보통";
-const HEAVY: &str = "빚 부담 큼";
+const MORE_CASH: Phrase = phrase("현금이 더 많음", "Net cash");
+const LIGHT: Phrase = phrase("빚 부담 작음", "Light debt");
+const MIDDLING: Phrase = phrase("빚 부담 보통", "Moderate debt");
+const HEAVY: Phrase = phrase("빚 부담 큼", "Heavy debt");
 
 fn safety(f: &Fundamentals) -> Finding {
     /// As much of its own money as that is rare, except at a bank. What people keep there is
@@ -847,10 +1134,18 @@ fn safety(f: &Fundamentals) -> Finding {
     let (word, words) = match (f.net_debt(), f.net_debt_to_ebitda()) {
         _ if is_bank => return liabilities(f),
         (Some(debt), _) if debt < Decimal::ZERO => {
-            let words = format!("가진 현금이 빚보다 {} 많습니다.", sum(debt));
+            let words = trf!(
+                "가진 현금이 빚보다 {} 많습니다.",
+                "It has {} more cash than debt.",
+                sum(debt)
+            );
             let spent = f.latest.free_cash_flow.filter(|v| *v < Decimal::ZERO);
             // It doesn't last forever then.
             let spent = spent.map(|spent| {
+                if is_english() {
+                    let (spent, time) = (sum(spent), during(f));
+                    return format!(" However, {spent} of cash flowed out {time}.");
+                }
                 let spent = with(&sum(spent), "이", "가");
                 format!(" 다만 {} 동안 현금 {spent} 나갔습니다.", time(f))
             });
@@ -863,7 +1158,11 @@ fn safety(f: &Fundamentals) -> Finding {
                 _ => HEAVY,
             };
             let words = match debt.is_zero() {
-                true => "가진 현금이 빚과 같습니다.".into(),
+                true => tr!("가진 현금이 빚과 같습니다.", "Its cash equals its debt.").into(),
+                false if is_english() => {
+                    let (debt, time) = (sum(debt), earned_in(ratio));
+                    format!("Debt left after using all cash is {debt}, {time}")
+                }
                 false => {
                     let debt = with(&sum(debt), "으로", "로");
                     format!("현금으로 갚고 남는 빚은 {debt}, {}", earned_in(ratio))
@@ -872,8 +1171,11 @@ fn safety(f: &Fundamentals) -> Finding {
             (word, words)
         }
         (Some(debt), None) if is_loss(f.latest.ebitda) => {
-            let debt = with(&sum(debt), "이", "가");
-            let words = format!("현금으로 갚고도 빚 {debt} 남는데, 본업으로는 벌지 못했습니다.");
+            let (left, debt) = (sum(debt), with(&sum(debt), "이", "가"));
+            let words = trf!(
+                "현금으로 갚고도 빚 {debt} 남는데, 본업으로는 벌지 못했습니다.",
+                "Even after using all cash, {left} of debt is left, and the core business made no money."
+            );
             (HEAVY, words)
         }
         _ => return liabilities(f),
@@ -887,15 +1189,29 @@ fn earned_in(ratio: Decimal) -> String {
     const MANY: u32 = 18;
     let months = ratio.saturating_mul(Decimal::from(12)).round();
     match months {
-        months if months.is_zero() => "한 달치 벌이(EBITDA)에 못 미칩니다.".into(),
+        months if months.is_zero() => tr!(
+            "한 달치 벌이(EBITDA)에 못 미칩니다.",
+            "less than a month of earnings (EBITDA)."
+        )
+        .into(),
         months if months <= Decimal::from(MANY) => {
+            let is_one = months == Decimal::ONE;
             let months = format::number(months, 0);
-            format!("약 {months}개월치 벌이(EBITDA)와 같습니다.")
+            if is_one && is_english() {
+                return "about 1 month of earnings (EBITDA).".into();
+            }
+            trf!(
+                "약 {months}개월치 벌이(EBITDA)와 같습니다.",
+                "about {months} months of earnings (EBITDA)."
+            )
         }
         _ => {
             let places = u32::from(ratio < Decimal::TEN);
             let years = format::number(ratio, places);
-            format!("약 {years}년치 벌이(EBITDA)와 같습니다.")
+            trf!(
+                "약 {years}년치 벌이(EBITDA)와 같습니다.",
+                "about {years} years of earnings (EBITDA)."
+            )
         }
     }
 }
@@ -904,15 +1220,29 @@ fn earned_in(ratio: Decimal) -> String {
 fn liabilities(f: &Fundamentals) -> Finding {
     let is_gone = f.equity.is_some_and(|equity| equity <= Decimal::ZERO);
     let (word, words) = match f.debt_ratio {
-        _ if is_gone => ("자본잠식", "부채가 자산보다 많습니다.".into()),
+        _ if is_gone => (
+            phrase("자본잠식", "Negative equity"),
+            tr!("부채가 자산보다 많습니다.", "Liabilities exceed assets.").into(),
+        ),
         None => return Finding::unknown(Kind::NetDebt.why_unknown(f)),
         Some(ratio) => {
-            let words = format!("갚아야 할 부채가 자본의 {}입니다.", times(ratio));
+            let words = trf!(
+                "갚아야 할 부채가 자본의 {}입니다.",
+                "Liabilities are {} equity.",
+                times(ratio)
+            );
             match ratio {
                 ratio if ratio < Decimal::ONE => (LIGHT, words),
                 ratio if ratio < Decimal::TWO => (MIDDLING, words),
                 ratio if ratio < Decimal::from(4) => (HEAVY, words),
-                _ => ("부채가 많음", words + " 은행이나 보험은 원래 높습니다."),
+                _ => (
+                    phrase("부채가 많음", "High liabilities"),
+                    words
+                        + tr!(
+                            " 은행이나 보험은 원래 높습니다.",
+                            " For banks and insurers that is always so."
+                        ),
+                ),
             }
         }
     };
@@ -926,26 +1256,38 @@ fn owners(f: &Fundamentals) -> Finding {
     /// A multiple of the earnings that says nothing any more.
     const MANY: Decimal = Decimal::TEN;
     let (dividends, buybacks) = (f.latest.dividends, f.latest.buybacks);
-    let time = time(f);
+    let (time, during) = (time(f), during(f));
     let paid = dividends.filter(is_above_zero);
     let bought = buybacks.filter(is_above_zero);
     let income = f.latest.net_income.filter(is_above_zero);
     let (word, words) = match (paid, bought) {
         (None, None) => match (dividends, buybacks) {
             (None, None) => {
-                return Finding::unknown("공시에서 배당과 자사주 매입을 찾지 못했습니다.");
+                return Finding::unknown(tr!(
+                    "공시에서 배당과 자사주 매입을 찾지 못했습니다.",
+                    "No dividends or buybacks were found in the filings."
+                ));
             }
             (Some(_), Some(_)) => (
-                "없음".into(),
-                format!("{time} 동안 배당도 자사주 매입도 없었습니다."),
+                tr!("없음", "None").into(),
+                trf!(
+                    "{time} 동안 배당도 자사주 매입도 없었습니다.",
+                    "There were no dividends or buybacks {during}."
+                ),
             ),
             (Some(_), None) => (
-                "배당 없음".into(),
-                format!("{time} 동안 배당은 없었습니다."),
+                tr!("배당 없음", "No dividend").into(),
+                trf!(
+                    "{time} 동안 배당은 없었습니다.",
+                    "There were no dividends {during}."
+                ),
             ),
             (None, Some(_)) => (
-                "자사주 매입 없음".into(),
-                format!("{time} 동안 자사주 매입은 없었습니다."),
+                tr!("자사주 매입 없음", "No buybacks").into(),
+                trf!(
+                    "{time} 동안 자사주 매입은 없었습니다.",
+                    "There were no buybacks {during}."
+                ),
             ),
         },
         _ => {
@@ -955,18 +1297,30 @@ fn owners(f: &Fundamentals) -> Finding {
             let sums = sums(f.currency, [paid, bought]);
             match (income, share) {
                 (Some(income), Some(share)) if share <= MANY => (
-                    format!("이익의 {}", whole_percent(share)),
+                    trf!("이익의 {}", "{} of profit", whole_percent(share)),
                     given(f, income, share, [paid, bought]),
                 ),
                 (Some(_), _) => (
-                    "이익보다 많음".into(),
-                    format!("{time} 동안 순이익보다 훨씬 많은 {sums} 돌려줬습니다."),
+                    tr!("이익보다 많음", "More than profit").into(),
+                    trf!(
+                        "{time} 동안 순이익보다 훨씬 많은 {sums} 돌려줬습니다.",
+                        "It returned far more than its net income {during}: {sums}."
+                    ),
                 ),
                 (None, _) if f.is_loss() => (
-                    "적자에도 지급".into(),
-                    format!("{time} 적자였지만 {sums} 돌려줬습니다."),
+                    tr!("적자에도 지급", "Paid at a loss").into(),
+                    trf!(
+                        "{time} 적자였지만 {sums} 돌려줬습니다.",
+                        "It made a loss {during} but returned {sums}."
+                    ),
                 ),
-                (None, _) => ("있음".into(), format!("{time} 동안 {sums} 돌려줬습니다.")),
+                (None, _) => (
+                    tr!("있음", "Paid").into(),
+                    trf!(
+                        "{time} 동안 {sums} 돌려줬습니다.",
+                        "It returned {sums} {during}."
+                    ),
+                ),
             }
         }
     };
@@ -974,7 +1328,10 @@ fn owners(f: &Fundamentals) -> Finding {
     let more = f.share_change().filter(|change| *change >= SMALL);
     let more = more.map(|change| {
         let change = format::percent(change);
-        format!(" 주식 수가 1년 새 {change} 늘어 한 주의 몫은 작아졌습니다.")
+        trf!(
+            " 주식 수가 1년 새 {change} 늘어 한 주의 몫은 작아졌습니다.",
+            " The number of shares rose {change} in a year, so the part of each share got smaller."
+        )
     });
     let kinds = [Kind::Dividend, Kind::Buyback, Kind::ShareChange];
     Finding::new(
@@ -987,6 +1344,14 @@ fn owners(f: &Fundamentals) -> Finding {
 /// `배당 $12억, 자사주 매입 $30억을`.
 fn sums(currency: Currency, [paid, bought]: [Option<Decimal>; 2]) -> String {
     let all = [("배당", paid), ("자사주 매입", bought)].into_iter();
+    if is_english() {
+        let all = [("dividends", paid), ("buybacks", bought)].into_iter();
+        let all = all.filter_map(|(name, sum)| {
+            let sum = format::amount(currency, sum?);
+            Some(format!("{sum} in {name}"))
+        });
+        return all.collect::<Vec<_>>().join(" and ");
+    }
     let all = all.filter_map(|(name, sum)| {
         let sum = format::amount(currency, sum?);
         Some(format!("{name} {sum}"))
@@ -1006,6 +1371,32 @@ fn given(
         Some(of_hundred(f.currency, share))
     };
     let hundred = hundred(f.currency);
+    if is_english() {
+        let front = match share > Decimal::ONE {
+            true => format!("For every {hundred} of net income earned,"),
+            false => format!("Of every {hundred} of net income,"),
+        };
+        return match (part(paid), part(bought)) {
+            (Some(paid), Some(bought)) => {
+                format!("{front} {paid} went to dividends and {bought} to buybacks.")
+            }
+            (Some(paid), None) => {
+                let end = match f.latest.buybacks {
+                    Some(_) => ", and there were no buybacks",
+                    None => "",
+                };
+                format!("{front} {paid} went to dividends{end}.")
+            }
+            (None, bought) => {
+                let end = match f.latest.dividends {
+                    Some(_) => ", and there was no dividend",
+                    None => "",
+                };
+                let bought = bought.unwrap_or_default();
+                format!("{front} {bought} went to buybacks{end}.")
+            }
+        };
+    }
     let front = match share > Decimal::ONE {
         // More than all of it can't be a part of it.
         true => format!("순이익 {} 버는 동안", with(hundred, "을", "를")),
@@ -1038,7 +1429,7 @@ fn given(
 #[cfg(test)]
 mod tests {
     use vs_core::rust_decimal::dec;
-    use vs_core::{Interval, Symbol, sample};
+    use vs_core::{Interval, Language, Symbol, sample, speak_here};
 
     use super::*;
 
@@ -1519,15 +1910,15 @@ mod tests {
         for (debt, verdict, end) in cases {
             let finding = safety(&owing(debt, dec!(10), dec!(10)));
             let (word, words) = said(&finding);
-            assert_eq!(word, verdict, "{words}");
+            assert_eq!(word, verdict.get(), "{words}");
             assert!(words.starts_with("현금으로 갚고 남는 빚은 $"), "{words}");
             assert!(words.ends_with(end), "{words}");
         }
         let even = safety(&owing(dec!(10), dec!(10), dec!(10)));
-        assert_eq!(said(&even), (LIGHT, "가진 현금이 빚과 같습니다."));
+        assert_eq!(said(&even), (LIGHT.get(), "가진 현금이 빚과 같습니다."));
         let lost = safety(&owing(dec!(30), dec!(10), dec!(-2)));
         let wanted = "현금으로 갚고도 빚 $200억이 남는데, 본업으로는 벌지 못했습니다.";
-        assert_eq!(said(&lost), (HEAVY, wanted));
+        assert_eq!(said(&lost), (HEAVY.get(), wanted));
     }
 
     #[test]
@@ -1536,7 +1927,7 @@ mod tests {
         let finding = safety(&f);
         assert_eq!(
             said(&finding),
-            (MORE_CASH, "가진 현금이 빚보다 $50억 많습니다.")
+            (MORE_CASH.get(), "가진 현금이 빚보다 $50억 많습니다.")
         );
         assert_eq!(finding.figures[0].value, "순현금");
         f.latest.free_cash_flow = billions(dec!(-2));
@@ -1729,10 +2120,295 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_price_is_told_in_english() {
+        speak_here(Language::English);
+        let (mut f, mut courses) = usual();
+        let days = sample::candles(&f.symbol, Interval::Day);
+        let middle = courses.of(Kind::Per).unwrap().past.middle;
+        for (times, verdict, end) in [
+            (dec!(0.3), "Low vs. past", "on the low side for the past "),
+            (dec!(1), "Mid-range", "around the middle for the past "),
+            (dec!(3), "High vs. past", "on the high side for the past "),
+        ] {
+            f.per = Some(middle * times);
+            courses.update(&f, &days);
+            let finding = price(&f, Some(&courses));
+            let (word, words) = said(&finding);
+            assert_eq!(word, verdict);
+            assert!(words.starts_with("The stock trades at "), "{words}");
+            assert!(
+                words.contains(&format!("x annual earnings, {end}")),
+                "{words}"
+            );
+            let names: Vec<&str> = finding.figures.iter().map(|f| &*f.name).collect();
+            assert_eq!(names, ["P/E", "Past median", "Days lower than now"]);
+        }
+        f.per = Some(dec!(31.06));
+        let wanted = "The stock trades at 31.1x annual earnings. \
+                      Without past prices this can't be compared with earlier times.";
+        assert_eq!(said(&price(&f, None)), (format::UNKNOWN, wanted));
+        f.latest.operating_income = billions(dec!(3));
+        f.latest.net_income = billions(dec!(-5));
+        (f.per, f.equity, f.pbr, f.psr) = (None, billions(dec!(-1)), None, Some(dec!(4.2)));
+        let wanted = "Because of a net loss, earnings can't be used, and no book value is left, \
+                      so the price is measured against revenue. \
+                      The stock trades at 4.20x annual revenue.";
+        assert_eq!(said(&price(&f, None)), (format::UNKNOWN, wanted));
+    }
+
+    #[test]
+    fn growth_is_told_in_english() {
+        speak_here(Language::English);
+        let before = [dec!(100), dec!(10), dec!(8)];
+        let loss = [dec!(100), dec!(-5), dec!(-5)];
+        for (before, now, wanted) in [
+            (
+                before,
+                [dec!(112), dec!(13), dec!(9)],
+                "Growing: In FY2025, revenue rose 12.0% from the year before and operating income rose 30.0%.",
+            ),
+            (
+                before,
+                [dec!(112), dec!(8), dec!(9)],
+                "Only revenue up: In FY2025, revenue rose 12.0% from the year before, but operating income fell 20.0%.",
+            ),
+            (
+                before,
+                [dec!(101), dec!(10.1), dec!(9)],
+                "Little changed: In FY2025, revenue and operating income were about the same as the year before.",
+            ),
+            (
+                before,
+                [dec!(250), dec!(40), dec!(9)],
+                "Growing: In FY2025, revenue grew to 2.50x the level of the year before and operating income grew to 4.00x.",
+            ),
+            (
+                before,
+                [dec!(100), dec!(-4), dec!(-4)],
+                "Now at a loss: In FY2025, revenue was about the same as the year before and operating income turned negative.",
+            ),
+            (
+                loss,
+                [dec!(100), dec!(-4), dec!(-4)],
+                "Still at a loss: In FY2025, revenue was about the same as the year before and operating loss narrowed.",
+            ),
+        ] {
+            assert_eq!(growth_of(before, now), wanted);
+        }
+        let mut f = grown(before, [dec!(120), dec!(12), dec!(9)]);
+        f.years[1].period = "2026.01".into();
+        let words = growth(&f).words;
+        assert!(
+            words.starts_with("In FY2026 (ended Jan), revenue rose 20.0%"),
+            "{words}"
+        );
+        f.years[1].period = "2025.12".into();
+        let quarter = |name: &str, sales| period(name, [sales, dec!(3), dec!(2)]);
+        let names = ["2025.09", "2025.12", "2026.03", "2026.06", "2026.09"];
+        let sales = [dec!(30), dec!(31), dec!(30), dec!(29), dec!(27)];
+        let quarters = names.into_iter().zip(sales);
+        f.quarters = quarters.map(|(name, sales)| quarter(name, sales)).collect();
+        let wanted = "In FY2025, revenue rose 20.0% from the year before, but in the last quarter \
+                      it fell 10.0% from the same quarter a year earlier.";
+        assert_eq!(said(&growth(&f)), ("Down lately", wanted));
+        f.years.clear();
+        let wanted = "Revenue in the last quarter fell 10.0% from the same quarter a year earlier.";
+        assert_eq!(said(&growth(&f)), ("Shrinking", wanted));
+    }
+
+    #[test]
+    fn a_margin_is_told_in_english() {
+        speak_here(Language::English);
+        let of = |before: Decimal, now: Decimal| {
+            let year = |own| [dec!(100), own, own];
+            let mut f = grown(year(before), year(now));
+            f.years.insert(0, period("2023.12", year(before)));
+            f.years[2].revenue = billions(dec!(99));
+            let finding = profit(&f);
+            let (verdict, words) = said(&finding);
+            format!("{verdict}: {words}")
+        };
+        for (before, now, wanted) in [
+            (
+                dec!(20),
+                dec!(25.7),
+                "Above usual: Of every $100 of revenue, $26 was left as operating income, more than the usual $20.",
+            ),
+            (
+                dec!(20),
+                dec!(20.6),
+                "Usual level: Of every $100 of revenue, $21 was left as operating income, about as much as usual.",
+            ),
+            (
+                dec!(9),
+                dec!(2.57),
+                "Below usual: Of every $100 of revenue, $2.57 was left as operating income, less than the usual $9.00.",
+            ),
+            (
+                dec!(-30),
+                dec!(5),
+                "Above usual: Of every $100 of revenue, $5.00 was left as operating income. In earlier years there was usually a loss.",
+            ),
+            (
+                dec!(-30),
+                dec!(-12),
+                "Loss: Every $100 of revenue came with an operating loss of $12, smaller than usual.",
+            ),
+            (
+                dec!(-130),
+                dec!(-131),
+                "Loss: The operating loss was larger than revenue itself, about the same as usual.",
+            ),
+            (
+                dec!(20),
+                dec!(140),
+                "Above usual: Operating income is larger than revenue.",
+            ),
+        ] {
+            assert_eq!(of(before, now), wanted);
+        }
+        let mut f = silent();
+        f.roe = Some(dec!(0.12));
+        let wanted = "Every $100 of equity earned $12 in a year.";
+        assert_eq!(said(&profit(&f)), ("Profitable", wanted));
+    }
+
+    #[test]
+    fn debt_is_told_in_english() {
+        speak_here(Language::English);
+        for (debt, verdict, end) in [
+            (
+                dec!(10.2),
+                "Light debt",
+                "$200M, less than a month of earnings (EBITDA).",
+            ),
+            (
+                dec!(10.8),
+                "Light debt",
+                "$800M, about 1 month of earnings (EBITDA).",
+            ),
+            (
+                dec!(15),
+                "Light debt",
+                "$5B, about 6 months of earnings (EBITDA).",
+            ),
+            (
+                dec!(34),
+                "Moderate debt",
+                "$24B, about 2.4 years of earnings (EBITDA).",
+            ),
+            (
+                dec!(210),
+                "Heavy debt",
+                "$200B, about 20 years of earnings (EBITDA).",
+            ),
+        ] {
+            let finding = safety(&owing(debt, dec!(10), dec!(10)));
+            let wanted = format!("Debt left after using all cash is {end}");
+            assert_eq!(said(&finding), (verdict, &*wanted));
+        }
+        let lost = safety(&owing(dec!(30), dec!(10), dec!(-2)));
+        let wanted =
+            "Even after using all cash, $20B of debt is left, and the core business made no money.";
+        assert_eq!(said(&lost), ("Heavy debt", wanted));
+        let mut f = owing(dec!(1), dec!(6), dec!(-2));
+        f.latest.free_cash_flow = billions(dec!(-2));
+        let wanted = "It has $5B more cash than debt. \
+                      However, $2B of cash flowed out over the last year.";
+        assert_eq!(said(&safety(&f)), ("Net cash", wanted));
+        let mut f = silent();
+        f.debt_ratio = Some(dec!(11));
+        let wanted = "Liabilities are 11.0x equity. For banks and insurers that is always so.";
+        assert_eq!(said(&safety(&f)), ("High liabilities", wanted));
+        f.equity = billions(dec!(-3));
+        let wanted = ("Negative equity", "Liabilities exceed assets.");
+        assert_eq!(said(&safety(&f)), wanted);
+    }
+
+    #[test]
+    fn what_owners_get_is_told_in_english() {
+        speak_here(Language::English);
+        let (ten, none) = (Some(dec!(10)), Some(dec!(0)));
+        for (finding, verdict, words) in [
+            (
+                giving(ten, Some(dec!(2.8)), Some(dec!(3.5))),
+                "63% of profit",
+                "Of every $100 of net income, $28 went to dividends and $35 to buybacks.",
+            ),
+            (
+                giving(ten, Some(dec!(2.8)), none),
+                "28% of profit",
+                "Of every $100 of net income, $28 went to dividends, and there were no buybacks.",
+            ),
+            // What is unknown isn't nothing.
+            (
+                giving(ten, Some(dec!(2.8)), None),
+                "28% of profit",
+                "Of every $100 of net income, $28 went to dividends.",
+            ),
+            (
+                giving(ten, none, Some(dec!(3))),
+                "30% of profit",
+                "Of every $100 of net income, $30 went to buybacks, and there was no dividend.",
+            ),
+            (
+                giving(ten, Some(dec!(8)), Some(dec!(9.5))),
+                "175% of profit",
+                "For every $100 of net income earned, $80 went to dividends and $95 to buybacks.",
+            ),
+            (
+                giving(Some(dec!(0.1)), Some(dec!(8)), none),
+                "More than profit",
+                "It returned far more than its net income over the last year: $8B in dividends.",
+            ),
+            (
+                giving(ten, none, none),
+                "None",
+                "There were no dividends or buybacks over the last year.",
+            ),
+            (
+                giving(Some(dec!(-4)), Some(dec!(2)), Some(dec!(1))),
+                "Paid at a loss",
+                "It made a loss over the last year but returned $2B in dividends and $1B in buybacks.",
+            ),
+            (
+                giving(None, Some(dec!(2)), none),
+                "Paid",
+                "It returned $2B in dividends over the last year.",
+            ),
+        ] {
+            assert_eq!(said(&finding), (verdict, words));
+        }
+    }
+
+    #[test]
+    fn a_time_is_told_in_words() {
+        speak_here(Language::English);
+        let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+        for (from, wanted) in [
+            ("2022-10-03", "4 years 3 months"),
+            ("2025-11-30", "1 year 1 month"),
+            ("2025-12-31", "year"),
+            ("2024-12-31", "2 years"),
+            ("2026-11-30", "month"),
+            ("2026-01-31", "11 months"),
+        ] {
+            assert_eq!(span(day(from), day("2026-12-31")), wanted);
+        }
+    }
+
     /// Everything that a company may leave out or make strange is left out or made strange, in
     /// many combinations.
     #[test]
     fn whatever_is_missing_the_sentences_stay_whole() {
+        for language in [Language::Korean, Language::English] {
+            speak_here(language);
+            try_everything(language);
+        }
+    }
+
+    fn try_everything(language: Language) {
         let (usual, mut courses) = usual();
         let days = sample::candles(&usual.symbol, Interval::Day);
         let days = &days[days.len() - 150..];
@@ -1802,12 +2478,34 @@ mod tests {
             for words in &all {
                 let is_whole = !words.is_empty() && words.trim() == words;
                 assert!(is_whole && !words.contains("  "), "{round}: {words:?}");
+                if language == Language::English {
+                    let is_hangul = |c: char| ('가'..='힣').contains(&c);
+                    assert!(!words.contains(is_hangul), "{round}: {words:?}");
+                    assert!(
+                        words.is_ascii() || !words.contains(['원', '배']),
+                        "{words:?}"
+                    );
+                    let begins = words
+                        .replace("vs. ", "")
+                        .split(". ")
+                        .all(|part| !part.starts_with(|c: char| c.is_lowercase()));
+                    assert!(begins, "{round}: {words:?}");
+                    for twice in ["the the", "the usual less", "less than less", "<1% of net"] {
+                        assert!(!words.contains(twice), "{round}: {words:?}");
+                    }
+                }
                 for strange in ["None", "NaN", "inf", "Some", "()", "..", " ,"] {
-                    assert!(!words.contains(strange), "{round}: {words:?}");
+                    // Who returns nothing has this verdict.
+                    let is_verdict = words == "None" && language == Language::English;
+                    assert!(is_verdict || !words.contains(strange), "{round}: {words:?}");
                 }
             }
             for sentence in all[0].lines().chain([&*all[1]]) {
-                assert!(sentence.ends_with("니다."), "{round}: {sentence:?}");
+                let end = match language {
+                    Language::Korean => "니다.",
+                    Language::English => ".",
+                };
+                assert!(sentence.ends_with(end), "{round}: {sentence:?}");
             }
         }
     }

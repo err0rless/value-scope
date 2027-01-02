@@ -1,10 +1,12 @@
 //! Columns for figures of several years or days.
 
+use std::borrow::Cow;
+
 use eframe::egui::{
     Align2, Color32, CornerRadius, Id, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     Ui, pos2, vec2,
 };
-use vs_core::{Currency, Decimal};
+use vs_core::{Currency, Decimal, is_english, tr, trf};
 
 use crate::format::{self, own};
 use crate::theme;
@@ -30,7 +32,7 @@ impl Unit {
     pub fn text(self, value: Decimal) -> String {
         match self {
             Self::Money(currency) => format::amount(currency, value),
-            Self::Shares => format!("{}주", format::count(value)),
+            Self::Shares => trf!("{}주", "{} shares", format::count(value)),
             Self::Share => format::percent(value),
             Self::PerShare(currency) => format::per_share(currency, value),
             Self::Own(currency) => own::sum(currency, value),
@@ -42,7 +44,11 @@ impl Unit {
         match self {
             Self::Share => {
                 let more = now - before;
-                let text = format!("{}p", format::percent(more.abs()));
+                let size = format::percent(more.abs());
+                let text = match is_english() {
+                    true => format!("{}pp", size.trim_end_matches('%')),
+                    false => format!("{size}p"),
+                };
                 Some((text, Trend::of(more.round_dp(3))))
             }
             // A change from or to a loss can't be told in percent.
@@ -97,9 +103,13 @@ impl<'a> Figure<'a> {
 
     /// Every period with its value, for who can't point at a column.
     pub fn said(&self) -> String {
-        let all = self.values.iter().map(|(period, value)| match value {
+        let all = self
+            .values
+            .iter()
+            .map(|(period, value)| (period_name(period), value));
+        let all = all.map(|(period, value)| match value {
             Some(value) => format!("{period} {}", self.unit.text(*value)),
-            None => format!("{period} 알 수 없음"),
+            None => trf!("{period} 알 수 없음", "{period} unknown"),
         });
         all.collect::<Vec<_>>().join(", ")
     }
@@ -109,7 +119,7 @@ impl<'a> Figure<'a> {
         let is_month = |(period, _): &(String, _)| period.contains('.');
         let (widest, space, steps) = match self.values.last() {
             Some(last) if !is_month(last) => (last.0.as_str(), 8.0, [1, 2, 5, 10, 20]),
-            _ => ("12월", 5.0, [1, 2, 3, 6, 12]),
+            _ => (tr!("12월", "Nov"), 5.0, [1, 2, 3, 6, 12]),
         };
         let width = text::number(ui, widest, theme::regular(12.0)).size().x + space;
         let fits = |every: &usize| *every as f32 * slot >= width;
@@ -143,7 +153,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
             ui,
             at,
             Align2::CENTER_CENTER,
-            "자료 없음",
+            tr!("자료 없음", "No data"),
             font,
             theme::muted(),
         );
@@ -218,7 +228,11 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                 // each, which leaves room for it.
                 None => is_yearly || year(i + every).is_none_or(|next| Some(next) == year(i)),
             };
-            let period = short(&figure.values[i].0, is_new);
+            let fits = |text: &str| {
+                let width = text::number(ui, text, theme::regular(12.0)).size().x;
+                width + 5.0 <= slot * every as f32
+            };
+            let period = short(&figure.values[i].0, is_new, fits);
             text::paint_number(
                 ui,
                 at,
@@ -311,16 +325,40 @@ fn column(painter: &Painter, bar: Rect, is_loss: bool, color: Color32) {
 }
 
 /// `2026.09` takes too much room below a column. The year only stands where a new one starts.
-fn short(period: &str, is_new: bool) -> String {
-    match period.split_once('.') {
-        Some((year, month)) => {
-            let month = month.trim_start_matches('0');
-            match is_new {
-                true => format!("{}.{month}", year.get(2..).unwrap_or(year)),
-                false => format!("{month}월"),
-            }
-        }
-        None => period.into(),
+/// In English its month has to do without if both don't fit.
+fn short(period: &str, is_new: bool, fits: impl Fn(&str) -> bool) -> String {
+    let Some((year, month)) = period.split_once('.') else {
+        return period.into();
+    };
+    let month = month.trim_start_matches('0');
+    let year = year.get(2..).unwrap_or(year);
+    if !is_english() {
+        return match is_new {
+            true => format!("{year}.{month}"),
+            false => format!("{month}월"),
+        };
+    }
+    let Ok(month) = month.parse() else {
+        return period.into();
+    };
+    let month = format::month(month);
+    if !is_new {
+        return month;
+    }
+    let both = format!("{month} ’{year}");
+    match fits(&both) {
+        true => both,
+        false => format!("’{year}"),
+    }
+}
+
+/// A period as it is read: `2026.09`, which is `Sep 2026` in English.
+pub fn period_name(period: &str) -> Cow<'_, str> {
+    let parts = period.split_once('.').filter(|_| is_english());
+    let month = parts.and_then(|(year, month)| Some((year, month.parse().ok()?)));
+    match month {
+        Some((year, month @ 1..=12)) => format!("{} {year}", format::month(month)).into(),
+        _ => period.into(),
     }
 }
 
@@ -341,7 +379,14 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
     let at = pos2(rect.right(), rect.top() + 9.0);
     if name.right() + 60.0 < rect.right() {
         let font = theme::regular(12.0);
-        text::paint_number(ui, at, Align2::RIGHT_CENTER, period, font, theme::muted());
+        text::paint_number(
+            ui,
+            at,
+            Align2::RIGHT_CENTER,
+            &period_name(period),
+            font,
+            theme::muted(),
+        );
     }
     let at = pos2(rect.left(), rect.top() + 29.0);
     let Some(value) = value else {
@@ -350,7 +395,7 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
             ui,
             at,
             Align2::LEFT_CENTER,
-            "자료 없음",
+            tr!("자료 없음", "No data"),
             font,
             theme::muted(),
         );

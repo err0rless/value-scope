@@ -217,7 +217,7 @@ fn it_says_why_there_is_nothing() {
             .ends_with("지금까지 받음 없음")
     );
     hand.play("receives failed");
-    assert!(hand.has(UNKNOWN) && hand.has(OFFLINE));
+    assert!(hand.has(UNKNOWN) && hand.has(&OFFLINE));
     assert!(!hand.has(NOTHING) && hand.all_said("0원").is_empty());
     assert!(
         hand.said("애플 종목 보기, ")

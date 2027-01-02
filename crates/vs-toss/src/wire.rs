@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
     Account, Candle, Country, Currency, DayPart, Filing, FilingKind, Flow, Holding, Level, Money,
-    OrderBook, OrderPrice, OrderSize, OrderState, Origin, Portfolio, Received, Side, Stock, Symbol,
-    Time, TradeMode,
+    OrderBook, OrderPrice, OrderSize, OrderState, Origin, Phrase, Portfolio, Received, Side, Stock,
+    Symbol, Time, TradeMode, is_english, phrase, tr, trf,
 };
 
 use crate::hours::trading_date;
+use crate::names;
 
 /// Korean time.
 pub fn seoul() -> FixedOffset {
@@ -46,6 +47,15 @@ pub fn grouped(value: Decimal) -> String {
 /// `70,100원` or `$185.50`.
 pub fn money(value: Decimal, currency: Currency) -> String {
     match currency {
+        Currency::Krw if is_english() => {
+            let rounded = value.round();
+            let sign = if rounded.is_sign_negative() && !rounded.is_zero() {
+                "-"
+            } else {
+                ""
+            };
+            format!("{sign}₩{}", grouped(rounded.abs()))
+        }
         Currency::Krw => format!("{}원", grouped(value.round())),
         Currency::Usd => {
             let rounded = if value.abs() < Decimal::ONE {
@@ -68,10 +78,32 @@ pub fn money(value: Decimal, currency: Currency) -> String {
     }
 }
 
-/// `1월 2일 09:00`.
+/// `3주`, `1 share`, `3 shares`.
+pub fn shares(count: Decimal) -> String {
+    let number = grouped(count);
+    match count == Decimal::ONE {
+        true => trf!("{number}주", "{number} share"),
+        false => trf!("{number}주", "{number} shares"),
+    }
+}
+
+/// `1 order`, `2 orders`. For English texts only, as Korean has a word for each kind of thing.
+pub fn counted(count: usize, what: &str) -> String {
+    match count {
+        1 => format!("1 {what}"),
+        _ => format!("{count} {what}s"),
+    }
+}
+
+/// `1월 2일`, `Jan 2`.
+pub fn month_day(day: NaiveDate) -> String {
+    day.format(tr!("%-m월 %-d일", "%b %-d")).to_string()
+}
+
+/// `1월 2일 09:00`, `Jan 2 09:00`.
 pub fn clock(at: Time) -> String {
     at.with_timezone(&seoul())
-        .format("%-m월 %-d일 %H:%M")
+        .format(tr!("%-m월 %-d일 %H:%M", "%b %-d %H:%M"))
         .to_string()
 }
 
@@ -166,11 +198,14 @@ pub fn side_name(side: Side) -> &'static str {
     }
 }
 
+/// The usual kind of account.
+pub const BROKERAGE: Phrase = phrase("종합매매", "Brokerage");
+
 /// For the screen.
 pub fn side_word(side: Side) -> &'static str {
     match side {
-        Side::Buy => "매수",
-        Side::Sell => "매도",
+        Side::Buy => tr!("매수", "buy"),
+        Side::Sell => tr!("매도", "sell"),
     }
 }
 
@@ -246,7 +281,8 @@ fn is_fund(kind: Option<&str>) -> bool {
     matches!(kind, Some("ETF" | "FOREIGN_ETF" | "ETN"))
 }
 
-/// A stock with what matters for orders.
+/// A stock with what matters for orders. Its name is the one that the broker uses, and
+/// [`Self::called`] has the one to show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listing {
     pub stock: Stock,
@@ -254,6 +290,12 @@ pub struct Listing {
     /// Trading is suspended on all exchanges.
     pub is_halted: bool,
     pub is_delisted: bool,
+}
+
+impl Listing {
+    pub fn called(&self) -> Stock {
+        names::called(&self.stock, self.english.as_deref())
+    }
 }
 
 pub fn listings(result: &Value) -> Vec<Listing> {
@@ -313,20 +355,45 @@ pub fn notices(result: &Value, symbol: &Symbol, today: NaiveDate) -> Vec<Filing>
     let read = |v: &Value| {
         let kind = v.text("warningType")?;
         let (title, is_critical) = match kind {
-            "LIQUIDATION_TRADING" => ("정리매매 종목", true),
-            "OVERHEATED" => ("단기과열 종목 지정", true),
-            "INVESTMENT_WARNING" => ("투자경고 종목 지정", true),
-            "INVESTMENT_RISK" => ("투자위험 종목 지정", true),
-            "VI_STATIC" => ("정적 변동성 완화장치 발동", false),
-            "VI_DYNAMIC" => ("동적 변동성 완화장치 발동", false),
-            "VI_STATIC_AND_DYNAMIC" => ("정적·동적 변동성 완화장치 발동", false),
-            "STOCK_WARRANTS" => ("신주인수권증권", false),
+            "LIQUIDATION_TRADING" => (tr!("정리매매 종목", "Liquidation trading"), true),
+            "OVERHEATED" => (tr!("단기과열 종목 지정", "Designated as overheated"), true),
+            "INVESTMENT_WARNING" => (
+                tr!("투자경고 종목 지정", "Designated for investment warning"),
+                true,
+            ),
+            "INVESTMENT_RISK" => (
+                tr!("투자위험 종목 지정", "Designated for investment risk"),
+                true,
+            ),
+            "VI_STATIC" => (
+                tr!(
+                    "정적 변동성 완화장치 발동",
+                    "Static volatility interruption triggered"
+                ),
+                false,
+            ),
+            "VI_DYNAMIC" => (
+                tr!(
+                    "동적 변동성 완화장치 발동",
+                    "Dynamic volatility interruption triggered"
+                ),
+                false,
+            ),
+            "VI_STATIC_AND_DYNAMIC" => (
+                tr!(
+                    "정적·동적 변동성 완화장치 발동",
+                    "Static and dynamic volatility interruption triggered"
+                ),
+                false,
+            ),
+            "STOCK_WARRANTS" => (tr!("신주인수권증권", "Stock warrant certificate"), false),
             other => (other, false),
         };
         let start = v.date("startDate");
         let mut title = title.to_owned();
         if let Some(end) = v.date("endDate") {
-            title.push_str(&format!(" ({}까지)", end.format("%-m월 %-d일")));
+            let end = month_day(end);
+            title.push_str(&trf!(" ({end}까지)", " (until {end})"));
         }
         let exchange = v.text("exchange");
         Some(Filing {
@@ -339,7 +406,7 @@ pub fn notices(result: &Value, symbol: &Symbol, today: NaiveDate) -> Vec<Filing>
             title,
             kind: FilingKind::Notice,
             date: start.unwrap_or(today),
-            source: "토스증권".into(),
+            source: tr!("토스증권", "Toss Securities").into(),
             submitter: exchange.map(Into::into),
             form: None,
             url: None,
@@ -455,7 +522,7 @@ pub fn accounts(result: &Value) -> Vec<Account> {
             _ => "····".into(),
         };
         let kind = match v.text("accountType") {
-            Some("BROKERAGE") | None => "종합매매",
+            Some("BROKERAGE") | None => BROKERAGE.get(),
             Some(other) => other,
         };
         Some(Account {

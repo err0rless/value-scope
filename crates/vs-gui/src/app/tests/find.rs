@@ -827,7 +827,7 @@ fn a_wish_without_an_answer_changes_nothing() {
     const TEXT: &str = "좋은 회사";
     let unusable = "조건으로 바꿀 수 있는 내용을 찾지 못했습니다.";
     for (state, why) in [
-        (AiState::Failed(world::REFUSED.into()), world::REFUSED),
+        (AiState::Failed(world::REFUSED.into()), world::REFUSED.get()),
         (done(None, ""), unusable),
         (done(Some(Filter::default()), ""), unusable),
         (

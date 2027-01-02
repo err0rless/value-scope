@@ -3,7 +3,10 @@
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use vs_core::{Balance, Basis, Currency, Figures, Fundamentals, Origin, Symbol};
+use vs_core::{
+    Balance, Basis, Currency, Figures, Fundamentals, Origin, Phrase, Symbol, is_english, phrase,
+    tr, trf,
+};
 
 use crate::economy::Worth;
 
@@ -40,23 +43,23 @@ pub struct Statements {
     pub is_depositary: bool,
 }
 
-/// What companies outside America report in, in Korean.
+/// What companies outside America report in.
 fn currency_name(code: &str) -> &str {
     match code {
-        "EUR" => "유로",
-        "JPY" => "엔",
-        "CNY" => "위안",
-        "GBP" => "파운드",
-        "TWD" => "대만 달러",
-        "DKK" => "덴마크 크로네",
-        "SEK" => "스웨덴 크로나",
-        "CHF" => "스위스 프랑",
-        "CAD" => "캐나다 달러",
-        "BRL" => "브라질 헤알",
-        "INR" => "인도 루피",
-        "HKD" => "홍콩 달러",
-        "AUD" => "호주 달러",
-        "MXN" => "멕시코 페소",
+        "EUR" => tr!("유로", "euros"),
+        "JPY" => tr!("엔", "yen"),
+        "CNY" => tr!("위안", "yuan"),
+        "GBP" => tr!("파운드", "pounds"),
+        "TWD" => tr!("대만 달러", "Taiwan dollars"),
+        "DKK" => tr!("덴마크 크로네", "Danish kroner"),
+        "SEK" => tr!("스웨덴 크로나", "Swedish kronor"),
+        "CHF" => tr!("스위스 프랑", "Swiss francs"),
+        "CAD" => tr!("캐나다 달러", "Canadian dollars"),
+        "BRL" => tr!("브라질 헤알", "Brazilian reals"),
+        "INR" => tr!("인도 루피", "Indian rupees"),
+        "HKD" => tr!("홍콩 달러", "Hong Kong dollars"),
+        "AUD" => tr!("호주 달러", "Australian dollars"),
+        "MXN" => tr!("멕시코 페소", "Mexican pesos"),
         code => code,
     }
 }
@@ -175,9 +178,14 @@ impl Statements {
             None | Some(0 | 8) => "로",
             Some(_) => "으로",
         };
-        self.notes.push(format!(
-            "{name}{particle} 공시한 금액을 지금 환율({units}{name} = ${rate})로 바꿔 계산했습니다."
-        ));
+        self.notes.push(match is_english() {
+            true => format!(
+                "Amounts reported in {name} are converted at the current rate ({units} {code} = ${rate})."
+            ),
+            false => format!(
+                "{name}{particle} 공시한 금액을 지금 환율({units}{name} = ${rate})로 바꿔 계산했습니다."
+            ),
+        });
         self
     }
 
@@ -210,14 +218,15 @@ impl Statements {
             *count = divide(*count, shares);
         }
         match shares {
-            Some(shares) => self.notes.push(format!(
+            Some(shares) => self.notes.push(trf!(
                 "ADR 1주는 본주 {}주에 해당해 주식 수를 ADR 기준으로 바꿨습니다.",
+                "Share counts are in ADRs, each of which stands for {} ordinary shares.",
                 shares.normalize()
             )),
             None => {
                 self.history.clear();
                 self.notes.push(
-                    "ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다."
+                    tr!("ADR 1주가 본주 몇 주인지 확인하지 못해 시가총액과 PER 등은 계산하지 않았습니다.", "Market cap, P/E and the like are not calculated, as it is unknown how many ordinary shares one ADR stands for.")
                         .into(),
                 );
             }
@@ -226,7 +235,10 @@ impl Statements {
     }
 }
 
-pub const UNKNOWN_EBITDA: &str = "감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.";
+pub const UNKNOWN_EBITDA: Phrase = phrase(
+    "감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.",
+    "EBITDA is not calculated, as no depreciation was found in the filings.",
+);
 
 /// Fills in what follows from the other figures.
 pub fn derive(figures: &mut Figures) {

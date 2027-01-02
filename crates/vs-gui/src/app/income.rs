@@ -14,7 +14,8 @@ use eframe::egui::{
 };
 use vs_core::chrono::{Datelike, NaiveDate};
 use vs_core::{
-    Currency, Decimal, Link, Origin, Portfolio, Received, Source, Store, Symbol, TradeMode,
+    Currency, Decimal, Link, Origin, Phrase, Portfolio, Received, Source, Store, Symbol, TradeMode,
+    is_english, phrase, tr, trf,
 };
 
 use self::sums::{Book, Both, Expected, Span, share};
@@ -32,7 +33,7 @@ use crate::ui::widgets::{
     Choice, focus_ring, more, named_value, named_width, skeleton, words, words_width,
 };
 
-const LABEL: &str = "최근 1년 받은 배당";
+const LABEL: Phrase = phrase("최근 1년 받은 배당", "Dividends, last 12 months");
 /// Of a payment in a list.
 const LINE: f32 = 34.0;
 const SIZE: f32 = 14.5;
@@ -119,7 +120,10 @@ pub(super) fn show(
         return page::scroll(ui, "income", window, 0..3, |ui, grid| {
             page::columns(ui, grid, [2, 1], |[main, _]| {
                 way_back(main, cx);
-                let words = [LABEL, "계좌 정보를 받고 있습니다."];
+                let words = [
+                    &*LABEL,
+                    tr!("계좌 정보를 받고 있습니다.", "Loading your account."),
+                ];
                 page::waiting_behind(main, grid, page::WAY_BACK, words, 0.0);
             });
         });
@@ -178,13 +182,20 @@ pub(super) fn show(
 
 fn way_back(ui: &mut Ui, cx: &mut Cx) {
     let start = ui.cursor().min;
-    if page::way_back(ui, start, "계좌 화면으로 돌아가기", "계좌 화면으로 · Esc") {
+    if page::way_back(
+        ui,
+        start,
+        tr!("계좌 화면으로 돌아가기", "Back to account"),
+        tr!("계좌 화면으로 · Esc", "Back to account · Esc"),
+    ) {
         cx.act(Act::Go(Page::Account));
     }
 }
 
 fn name_of<'a>(store: &'a Store, symbol: Option<&'a Symbol>) -> &'a str {
-    symbol.map_or("알 수 없는 종목", |symbol| store.name(symbol))
+    symbol.map_or(tr!("알 수 없는 종목", "Unknown stock"), |symbol| {
+        store.name(symbol)
+    })
 }
 
 // --- At the top ---------------------------------------------------------------
@@ -205,23 +216,23 @@ fn hero(
     way_back(ui, cx);
     let is_paper = portfolio.mode == TradeMode::Paper && portfolio.origin == Origin::Live;
     let about = match is_paper {
-        true => "모의투자",
-        false => "계좌에 들어온 금액",
+        true => tr!("모의투자", "Paper"),
+        false => tr!("계좌에 들어온 금액", "Paid into your account"),
     };
     let mut currency = |ui: &mut Ui, place: Rect| {
         if portfolio.usd_krw.is_some() {
             let choices = [
-                Choice::new(false, "원화").named("원화로 보기"),
-                Choice::new(true, "달러").named("달러로 보기"),
+                Choice::new(false, tr!("원화", "KRW")).named(tr!("원화로 보기", "Show in KRW")),
+                Choice::new(true, tr!("달러", "USD")).named(tr!("달러로 보기", "Show in USD")),
             ];
             words(ui, "currency", (place, Align::Max), in_dollars, &choices);
         }
     };
     let around = match found {
-        Found::Waiting => page::waiting_behind(ui, grid, page::WAY_BACK, [LABEL, about], 250.0),
+        Found::Waiting => page::waiting_behind(ui, grid, page::WAY_BACK, [&*LABEL, about], 250.0),
         Found::Known(book, _) => {
             let hero = Hero {
-                label: LABEL,
+                label: &LABEL,
                 about,
                 is_sample,
                 number: sums.both(book.year),
@@ -233,9 +244,17 @@ fn hero(
             let line = page::first_line(ui, grid);
             let ends = line.left() + page::WAY_BACK..=line.right() - TAKEN;
             let free = Rect::from_x_y_ranges(ends, line.y_range());
-            let end = page::label(ui, free, LABEL, about, is_sample);
+            let end = page::label(ui, free, &LABEL, about, is_sample);
             currency(ui, line.with_min_x(end + 6.0).expand2(vec2(0.0, 8.0)));
-            return page::statement(ui, grid, "받은 배당을 알 수 없습니다.", why);
+            return page::statement(
+                ui,
+                grid,
+                tr!(
+                    "받은 배당을 알 수 없습니다.",
+                    "Dividends received are unknown"
+                ),
+                why,
+            );
         }
     };
     currency(ui, around.above);
@@ -243,8 +262,10 @@ fn hero(
     match found {
         Found::Known(book, all) if !all.is_empty() => {
             let choices = [
-                Choice::new(By::Month, "월별").named("월별로 보기"),
-                Choice::new(By::Year, "연도별").named("연도별로 보기"),
+                Choice::new(By::Month, tr!("월별", "Monthly"))
+                    .named(tr!("월별로 보기", "Show by month")),
+                Choice::new(By::Year, tr!("연도별", "Yearly"))
+                    .named(tr!("연도별로 보기", "Show by year")),
             ];
             words(ui, "by", (below, Align::Max), by, &choices);
             below.max.x -= words_width(ui, &choices) + 28.0;
@@ -263,13 +284,16 @@ fn hero(
 fn so_far(book: &Book, today: NaiveDate) -> Vec<(String, Both)> {
     let has_some = |both: &Both| both.iter().flatten().any(|sum| !sum.is_zero());
     if has_some(&book.now) || has_some(&book.before) {
-        let same = "지난해 같은 기간".to_owned();
-        return vec![("올해".to_owned(), book.now), (same, book.before)];
+        let same = tr!("지난해 같은 기간", "Same time last year").to_owned();
+        return vec![
+            (tr!("올해", "This year").to_owned(), book.now),
+            (same, book.before),
+        ];
     }
     let year = |ago: i32| {
         let year = (today.year() - ago).to_string();
         let span = book.years.iter().find(|span| span.name == year)?;
-        has_some(&span.sums).then(|| (format!("{year}년"), span.sums))
+        has_some(&span.sums).then(|| (trf!("{year}년", "{year}"), span.sums))
     };
     [1, 2].into_iter().filter_map(year).collect()
 }
@@ -317,14 +341,18 @@ fn bars_of(
         }
     };
     if all.is_empty() {
-        page::empty(ui, "아직 받은 배당이 없습니다.", None);
+        page::empty(
+            ui,
+            tr!("아직 받은 배당이 없습니다.", "No dividends received yet."),
+            None,
+        );
         return;
     }
     let size = vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let (name, spans) = match by {
-        By::Month => ("월별 받은 배당", &book.months),
-        By::Year => ("연도별 받은 배당", &book.years),
+        By::Month => (tr!("월별 받은 배당", "Dividends by month"), &book.months),
+        By::Year => (tr!("연도별 받은 배당", "Dividends by year"), &book.years),
     };
     let side = usize::from(in_dollars);
     let values = spans.iter();
@@ -350,14 +378,14 @@ fn about(store: &Store, by: By, span: Option<&Span>) -> About {
     if by == By::Year {
         return match span.is_over {
             true => About::Change,
-            false => About::Words("지금까지".into()),
+            false => About::Words(tr!("지금까지", "So far").into()),
         };
     }
     let names = span.stocks.iter().take(MOST);
     let names: Vec<&str> = names.map(|s| name_of(store, s.as_ref())).collect();
     let mut text = names.join(", ");
     if let Some(others @ 1..) = span.stocks.len().checked_sub(MOST) {
-        text += &format!(" 외 {others}");
+        text += &trf!(" 외 {others}", " +{others}");
     }
     About::Words(text)
 }
@@ -368,8 +396,17 @@ fn about(store: &Store, by: By, span: Option<&Span>) -> About {
 fn expected(ui: &mut Ui, store: &Store, grid: &Grid, sums: &Sums) {
     let portfolio = sums.portfolio;
     let top = ui.cursor().top();
-    let about = "최근 1년만큼 나온다면, 세전";
-    page::section_about(ui, "앞으로 1년 예상", about, false, |_| {});
+    let about = tr!(
+        "최근 1년만큼 나온다면, 세전",
+        "as in the last 12, before tax"
+    );
+    page::section_about(
+        ui,
+        tr!("앞으로 1년 예상", "Next 12 months"),
+        about,
+        false,
+        |_| {},
+    );
     let bottom = top + page::hero_height(grid);
     // All of it is as high as the lines beside it.
     let room = bottom - ui.cursor().top();
@@ -377,20 +414,26 @@ fn expected(ui: &mut Ui, store: &Store, grid: &Grid, sums: &Sums) {
     let all = Expected::of(store, portfolio);
     let count = all.known + all.unknown.len() + all.waiting;
     if count == 0 {
-        page::empty(ui, "가진 주식이 없습니다.", None);
+        page::empty(ui, tr!("가진 주식이 없습니다.", "No stocks held."), None);
         return ui.add_space((bottom - ui.cursor().top()).max(0.0));
     }
     whole(ui, store, sums, &all, count, high);
     for (name, part, what) in [
         (
-            "평가금액 대비",
+            tr!("평가금액 대비", "Yield on value"),
             all.value,
-            "예상 금액을 그 종목들의 지금 평가금액으로 나눈 값입니다.",
+            tr!(
+                "예상 금액을 그 종목들의 지금 평가금액으로 나눈 값입니다.",
+                "The expected amount divided by the current value of those stocks."
+            ),
         ),
         (
-            "산 금액 대비",
+            tr!("산 금액 대비", "Yield on cost"),
             all.cost,
-            "예상 금액을 그 종목들을 사는 데 쓴 금액으로 나눈 값입니다.",
+            tr!(
+                "예상 금액을 그 종목들을 사는 데 쓴 금액으로 나눈 값입니다.",
+                "The expected amount divided by what you paid for those stocks."
+            ),
         ),
     ] {
         if all.known == 0 && all.waiting > 0 {
@@ -412,9 +455,15 @@ fn whole(ui: &mut Ui, store: &Store, sums: &Sums, all: &Expected, count: usize, 
     let size = vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let name = match (all.waiting, all.unknown.len()) {
-        (0, 0) => format!("보유 종목 {count}개"),
-        (0, _) => format!("{count}개 중 {}개 종목", all.known),
-        (waiting, _) => format!("{count}개 중 {}개 확인", count - waiting),
+        (0, 0) => trf!("보유 종목 {count}개", "{count} holdings"),
+        (0, _) => {
+            let known = all.known;
+            trf!("{count}개 중 {known}개 종목", "{known} of {count} stocks")
+        }
+        (waiting, _) => {
+            let known = count - waiting;
+            trf!("{count}개 중 {known}개 확인", "{known} of {count} checked")
+        }
     };
     let value: Option<Faces<String>> = (all.known > 0).then(|| {
         let write = |currency| worth(sums.portfolio, all.sum, currency, own::sum);
@@ -426,20 +475,32 @@ fn whole(ui: &mut Ui, store: &Store, sums: &Sums, all: &Expected, count: usize, 
         .map(|symbol| store.name(symbol))
         .collect();
     let info = || {
-        let value = value.as_ref().map_or("알 수 없음", |value| value.front());
+        let value = value
+            .as_ref()
+            .map_or(tr!("알 수 없음", "unknown"), |value| value.front());
         WidgetInfo::labeled(
             WidgetType::Label,
             true,
-            format!("1년 예상 배당, {name} {value}"),
+            trf!(
+                "1년 예상 배당, {name} {value}",
+                "Expected dividends in a year, {name} {value}"
+            ),
         )
     };
     let response = figures::place(ui, "expected", rect, figures::read(), info);
     menus::explain_beside(&response, |ui| {
-        let what = "지금 가진 수량에 최근 1년의 주당 배당을 곱해 더했습니다. 회사가 배당을 바꾸면 \
-                    달라지고, 원화로 보면 환율에 따라서도 달라집니다.";
+        let what = tr!(
+            "지금 가진 수량에 최근 1년의 주당 배당을 곱해 더했습니다. 회사가 배당을 바꾸면 \
+                    달라지고, 원화로 보면 환율에 따라서도 달라집니다.",
+            "The sum of the shares you hold now times the dividends per share of the last 12 months. It changes when a company changes its dividend and, in KRW, with the exchange rate."
+        );
         text::paragraph(ui, what, SMALL, theme::text());
         if !names.is_empty() {
-            let words = format!("배당을 알 수 없어 뺀 종목: {}", names.join(", "));
+            let words = trf!(
+                "배당을 알 수 없어 뺀 종목: {}",
+                "Left out, as their dividends are unknown: {}",
+                names.join(", ")
+            );
             text::paragraph(ui, &words, 13.0, theme::muted());
         }
     });
@@ -474,9 +535,14 @@ fn latest(
     let count = |top: f32| (((top + height) - (top + 30.0)) / LINE).floor() as usize;
     match found {
         Found::Known(book, all) if !all.is_empty() => {
-            page::section(ui, "받은 내역", |ui| {
+            page::section(ui, tr!("받은 내역", "Payments"), |ui| {
                 if has_way {
-                    is_wanted = more(ui, "모두 보기", "받은 내역 모두 보기").clicked();
+                    is_wanted = more(
+                        ui,
+                        tr!("모두 보기", "See all"),
+                        tr!("받은 내역 모두 보기", "See all payments"),
+                    )
+                    .clicked();
                 }
             });
             for (i, (r, both)) in all.iter().zip(&book.each).take(count(top)).enumerate() {
@@ -484,7 +550,7 @@ fn latest(
             }
         }
         Found::Waiting => {
-            page::section(ui, "받은 내역", |_| {});
+            page::section(ui, tr!("받은 내역", "Payments"), |_| {});
             for i in 0..count(top) {
                 let size = vec2(ui.available_width(), LINE);
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -501,7 +567,8 @@ fn latest(
 
 /// The day, whose it was and how much.
 fn latest_row(ui: &mut Ui, cx: &mut Cx, sums: &Sums, i: usize, r: &Received, both: Both) {
-    const DAY: f32 = 88.0;
+    // Hyphens are wider than dots.
+    let before_name = if is_english() { 98.0 } else { 88.0 };
     let name = name_of(cx.store, r.symbol.as_ref());
     let sum = sums.of(r.currency, r.net, both[0]);
     let day = format::short_day(r.day);
@@ -512,7 +579,7 @@ fn latest_row(ui: &mut Ui, cx: &mut Cx, sums: &Sums, i: usize, r: &Received, bot
         let at = rect.left_center();
         text::paint_number(ui, at, left, &day, theme::regular(SIZE), theme::muted());
         let size = (theme::semibold as fn(f32) -> FontId, SIZE);
-        let start = at + vec2(DAY, 0.0);
+        let start = at + vec2(before_name, 0.0);
         let room = rect.right() - start.x;
         let end = paint(
             ui,

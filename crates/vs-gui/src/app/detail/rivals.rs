@@ -6,7 +6,10 @@ use eframe::egui::{
     WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::screen::{self, Row};
-use vs_core::{Country, Decimal, Link, Metric, Origin, ScreenState, Source, Store, Symbol};
+use vs_core::{
+    Country, Decimal, Link, Metric, Origin, Phrase, ScreenState, Source, Store, Symbol, is_english,
+    phrase, tr, trf,
+};
 
 use super::find::{Entry, Turn};
 use super::peers::{self, Group, Peers, Standing};
@@ -50,19 +53,19 @@ impl State {
 
     /// All that stands here, for who looks for something of it.
     pub fn entries(&self) -> Vec<Entry> {
-        let start = Entry::start(TITLE, spot::name(("label", TITLE)));
+        let start = Entry::start(TITLE.get(), spot::name(("label", TITLE.get())));
         let group = self.peers.groups().get(self.at());
         let standings = group.into_iter().flat_map(|group| &group.standings);
         let lines = standings.map(|s| {
             let id = spot::name(("standing", s.metric));
             let rank = s.own.map(|own| own.rank());
-            Entry::line(s.metric.name(), TITLE, rank, id).after(Turn::Metric(s.metric))
+            Entry::line(s.metric.name(), TITLE.get(), rank, id).after(Turn::Metric(s.metric))
         });
         [start].into_iter().chain(lines).collect()
     }
 }
 
-const TITLE: &str = "같은 업종과 비교";
+const TITLE: Phrase = phrase("같은 업종과 비교", "Industry comparison");
 /// Of a line of the table, and of the small words in it.
 const ROW: f32 = 40.0;
 const SMALL: f32 = 13.0;
@@ -111,24 +114,39 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, grid: &Grid, state: &mut State, symbol: &S
 /// Returns which one was chosen.
 fn head(ui: &mut Ui, groups: &[Group], at: usize, is_sample: bool) -> Option<usize> {
     let mut wanted = None;
-    page::section_about(ui, TITLE, "최근 1년 실적", is_sample, |ui| {
-        let group = &groups[at];
-        let count = format!("{}곳", group.count);
-        if groups.len() == 1 {
-            business(ui, &group.name, &count, false);
-            return;
-        }
-        let button = business(ui, &group.name, &count, true);
-        menus::menu(&button, "업종", RectAlign::BOTTOM_END, |ui| {
-            for (i, group) in groups.iter().enumerate() {
-                let note = format!("{}곳", group.count);
-                if menus::choice(ui, &group.name, &note, i == at).clicked() && i != at {
-                    wanted = Some(i);
-                }
+    page::section_about(
+        ui,
+        &TITLE,
+        tr!("최근 1년 실적", "Last 12 months' results"),
+        is_sample,
+        |ui| {
+            let group = &groups[at];
+            let count = companies(group.count);
+            if groups.len() == 1 {
+                business(ui, &group.name, &count, false);
+                return;
             }
-        });
-    });
+            let button = business(ui, &group.name, &count, true);
+            menus::menu(
+                &button,
+                tr!("업종", "Industry"),
+                RectAlign::BOTTOM_END,
+                |ui| {
+                    for (i, group) in groups.iter().enumerate() {
+                        let note = companies(group.count);
+                        if menus::choice(ui, &group.name, &note, i == at).clicked() && i != at {
+                            wanted = Some(i);
+                        }
+                    }
+                },
+            );
+        },
+    );
     wanted
+}
+
+fn companies(count: usize) -> String {
+    trf!("{count}곳", "{count} companies")
 }
 
 /// The name of a line of business and how many companies it has. With a sign if it opens the
@@ -154,7 +172,10 @@ fn business(ui: &mut Ui, name: &str, count: &str, has_others: bool) -> Response 
         true => WidgetInfo::labeled(
             WidgetType::Button,
             true,
-            format!("업종 고르기, 지금 {spoken}"),
+            trf!(
+                "업종 고르기, 지금 {spoken}",
+                "Choose an industry, now {spoken}"
+            ),
         ),
         false => WidgetInfo::labeled(WidgetType::Label, true, &spoken),
     });
@@ -179,6 +200,9 @@ fn business(ui: &mut Ui, name: &str, count: &str, has_others: bool) -> Response 
     whole_on_hover(response, is_cut, name)
 }
 
+/// How much longer names in English are.
+const LONGER: f32 = 22.0;
+
 /// The places of the columns, from the left end of a row.
 struct Columns {
     /// Where the values of the stock end.
@@ -194,9 +218,10 @@ impl Columns {
     fn of(width: f32) -> Self {
         // Longer lines would only be harder to follow.
         let end = width.min(820.0);
+        let more = if is_english() { LONGER } else { 0.0 };
         Self {
-            own: 188.0,
-            line: [214.0, end - 236.0],
+            own: 188.0 + more,
+            line: [214.0 + more, end - 236.0],
             middle: end - 148.0,
             end,
         }
@@ -245,8 +270,8 @@ fn heading(ui: &mut Ui, columns: &Columns, is_low: bool, has_names: bool) {
     let size = vec2(ui.available_width(), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let title = match is_low {
-        true => "보통 낮을수록 좋게 봅니다",
-        false => "보통 높을수록 좋게 봅니다",
+        true => tr!("보통 낮을수록 좋게 봅니다", "Lower is usually better"),
+        false => tr!("보통 높을수록 좋게 봅니다", "Higher is usually better"),
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
     let y = rect.center().y;
@@ -262,7 +287,10 @@ fn heading(ui: &mut Ui, columns: &Columns, is_low: bool, has_names: bool) {
     if !has_names {
         return;
     }
-    for (x, name) in [(columns.own, "이 회사"), (columns.middle, "업종 중간")] {
+    for (x, name) in [
+        (columns.own, tr!("이 회사", "Company")),
+        (columns.middle, tr!("업종 중간", "Median")),
+    ] {
         let at = pos2(rect.left() + x, y);
         text::paint(ui, at, Align2::RIGHT_CENTER, name, font(), theme::muted());
     }
@@ -272,40 +300,46 @@ fn heading(ui: &mut Ui, columns: &Columns, is_low: bool, has_names: bool) {
 fn row(ui: &mut Ui, group: &Group, s: &Standing, columns: &Columns, is_chosen: bool) -> bool {
     let own = match s.own {
         Some(own) => write(s.metric, own.value),
-        None if s.metric == Metric::Per && is_own_loss(group) => "적자".into(),
+        None if s.metric == Metric::Per && is_own_loss(group) => tr!("적자", "Loss").into(),
         None => format::UNKNOWN.into(),
     };
     let middle = write(s.metric, s.middle);
     // Where some of them don't tell it, there are fewer to compare with.
     let rank = s.own.map(|own| match s.count == group.count {
         true => own.rank(),
-        false => format!("{}곳 중 {}", s.count, own.rank()),
+        false => trf!(
+            "{count}곳 중 {rank}",
+            "{rank} of {count}",
+            count = s.count,
+            rank = own.rank()
+        ),
     });
     let spoken = {
         let own = match own.as_str() {
-            format::UNKNOWN => "알 수 없음",
+            format::UNKNOWN => tr!("알 수 없음", "unknown"),
             own => own,
         };
         let rank = rank
             .as_deref()
             .map_or(String::new(), |rank| format!(", {rank}"));
-        format!("{} {own}{rank}, 업종 중간 {middle}", s.metric.name())
+        trf!(
+            "{} {own}{rank}, 업종 중간 {middle}",
+            "{} {own}{rank}, industry median {middle}",
+            s.metric.name()
+        )
     };
     let id = ("standing", s.metric);
     let response = page::choice_row(ui, id, ROW, &spoken, is_chosen, |ui, rect, on| {
         let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
         let y = rect.center().y;
         let x = |x: f32| rect.left() + x;
-        text::paint_choice(ui, rect.left_center(), 110.0, s.metric.name(), 15.0, on);
-        let font = theme::semibold(15.5);
-        text::paint_number(
-            ui,
-            pos2(x(columns.own), y),
-            right,
-            &own,
-            font,
-            color_of(&own),
-        );
+        let room = if is_english() { 110.0 + LONGER } else { 110.0 };
+        let name = s.metric.name();
+        let (name, _) = text::paint_choice(ui, rect.left_center(), room, name, 15.0, on);
+        let at = pos2(x(columns.own), y);
+        let room = at.x - name.right() - 8.0;
+        let galley = text::fitted_number(ui, &own, theme::semibold, 15.5, 10.0, room);
+        text::put(ui.painter(), at, right, galley, color_of(&own));
         let [start, end] = columns.line.map(x);
         let line = Rect::from_x_y_ranges(start..=end, y - 1.5..=y + 1.5);
         let place = s.own.map(|own| {
@@ -324,7 +358,9 @@ fn row(ui: &mut Ui, group: &Group, s: &Standing, columns: &Columns, is_chosen: b
         );
         if let Some(rank) = &rank {
             let at = pos2(x(columns.middle) + 24.0, y);
-            text::paint_number(ui, at, left, rank, theme::regular(14.0), theme::text());
+            let room = rect.right() - at.x;
+            let galley = text::fitted_number(ui, rank, theme::regular, 14.0, 11.0, room);
+            text::put(ui.painter(), at, left, galley, theme::text());
         }
     });
     response.clicked()
@@ -362,16 +398,23 @@ fn write(metric: Metric, value: f64) -> String {
 
 /// What the comparison is made from, and how much of it is still missing.
 fn below(ui: &mut Ui, store: &Store, group: &Group) {
-    let mut words = "모든 회사의 최근 1년 실적을 같은 방법으로 계산한 값입니다.".to_owned();
+    let mut words = tr!(
+        "모든 회사의 최근 1년 실적을 같은 방법으로 계산한 값입니다.",
+        "All companies are calculated in the same way from their results of the last 12 months."
+    )
+    .to_owned();
     if group.all > group.count {
-        words += &format!(
+        words += &trf!(
             " 이 업종의 {}종목 가운데 실적을 아는 {}곳을 견줍니다.",
-            group.all, group.count
+            " Of the {} stocks in this industry, the {} with known results are compared.",
+            group.all,
+            group.count
         );
     }
     if let ScreenState::Loading(share) = &store.screening.state {
-        words += &format!(
+        words += &trf!(
             " 다른 회사의 실적을 더 모으고 있습니다({}).",
+            " Results of more companies are still being collected ({}).",
             percent(*share)
         );
     }
@@ -420,7 +463,13 @@ impl Scale {
 fn near(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, group: &Group, standing: &Standing) {
     const HEIGHT: f32 = 46.0;
     let metric = standing.metric;
-    page::section_about(ui, metric.name(), "규모가 비슷한 회사", false, |_| {});
+    page::section_about(
+        ui,
+        metric.name(),
+        tr!("규모가 비슷한 회사", "Companies of similar size"),
+        false,
+        |_| {},
+    );
     text::paragraph(ui, metric.about(), 13.5, theme::muted());
     ui.add_space(12.0);
     let values = group.near.iter().filter_map(|row| row.values.get(metric));
@@ -430,11 +479,11 @@ fn near(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, group: &Group, standing: &Sta
         let value = rival.values.get(metric);
         let text = match value {
             Some(value) => write(metric, value),
-            None if metric == Metric::Per && peers::is_loss(rival) => "적자".into(),
+            None if metric == Metric::Per && peers::is_loss(rival) => tr!("적자", "Loss").into(),
             None => format::UNKNOWN.into(),
         };
         let spoken = match text.as_str() {
-            format::UNKNOWN => "알 수 없음",
+            format::UNKNOWN => tr!("알 수 없음", "unknown"),
             text => text,
         };
         let name = format!("{} {spoken}", rival.name);
@@ -449,7 +498,7 @@ fn near(ui: &mut Ui, cx: &mut Cx, symbol: &Symbol, group: &Group, standing: &Sta
             continue;
         }
         let id = ("near", &rival.symbol);
-        let name = format!("{name}, 종목 화면 열기");
+        let name = trf!("{name}, 종목 화면 열기", "{name}, open stock page");
         if page::row(ui, id, HEIGHT, &name, |ui, rect, _| paint(ui, rect)).clicked() {
             cx.act(Act::Open(rival.symbol.clone()));
         }
@@ -531,7 +580,7 @@ fn tick(painter: &Painter, track: Rect, share: f32) {
 fn legend(ui: &mut Ui, middle: &str) {
     let size = vec2(ui.available_width(), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let words = format!("업종 중간 {middle}");
+    let words = trf!("업종 중간 {middle}", "Industry median {middle}");
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &words));
     let at = rect.left_center() + vec2(1.0, 2.0);
     let tick = Rect::from_center_size(at, vec2(1.5, 13.0));
@@ -545,17 +594,31 @@ fn legend(ui: &mut Ui, middle: &str) {
 
 /// What is still on its way, or why nothing is.
 fn missing(ui: &mut Ui, grid: &Grid, store: &Store, symbol: &Symbol) {
-    page::section(ui, TITLE, |_| {});
+    page::section(ui, &TITLE, |_| {});
     let is_connecting = store.link(Source::Toss) == &Link::Connecting;
     let businesses = store.sectors.get(symbol);
     if businesses.is_none_or(Vec::is_empty) {
         if is_cut_off(store) {
-            let why = "토스증권에 연결하지 못해 어느 업종인지 알 수 없습니다.";
+            let why = tr!(
+                "토스증권에 연결하지 못해 어느 업종인지 알 수 없습니다.",
+                "Not connected to Toss Securities, so the industry is unknown."
+            );
             page::empty(ui, why, None);
         } else if businesses.is_none() || is_connecting {
-            waiting(ui, grid, "어느 업종인지 찾고 있습니다.");
+            waiting(
+                ui,
+                grid,
+                tr!("어느 업종인지 찾고 있습니다.", "Looking up the industry."),
+            );
         } else {
-            page::empty(ui, "토스증권에 이 종목의 업종 정보가 없습니다.", None);
+            page::empty(
+                ui,
+                tr!(
+                    "토스증권에 이 종목의 업종 정보가 없습니다.",
+                    "Toss Securities has no industry for this stock."
+                ),
+                None,
+            );
         }
         return;
     }
@@ -563,21 +626,34 @@ fn missing(ui: &mut Ui, grid: &Grid, store: &Store, symbol: &Symbol) {
     match &screening.state {
         ScreenState::Failed(why) => page::note(ui, why, Note::Problem),
         ScreenState::Idle if is_cut_off(store) => {
-            let why = "토스증권에 연결하지 못해 다른 회사의 실적을 모으지 못했습니다.";
+            let why = tr!(
+                "토스증권에 연결하지 못해 다른 회사의 실적을 모으지 못했습니다.",
+                "Not connected to Toss Securities, so the results of other companies couldn't be collected."
+            );
             page::empty(ui, why, None);
         }
-        ScreenState::Idle => waiting(ui, grid, "같은 업종 회사의 실적을 모으고 있습니다."),
+        ScreenState::Idle => waiting(
+            ui,
+            grid,
+            tr!(
+                "같은 업종 회사의 실적을 모으고 있습니다.",
+                "Collecting the results of companies in this industry."
+            ),
+        ),
         ScreenState::Loading(share) => {
-            let words = format!(
+            let words = trf!(
                 "같은 업종 회사의 실적을 모으고 있습니다. 처음에는 1분쯤 걸립니다. {}",
+                "Collecting the results of companies in this industry. The first time takes about a minute. {}",
                 percent(*share)
             );
             waiting(ui, grid, &words);
         }
         ScreenState::Ready => {
             let least = peers::FEWEST;
-            let words =
-                format!("실적을 아는 같은 업종 회사가 {least}곳보다 적어 견줄 수 없습니다.");
+            let words = trf!(
+                "실적을 아는 같은 업종 회사가 {least}곳보다 적어 견줄 수 없습니다.",
+                "Fewer than {least} companies in this industry have known results, so there is nothing to compare with."
+            );
             page::empty(ui, &words, None);
             for note in about(&screening.notes, symbol.country()) {
                 ui.add_space(10.0);
@@ -590,8 +666,8 @@ fn missing(ui: &mut Ui, grid: &Grid, store: &Store, symbol: &Symbol) {
 /// Those that may be the reason. They are about the companies of one country.
 fn about(notes: &[String], country: Country) -> impl Iterator<Item = &String> {
     let other = match country {
-        Country::Kr => ["미국", "SEC"],
-        Country::Us => ["국내", "DART"],
+        Country::Kr => [tr!("미국", "US "), "SEC"],
+        Country::Us => [tr!("국내", "Korea"), "DART"],
     };
     let is_other = move |note: &String| other.iter().any(|word| note.contains(word));
     notes.iter().filter(move |note| !is_other(note))

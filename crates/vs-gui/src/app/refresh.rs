@@ -2,7 +2,7 @@
 //! the present moment, and its arrow turns until there is an answer, wherever it was asked for.
 
 use eframe::egui::{Context, Ui};
-use vs_core::{Origin, Store, Time};
+use vs_core::{Origin, Store, Time, tr};
 
 use super::{Act, Cx, is_cut_off};
 use crate::ui::motion;
@@ -41,7 +41,7 @@ impl Refresh {
 pub(super) fn button(ui: &mut Ui, cx: &mut Cx, refresh: Option<&Refresh>) {
     let waits = refresh.is_some_and(|refresh| refresh.is_open(ui.ctx(), cx.store));
     let turn = motion::spin(ui.ctx(), ui.id().with("turn"), waits);
-    if refresh_button(ui, "새로 고침 (F5)", turn).clicked() {
+    if refresh_button(ui, tr!("새로 고침 (F5)", "Refresh (F5)"), turn).clicked() {
         cx.act(Act::Refresh);
     }
 }

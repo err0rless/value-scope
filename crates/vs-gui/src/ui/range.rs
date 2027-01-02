@@ -5,7 +5,7 @@ use eframe::egui::{
     Context, CornerRadius, CursorIcon, Id, Pos2, Rangef, Rect, Sense, Ui, Vec2, WidgetInfo, lerp,
     pos2, vec2,
 };
-use vs_core::Range;
+use vs_core::{Range, tr};
 
 use super::motion::{self, Spring};
 use super::widgets::{arrows, focus_ring, knob};
@@ -63,8 +63,8 @@ impl End {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Least => "최소",
-            Self::Most => "최대",
+            Self::Least => tr!("최소", "minimum"),
+            Self::Most => tr!("최대", "maximum"),
         }
     }
 
@@ -179,7 +179,9 @@ impl Slider<'_> {
             }
             knob.widget_info(|| {
                 let value = end.of(&range);
-                let text = value.map_or("제한 없음".into(), |value| (self.write)(value));
+                let text = value.map_or(tr!("제한 없음", "no limit").into(), |value| {
+                    (self.write)(value)
+                });
                 let name = format!("{} {} {text}", self.name, end.name());
                 WidgetInfo::slider(true, value.unwrap_or_default(), name)
             });

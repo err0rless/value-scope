@@ -8,8 +8,8 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use vs_core::{
     Country, Currency, Event, Limits, Link, Money, Order, OrderDraft, OrderPrice, OrderSize,
-    OrderState, Origin, Portfolio, RuleDraft, Side, Symbol, Ticket, TicketId, Time, TradeMode,
-    sample,
+    OrderState, Origin, Phrase, Portfolio, RuleDraft, Side, Symbol, Ticket, TicketId, Time,
+    TradeMode, phrase, sample, tr, trf,
 };
 
 use super::look::{Look, Purpose, held};
@@ -23,9 +23,9 @@ use crate::failure::Failure;
 use crate::journal::{Entry, Fate, What};
 use crate::limiter::Group;
 use crate::paper::Fill;
-use crate::wire::{self, Fields, Place, Placed, grouped, money, side_name, side_word};
+use crate::wire::{self, Fields, Place, Placed, money, shares, side_name, side_word};
 
-const NOT_SENT: &str = "주문을 보내지 않음";
+const NOT_SENT: Phrase = phrase("주문을 보내지 않음", "Order not sent");
 /// Orders of the last days are shown as well.
 const DAYS: u64 = 7;
 /// Further back an order isn't looked for.
@@ -124,14 +124,18 @@ pub fn new_key() -> String {
 fn describe(name: &str, draft: &OrderDraft) -> String {
     let currency = draft.symbol.country().currency();
     let size = match draft.size {
-        OrderSize::Shares(shares) => format!("{}주", grouped(shares)),
-        OrderSize::Amount(amount) => format!("{}어치", money(amount, currency)),
+        OrderSize::Shares(count) => shares(count),
+        OrderSize::Amount(amount) => trf!("{}어치", "{} worth", money(amount, currency)),
     };
     let price = match draft.price {
-        OrderPrice::Limit(price) => format!("지정가 {}", money(price, currency)),
-        OrderPrice::Market => "시장가".into(),
+        OrderPrice::Limit(price) => trf!("지정가 {}", "limit {}", money(price, currency)),
+        OrderPrice::Market => tr!("시장가", "market").into(),
     };
-    format!("{name} {} {size}, {price}", side_word(draft.side))
+    trf!(
+        "{name} {} {size}, {price}",
+        "{name}, {} {size}, {price}",
+        side_word(draft.side)
+    )
 }
 
 fn drafted(order: &Placed) -> OrderDraft {
@@ -269,7 +273,7 @@ impl Core {
     fn issue(&mut self, draft: OrderDraft, look: Option<Look>) {
         let verdict = self.assess(&draft, look.as_ref());
         let listing = look.as_ref().and_then(|l| l.listing.as_ref());
-        let name = listing.map(|l| l.stock.name.clone());
+        let name = listing.map(|l| l.called().name);
         self.desk.last += 1;
         let ticket = Ticket {
             id: self.desk.last,
@@ -315,10 +319,16 @@ impl Core {
     pub(super) fn no_connection(&self) -> String {
         match &self.link {
             Some(Link::Failed(why)) => why.clone(),
-            Some(Link::Connecting | Link::Connected) => {
-                "토스증권에 연결하는 중입니다. 잠시 후 다시 시도해 주세요.".into()
-            }
-            _ => "설정에서 토스증권 키를 먼저 연결해 주세요.".into(),
+            Some(Link::Connecting | Link::Connected) => tr!(
+                "토스증권에 연결하는 중입니다. 잠시 후 다시 시도해 주세요.",
+                "Connecting to Toss Securities. Try again in a moment."
+            )
+            .into(),
+            _ => tr!(
+                "설정에서 토스증권 키를 먼저 연결해 주세요.",
+                "Connect the Toss Securities key in Settings first."
+            )
+            .into(),
         }
     }
 
@@ -430,12 +440,22 @@ impl Core {
             return Some(self.no_connection());
         }
         if self.account.is_none() {
-            return Some("주문할 수 있는 계좌가 없습니다.".into());
+            return Some(
+                tr!(
+                    "주문할 수 있는 계좌가 없습니다.",
+                    "There is no account to order with."
+                )
+                .into(),
+            );
         }
         self.journal.has_gap(self.now()).then(|| {
-            "주문 기록이 손상되어 오늘 보낸 금액을 알 수 없습니다. 다음 오전 8시부터 실거래를 \
-             다시 쓸 수 있습니다."
-                .into()
+            tr!(
+                "주문 기록이 손상되어 오늘 보낸 금액을 알 수 없습니다. 다음 오전 8시부터 실거래를 \
+             다시 쓸 수 있습니다.",
+                "The order record is damaged, so the amount spent today is unknown. Live \
+                 trading works again from the next 8:00 AM."
+            )
+            .into()
         })
     }
 
@@ -444,31 +464,46 @@ impl Core {
     pub(super) fn confirm(&mut self, id: TicketId) {
         let mut all = self.desk.held.iter();
         let Some(at) = all.position(|held| held.value.ticket.id == id) else {
-            let why = "이미 보냈거나 지난 주문 확인입니다. 주문 내역을 확인해 주세요.";
-            return self.problem(NOT_SENT, why);
+            let why = tr!(
+                "이미 보냈거나 지난 주문 확인입니다. 주문 내역을 확인해 주세요.",
+                "This order confirmation was already sent or has passed. Check the order \
+                 history."
+            );
+            return self.problem(&NOT_SENT, why);
         };
         let held = self.desk.held.remove(at);
         let age = held.age();
         let held = held.value;
         if held.era != self.desk.era {
-            let why = "확인하는 사이에 거래 모드나 계좌, 연결이 바뀌었습니다. 다시 확인해 주세요.";
-            return self.problem(NOT_SENT, why);
+            let why = tr!(
+                "확인하는 사이에 거래 모드나 계좌, 연결이 바뀌었습니다. 다시 확인해 주세요.",
+                "The trading mode, account or connection changed during the \
+                 confirmation. Check it again."
+            );
+            return self.problem(&NOT_SENT, why);
         }
         if age >= self.setup.pace.ticket {
-            let why = "주문 확인 시간이 지났습니다. 가격이 달라졌을 수 있으니 다시 확인해 주세요.";
-            return self.problem(NOT_SENT, why);
+            let why = tr!(
+                "주문 확인 시간이 지났습니다. 가격이 달라졌을 수 있으니 다시 확인해 주세요.",
+                "The time to confirm the order has passed. The price may have changed, \
+                 so check it again."
+            );
+            return self.problem(&NOT_SENT, why);
         }
         if let Some(why) = held.ticket.blocks.first() {
-            return self.problem(NOT_SENT, why);
+            return self.problem(&NOT_SENT, why);
         }
         // Prices, limits and other orders may have changed since.
         let verdict = self.assess(&held.ticket.draft, held.look.as_ref());
         if let Some(why) = verdict.blocks.first() {
-            return self.problem(NOT_SENT, why);
+            return self.problem(&NOT_SENT, why);
         }
         if verdict.is_large && !held.is_large {
-            let why = "그사이 주문 금액이 1억 원을 넘었습니다. 다시 확인해 주세요.";
-            return self.problem(NOT_SENT, why);
+            let why = tr!(
+                "그사이 주문 금액이 1억 원을 넘었습니다. 다시 확인해 주세요.",
+                "The order has meanwhile gone over ₩100 million. Check it again."
+            );
+            return self.problem(&NOT_SENT, why);
         }
         match held.ticket.mode {
             TradeMode::Paper => self.place_on_paper(&held.ticket),
@@ -480,7 +515,13 @@ impl Core {
         let now = self.now();
         let (ledger, market, stale) = self.paper_parts();
         let Some(offer) = market.offer(&ticket.draft.symbol) else {
-            return self.problem(NOT_SENT, "현재가를 확인하지 못했습니다.");
+            return self.problem(
+                &NOT_SENT,
+                tr!(
+                    "현재가를 확인하지 못했습니다.",
+                    "Couldn't check the current price."
+                ),
+            );
         };
         let (id, fill) = ledger.place(&ticket.draft, &ticket.name, None, now, &offer);
         let refusal = ledger.refusal(&id);
@@ -489,21 +530,24 @@ impl Core {
         stale.ledger = true;
         let text = describe(&ticket.name, &ticket.draft);
         match (refusal, fill) {
-            (Some(why), _) => self.problem("모의 주문이 거부됨", &why),
+            (Some(why), _) => self.problem(tr!("모의 주문이 거부됨", "Paper order rejected"), &why),
             (None, Some(fill)) => self.tell_fill(&fill),
-            (None, None) => self.done("모의 주문 접수", &text),
+            (None, None) => self.done(tr!("모의 주문 접수", "Paper order accepted"), &text),
         }
     }
 
     fn tell_fill(&self, fill: &Fill) {
-        let text = format!(
-            "{} {} {}주, 평균 {}",
-            fill.name,
+        let text = trf!(
+            "{} {} {}, 평균 {}",
+            "{}, {} {}, average price {}",
+            self.market
+                .known_name(&fill.symbol)
+                .unwrap_or_else(|| fill.name.clone()),
             side_word(fill.side),
-            grouped(fill.shares),
+            shares(fill.shares),
             money(fill.price, fill.currency)
         );
-        self.done("모의 체결", &text);
+        self.done(tr!("모의 체결", "Paper order filled"), &text);
     }
 
     fn send_order(&mut self, ticket: Ticket, verdict: &Verdict) {
@@ -511,7 +555,10 @@ impl Core {
         let (Some(client), Some(account), Some(won), Some(rate)) =
             (client, self.account, verdict.won, rate)
         else {
-            return self.problem(NOT_SENT, "잠시 후 다시 확인해 주세요.");
+            return self.problem(
+                &NOT_SENT,
+                tr!("잠시 후 다시 확인해 주세요.", "Check it again in a moment."),
+            );
         };
         let draft = ticket.draft;
         let key = new_key();
@@ -536,7 +583,7 @@ impl Core {
         };
         // Without this the order isn't sent: nobody would know of it after a crash.
         if let Err(why) = self.journal.add(entry) {
-            return self.problem(NOT_SENT, &why);
+            return self.problem(&NOT_SENT, &why);
         }
         self.stale.orders = true;
         self.dispatch(client, call, "orderId", move |core, outcome| {
@@ -568,23 +615,38 @@ impl Core {
         match outcome {
             // Everything was stopped while it was on its way.
             Outcome::Accepted(_) if entry.is_unwanted => self.cancel_unwanted(key, None),
-            Outcome::Accepted(_) => self.done("주문 접수", &text),
+            Outcome::Accepted(_) => self.done(tr!("주문 접수", "Order accepted"), &text),
             Outcome::Refused(failure) => {
-                self.problem("주문이 거부됨", &format!("{text}: {}", failure.text()));
+                self.problem(
+                    tr!("주문이 거부됨", "Order rejected"),
+                    &format!("{text}: {}", failure.text()),
+                );
             }
             Outcome::Unsent(failure) => {
-                self.problem(NOT_SENT, &format!("{text}: {}", failure.text()));
+                self.problem(&NOT_SENT, &format!("{text}: {}", failure.text()));
             }
             Outcome::Unknown => {
                 let then = match entry.is_unwanted {
-                    true => "확인되면 바로 취소합니다.",
-                    false => "확인되면 이 앱에도 표시합니다.",
+                    true => tr!(
+                        "확인되면 바로 취소합니다.",
+                        "Once that is known, it is canceled right away."
+                    ),
+                    false => tr!(
+                        "확인되면 이 앱에도 표시합니다.",
+                        "Once that is known, this app shows it as well."
+                    ),
                 };
-                let why = format!(
+                let why = trf!(
                     "{text}: 응답이 오지 않아 접수되었는지 알 수 없습니다. 같은 주문을 다시 내지 \
-                     말고 토스증권 앱에서 주문 내역을 확인해 주세요. {then}"
+                     말고 토스증권 앱에서 주문 내역을 확인해 주세요. {then}",
+                    "{text}: there was no answer, so it is unknown whether the order \
+                         was accepted. Don't place the same order again, and check the \
+                         order history in the Toss Securities app. {then}"
                 );
-                self.problem("주문 접수를 확인하지 못함", &why);
+                self.problem(
+                    tr!("주문 접수를 확인하지 못함", "Couldn't confirm the order"),
+                    &why,
+                );
             }
         }
         self.stale.orders = true;
@@ -594,7 +656,10 @@ impl Core {
     /// What messages call an order.
     pub(super) fn text_of(&self, entry: &Entry) -> String {
         let text = match entry.order() {
-            Some(draft) => describe(&entry.name, draft),
+            Some(draft) => {
+                let name = self.market.known_name(&draft.symbol);
+                describe(name.as_deref().unwrap_or(&entry.name), draft)
+            }
             None => entry.name.clone(),
         };
         text + &self.place_of(entry.account)
@@ -611,13 +676,18 @@ impl Core {
             stale.ledger = true;
             return match result {
                 Ok(()) => {}
-                Err(why) => self.problem(NOT_CANCELED, why),
+                Err(why) => self.problem(&NOT_CANCELED, why),
             };
         }
         if self.journal.get(id).is_some() {
-            let why = "접수되었는지 확인하지 못한 주문입니다. 확인되면 취소할 수 있습니다. 급하면 \
-                       토스증권 앱에서 취소해 주세요.";
-            return self.problem(NOT_CANCELED, why);
+            let why = tr!(
+                "접수되었는지 확인하지 못한 주문입니다. 확인되면 취소할 수 있습니다. 급하면 \
+                       토스증권 앱에서 취소해 주세요.",
+                "It isn't known yet whether this order was accepted. It can be canceled \
+                 once that is known. If it is urgent, cancel it in the Toss Securities \
+                 app."
+            );
+            return self.problem(&NOT_CANCELED, why);
         }
         let sent = self.journal.of(id).filter(|e| !e.is_over);
         let listed = self.real.orders.iter().find(|o| o.id == id);
@@ -627,14 +697,21 @@ impl Core {
             None => sent.is_some(),
         };
         let (true, Some(account)) = (is_open, account) else {
-            return self.problem(NOT_CANCELED, "없거나 이미 끝난 주문입니다.");
+            return self.problem(
+                &NOT_CANCELED,
+                tr!(
+                    "없거나 이미 끝난 주문입니다.",
+                    "There is no such order, or it is already over."
+                ),
+            );
         };
         let Some(client) = self.connected_client() else {
-            let why = format!(
+            let why = trf!(
                 "{} 급하면 토스증권 앱에서 취소해 주세요.",
+                "{} If it is urgent, cancel it in the Toss Securities app.",
                 self.no_connection()
             );
-            return self.problem(NOT_CANCELED, &why);
+            return self.problem(&NOT_CANCELED, &why);
         };
         self.cancel_real(client, id, account);
     }
@@ -646,7 +723,10 @@ impl Core {
             return self.go_paper();
         }
         if let Some(why) = self.no_live() {
-            self.problem("실거래를 켤 수 없음", &why);
+            self.problem(
+                tr!("실거래를 켤 수 없음", "Can't turn on live trading"),
+                &why,
+            );
         } else if self.mode != mode {
             self.mode = mode;
             self.desk.void();
@@ -665,7 +745,13 @@ impl Core {
 
     pub(super) fn set_limits(&mut self, limits: Limits) {
         if limits.per_order.is_sign_negative() || limits.per_day.is_sign_negative() {
-            self.problem("한도를 바꾸지 않음", "한도는 0원 이상으로 입력해 주세요.");
+            self.problem(
+                tr!("한도를 바꾸지 않음", "Limits not changed"),
+                tr!(
+                    "한도는 0원 이상으로 입력해 주세요.",
+                    "Enter limits of ₩0 or more."
+                ),
+            );
         } else if self.settings.limits != limits {
             self.settings.limits = limits;
             self.save_settings();
@@ -678,14 +764,25 @@ impl Core {
         let now = self.now();
         let (ledger, _, stale) = self.paper_parts();
         ledger.reset();
-        super::rules::pause_all(ledger, now, "모의투자를 초기화해 멈췄습니다.");
+        super::rules::pause_all(
+            ledger,
+            now,
+            tr!(
+                "모의투자를 초기화해 멈췄습니다.",
+                "Paused because paper trading was reset."
+            ),
+        );
         stale.orders = true;
         stale.rules = true;
         stale.paper = true;
         stale.ledger = true;
         self.done(
-            "모의투자 초기화",
-            "모의 잔고를 처음 금액으로 되돌리고 모의 규칙을 모두 멈췄습니다.",
+            tr!("모의투자 초기화", "Paper trading reset"),
+            tr!(
+                "모의 잔고를 처음 금액으로 되돌리고 모의 규칙을 모두 멈췄습니다.",
+                "The paper balance is back at its starting amount, and all paper rules \
+                 are paused."
+            ),
         );
     }
 
@@ -718,7 +815,10 @@ impl Core {
                     Err(failure) => {
                         // Everything else that is wrong shows at the connection.
                         if is_awaited && !failure.is_general() {
-                            core.problem("계좌를 새로 고치지 못함", &failure.text());
+                            core.problem(
+                                tr!("계좌를 새로 고치지 못함", "Couldn't refresh the account"),
+                                &failure.text(),
+                            );
                         }
                         core.fail(Task::Holdings, &failure);
                     }
@@ -761,7 +861,13 @@ impl Core {
                         core.stale.real = true;
                         // The holdings don't wait for it.
                         if !was_unknown {
-                            core.problem("주문 가능 금액을 불러오지 못함", &failure.text());
+                            core.problem(
+                                tr!(
+                                    "주문 가능 금액을 불러오지 못함",
+                                    "Couldn't load the buying power"
+                                ),
+                                &failure.text(),
+                            );
                         }
                     }
                     core.fail(Task::Cash, &failure);
@@ -879,13 +985,24 @@ impl Core {
             let then = match self.is_refused(&order.id) {
                 // A stop has told it before.
                 Some(true) => continue,
-                Some(false) => "계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 주세요.",
+                Some(false) => tr!(
+                    "계속 시도합니다. 급하면 토스증권 앱에서 직접 취소해 주세요.",
+                    "The app keeps trying. If it is urgent, cancel it yourself in the \
+                     Toss Securities app."
+                ),
                 None => {
-                    "주문이 그대로 남아 있습니다. 다시 취소하거나 토스증권 앱에서 확인해 주세요."
+                    tr!(
+                        "주문이 그대로 남아 있습니다. 다시 취소하거나 토스증권 앱에서 확인해 주세요.",
+                        "The order is still there. Cancel it again or check it in the \
+                         Toss Securities app."
+                    )
                 }
             };
-            let why = format!("{text}: 거래소가 취소를 받아들이지 않아 {then}");
-            self.problem(NOT_CANCELED, &why);
+            let why = trf!(
+                "{text}: 거래소가 취소를 받아들이지 않아 {then}",
+                "{text}: the exchange didn't take the cancellation. {then}"
+            );
+            self.problem(&NOT_CANCELED, &why);
         }
     }
 
@@ -913,23 +1030,51 @@ impl Core {
                 let id = first.id.clone();
                 self.journal
                     .change(&entry.key, asked, |e| e.fate = Fate::Accepted(id));
-                let mut text = format!("{text}: 접수된 것을 확인했습니다.");
+                let mut text = trf!(
+                    "{text}: 접수된 것을 확인했습니다.",
+                    "{text}: confirmed as accepted."
+                );
                 if entry.is_unwanted {
-                    text += " 전체 중지 전에 보낸 주문이라 바로 취소합니다.";
+                    text += tr!(
+                        " 전체 중지 전에 보낸 주문이라 바로 취소합니다.",
+                        " It was sent before everything was stopped, so it is canceled \
+                         right away."
+                    );
                 }
-                self.tell_found("주문", &text, count);
+                self.tell_found(tr!("주문", "order"), &text, count);
             } else if is_whole && self.is_late(&entry, asked) {
                 let (note, more) = match (is_near, is_later) {
                     (true, _) => (
-                        "토스증권에 내용이 같은 주문이 없습니다.",
-                        " 비슷한 시각에 접수된 같은 종목의 다른 주문이 있으니, 다시 주문하기 전에 \
+                        tr!(
+                            "토스증권에 내용이 같은 주문이 없습니다.",
+                            "Toss Securities has no order with the same content."
+                        ),
+                        tr!(
+                            " 비슷한 시각에 접수된 같은 종목의 다른 주문이 있으니, 다시 주문하기 전에 \
                          토스증권 앱에서 확인해 주세요.",
+                            " Another order for this stock was accepted around the same \
+                             time, so check the Toss Securities app before you order \
+                             again."
+                        ),
                     ),
                     (false, true) => (
-                        "토스증권에 접수되지 않은 것을 확인했습니다.",
-                        " 내용이 같은 주문이 그 뒤에 다른 곳에서 접수되어 그대로 두었습니다.",
+                        tr!(
+                            "토스증권에 접수되지 않은 것을 확인했습니다.",
+                            "Confirmed that Toss Securities didn't get it."
+                        ),
+                        tr!(
+                            " 내용이 같은 주문이 그 뒤에 다른 곳에서 접수되어 그대로 두었습니다.",
+                            " An order with the same content was placed elsewhere later \
+                             and was left alone."
+                        ),
                     ),
-                    (false, false) => ("토스증권에 접수되지 않은 것을 확인했습니다.", ""),
+                    (false, false) => (
+                        tr!(
+                            "토스증권에 접수되지 않은 것을 확인했습니다.",
+                            "Confirmed that Toss Securities didn't get it."
+                        ),
+                        "",
+                    ),
                 };
                 self.journal.change(&entry.key, asked, |e| {
                     if is_near {
@@ -944,8 +1089,8 @@ impl Core {
                 });
                 let text = format!("{text}: {note}{more}");
                 match is_near {
-                    true => self.problem("주문 확인", &text),
-                    false => self.inform("주문 확인", &text),
+                    true => self.problem(tr!("주문 확인", "Check the order"), &text),
+                    false => self.inform(tr!("주문 확인", "Order checked"), &text),
                 }
             }
         }
@@ -954,13 +1099,21 @@ impl Core {
     /// That something without an answer is there after all, and maybe more than once.
     pub(super) fn tell_found(&self, what: &str, text: &str, count: usize) {
         if count < 2 {
-            return self.inform(&format!("{what} 확인"), text);
+            return self.inform(&trf!("{what} 확인", "Checked the {what}"), text);
         }
-        let text = format!(
+        let text = trf!(
             "{text} 그런데 내용이 같은 {what}이 모두 {count}건입니다. 필요하지 않은 것은 취소해 \
-             주세요."
+             주세요.",
+            "{text} But there are {count} {what}s with the same content. Cancel \
+                 those you don't need."
         );
-        self.problem(&format!("같은 {what}이 여러 건 있음"), &text);
+        self.problem(
+            &trf!(
+                "같은 {what}이 여러 건 있음",
+                "Several {what}s with the same content"
+            ),
+            &text,
+        );
     }
 
     /// Whether a list from this moment has to have everything that was sent for this. Requests can
@@ -985,7 +1138,13 @@ impl Core {
                 if is_old && gone.iter().any(|g| *g == id) {
                     self.journal.change(&entry.key, asked, |e| {
                         e.is_over = true;
-                        e.note = Some("토스증권 주문 내역에 없습니다.".into());
+                        e.note = Some(
+                            tr!(
+                                "토스증권 주문 내역에 없습니다.",
+                                "It isn't in the order history of Toss Securities."
+                            )
+                            .into(),
+                        );
                     });
                 }
                 continue;
@@ -1013,23 +1172,30 @@ impl Core {
     fn tell_end(&self, entry: &Entry, order: &Placed) {
         let text = self.text_of(entry);
         let filled = match order.average_fill {
-            Some(price) => format!(
-                "{}주, 평균 {}",
-                grouped(order.filled),
+            Some(price) => trf!(
+                "{}, 평균 {}",
+                "{}, average price {}",
+                shares(order.filled),
                 money(price, order.currency)
             ),
-            None => format!("{}주", grouped(order.filled)),
+            None => shares(order.filled),
         };
         match order.state {
-            OrderState::Filled => self.done("체결", &format!("{text}: {filled}")),
+            OrderState::Filled => self.done(tr!("체결", "Filled"), &format!("{text}: {filled}")),
             OrderState::Canceled if order.filled > Decimal::ZERO => {
-                let text = format!("{text}: {filled}만 체결되고 나머지는 취소되었습니다.");
-                self.inform("일부 체결", &text);
+                let text = trf!(
+                    "{text}: {filled}만 체결되고 나머지는 취소되었습니다.",
+                    "{text}: only {filled} filled, the rest was canceled."
+                );
+                self.inform(tr!("일부 체결", "Partly filled"), &text);
             }
-            OrderState::Canceled => self.inform("주문 취소", &text),
+            OrderState::Canceled => self.inform(tr!("주문 취소", "Order canceled"), &text),
             OrderState::Rejected => {
-                let text = format!("{text}: 토스증권 앱에서 이유를 확인해 주세요.");
-                self.problem("주문이 거부됨", &text);
+                let text = trf!(
+                    "{text}: 토스증권 앱에서 이유를 확인해 주세요.",
+                    "{text}: check the reason in the Toss Securities app."
+                );
+                self.problem(tr!("주문이 거부됨", "Order rejected"), &text);
             }
             _ => {}
         }
@@ -1065,8 +1231,11 @@ impl Core {
             note: None,
         };
         if !self.journal.keep(entry) {
-            let why = "규칙이 낸 주문을 기록하지 못했습니다. 디스크 공간을 확인해 주세요.";
-            self.problem("저장하지 못함", why);
+            let why = tr!(
+                "규칙이 낸 주문을 기록하지 못했습니다. 디스크 공간을 확인해 주세요.",
+                "Couldn't record an order that a rule made. Check the disk space."
+            );
+            self.problem(tr!("저장하지 못함", "Couldn't save"), why);
         }
         self.hurry_for(account, &[Task::Orders, Task::Holdings, Task::Cash]);
     }
@@ -1094,13 +1263,23 @@ impl Core {
                     (id, OrderState::Canceling, None)
                 }
                 Fate::Accepted(id) if self.account.is_none() => {
-                    let note = "연결되면 지금 상태를 확인합니다.";
+                    let note = tr!(
+                        "연결되면 지금 상태를 확인합니다.",
+                        "Its state will be checked once connected."
+                    );
                     (id, OrderState::Pending, Some(note))
                 }
                 Fate::Accepted(id) => (id, OrderState::Pending, None),
-                Fate::Sending => (&entry.key, OrderState::Pending, Some("접수하는 중")),
+                Fate::Sending => (
+                    &entry.key,
+                    OrderState::Pending,
+                    Some(tr!("접수하는 중", "Being sent")),
+                ),
                 Fate::Unknown => {
-                    let note = "접수되었는지 확인하고 있습니다. 다시 주문하지 마세요.";
+                    let note = tr!(
+                        "접수되었는지 확인하고 있습니다. 다시 주문하지 마세요.",
+                        "Checking whether it was accepted. Don't order again."
+                    );
                     (&entry.key, OrderState::Unknown, Some(note))
                 }
                 Fate::Refused | Fate::Unsent if entry.at < today => continue,
@@ -1124,6 +1303,11 @@ impl Core {
             });
         }
         all.extend(self.ledger().orders.iter().cloned());
+        for order in &mut all {
+            if let Some(name) = self.market.known_name(&order.symbol) {
+                order.name = name;
+            }
+        }
         all.sort_by_key(|o| std::cmp::Reverse(o.at));
         let mut count = 0;
         all.retain(|o| {
@@ -1155,7 +1339,7 @@ impl Core {
             rule: entry.and_then(|e| e.rule.clone()),
             note: match entry {
                 Some(entry) => entry.note.clone(),
-                None => Some("다른 곳에서 낸 주문".into()),
+                None => Some(tr!("다른 곳에서 낸 주문", "Ordered elsewhere").into()),
             },
         }
     }
@@ -1166,13 +1350,25 @@ impl Core {
             false => Origin::Live,
         };
         let quotes = &self.market.quotes;
-        self.ledger().portfolio(quotes, self.usd_krw(), origin)
+        let portfolio = self.ledger().portfolio(quotes, self.usd_krw(), origin);
+        self.named(portfolio)
     }
 
     pub(super) fn real_portfolio(&self) -> Option<Portfolio> {
         let (holdings, at) = self.real.holdings.as_ref()?;
         let cash = self.real.cash?;
-        Some(wire::portfolio(holdings, cash, self.usd_krw(), *at))
+        let portfolio = wire::portfolio(holdings, cash, self.usd_krw(), *at);
+        Some(self.named(portfolio))
+    }
+
+    /// The list of the broker only has Korean names, and the one on paper those of its time.
+    fn named(&self, mut portfolio: Portfolio) -> Portfolio {
+        for holding in &mut portfolio.holdings {
+            if let Some(name) = self.market.known_name(&holding.symbol) {
+                holding.name = name;
+            }
+        }
+        portfolio
     }
 
     /// What a new price means for everything on paper.

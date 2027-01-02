@@ -111,7 +111,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - Long lists lay out only the rows near the window.
 - The wheel turns the page from everywhere in the window, also from its edges, the bars and the order panel. Scroll bars are only there while something moves and under the pointer.
 
-Numbers have digits of the same width and Korean units (`3,251억`, `$3.45조`). A loss is not an unknown number.
+Numbers have digits of the same width and the units of the language: `3,251억`, `$3.45조`, or `₩325B`, `$3.45T`. English words are wider, so what has a fixed width is measured in both languages. A loss is not an unknown number.
 
 Messages drop out of the upper edge and leave by themselves. Problems and long ones stay longer, and their time only runs while the window is in use. One about an answer leaves as soon as the answer is read.
 
@@ -268,4 +268,4 @@ VS_SHOTS=$PWD/shots VS_SCRIPT='page 종목; move 400 330; rest; shot chart' \
   cargo test -p vs-gui --lib -- --ignored --exact app::tests::pictures::pictures
 ```
 
-`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`), `VS_HIDDEN` (`1`), `VS_TRADES` (`0` for the app [without trading](trading-safety.md#trading-is-off-for-now)) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest and keeps hidden amounts to itself. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls, and `time_to_find_stocks` the same among as many stocks as there really are, also while a limit moves; run them with `--release`.
+`VS_SIZE` (`1360x860`), `VS_SCALE` (`1.5`), `VS_APPEARANCE` (`light`, `dark`), `VS_LANGUAGE` (`english`), `VS_HIDDEN` (`1`), `VS_TRADES` (`0` for the app [without trading](trading-safety.md#trading-is-off-for-now)) and `VS_WORLD` (`sample`, `empty`, `extreme`, `live`, `broken`) choose the window and the data. The commands are in `src/app/tests/script.rs`, and those that draw in `pictures.rs` next to it. Add a new state to the tour in `tour.rs`: then its contrast is measured, and it is checked that it comes to rest and keeps hidden amounts to itself. `everything` draws every stop of the tour, in the least window and without a script. Two versions of these pictures tell what a change has done to the screen. `time_for_a_frame` measures the processor time of every page at rest and while it scrolls, and `time_to_find_stocks` the same among as many stocks as there really are, also while a limit moves; run them with `--release`.

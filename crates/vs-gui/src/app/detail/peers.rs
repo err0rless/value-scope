@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vs_core::screen::Row;
-use vs_core::{Business, Country, Metric, Symbol};
+use vs_core::{Business, Country, Metric, Phrase, Symbol, is_english, phrase, tr};
 
 use super::findings::{and, with};
 use crate::ui::widgets::Trend;
@@ -63,14 +63,31 @@ impl Own {
     /// Counted from the nearer end: `가장 높음`, `3번째로 낮음`.
     pub fn rank(&self) -> String {
         let (before, word) = match self.lower < self.higher {
-            true => (self.lower, "낮음"),
-            false => (self.higher, "높음"),
+            true => (self.lower, tr!("낮음", "lowest")),
+            false => (self.higher, tr!("높음", "highest")),
         };
         match before {
+            0 if is_english() => match self.lower < self.higher {
+                true => "Lowest".into(),
+                false => "Highest".into(),
+            },
+            before if is_english() => format!("{} {word}", ordinal(before + 1)),
             0 => format!("가장 {word}"),
             before => format!("{}번째로 {word}", before + 1),
         }
     }
+}
+
+/// `1st`, `22nd`, `113th`.
+fn ordinal(number: usize) -> String {
+    let end = match (number % 100, number % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{number}{end}")
 }
 
 /// A line of business with enough companies to compare.
@@ -97,32 +114,45 @@ impl Group {
     /// How the stock compares with the middle of them, in one sentence. Of each subject the first
     /// figure counts that is known. `None` if there is none at all.
     pub fn words(&self) -> Option<String> {
-        const SUBJECTS: [&[(Metric, &str)]; 3] = [
+        const SUBJECTS: [&[(Metric, Phrase)]; 3] = [
             &[
-                (Metric::OperatingMargin, "이익률"),
-                (Metric::Roe, "자본으로 버는 이익"),
+                (Metric::OperatingMargin, phrase("이익률", "margin")),
+                (
+                    Metric::Roe,
+                    phrase("자본으로 버는 이익", "return on equity"),
+                ),
             ],
-            &[(Metric::RevenueGrowth, "매출 성장률")],
+            &[(
+                Metric::RevenueGrowth,
+                phrase("매출 성장률", "revenue growth"),
+            )],
             &[
-                (Metric::Per, "이익에 견준 주가"),
-                (Metric::Pbr, "순자산에 견준 주가"),
+                (Metric::Per, phrase("이익에 견준 주가", "price to earnings")),
+                (
+                    Metric::Pbr,
+                    phrase("순자산에 견준 주가", "price to book value"),
+                ),
             ],
         ];
         let level = |metric| Some(self.standing(metric)?.own?.level());
         let known = SUBJECTS.iter().filter_map(|all| {
             let mut all = all.iter();
-            all.find_map(|(metric, name)| Some((*name, level(*metric)?)))
+            all.find_map(|(metric, name)| Some((name.get(), level(*metric)?)))
         });
         // What has the same answer needs it only once. A name that stood before the price would
         // read as a part of what that is measured against.
         let mut parts: Vec<(Trend, Vec<&str>)> = Vec::new();
         for (name, level) in known {
             match parts.iter_mut().find(|(other, _)| *other == level) {
+                Some((_, names)) if is_english() => names.push(name),
                 Some((_, names)) => names.insert(0, name),
                 None => parts.push((level, vec![name])),
             }
         }
         let last = parts.len().checked_sub(1)?;
+        if is_english() {
+            return Some(words_in_english(&parts));
+        }
         let parts = parts.iter().enumerate().map(|(i, (level, names))| {
             let word = match (level, i == last) {
                 (Trend::Up, false) => "높고",
@@ -137,6 +167,29 @@ impl Group {
         let parts = parts.collect::<Vec<_>>().join(", ");
         Some(format!("이 업종의 중간과 견주면 {parts}"))
     }
+}
+
+/// `Compared with the industry median, margin is higher, and revenue growth is similar.`
+fn words_in_english(parts: &[(Trend, Vec<&str>)]) -> String {
+    let parts = parts.iter().map(|(level, names)| {
+        let verb = match names.as_slice() {
+            [_] => "is",
+            [_, _] => "are",
+            _ => "are all",
+        };
+        let word = match level {
+            Trend::Up => "higher",
+            Trend::Down => "lower",
+            Trend::Flat => "similar",
+        };
+        format!("{} {verb} {word}", and(names))
+    });
+    let parts: Vec<String> = parts.collect();
+    let all = match parts.as_slice() {
+        [all @ .., last] if !all.is_empty() => format!("{}, and {last}", all.join(", ")),
+        all => all.concat(),
+    };
+    format!("Compared with the industry median, {all}.")
 }
 
 /// `이익률은`, `매출 성장률과 이익률은`.
@@ -414,6 +467,51 @@ mod tests {
             "가장 높음",
         ];
         assert_eq!(ranks, wanted);
+    }
+
+    #[test]
+    fn ranks_and_sentences_are_told_in_english() {
+        vs_core::speak_here(vs_core::Language::English);
+        assert_eq!(
+            [1, 2, 3, 4, 11, 12, 13, 21, 102, 111].map(ordinal),
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd", "111th"
+            ]
+        );
+        let rank = |lower, higher| {
+            let (value, place) = (1.0, 0.5);
+            Own {
+                value,
+                lower,
+                higher,
+                place,
+            }
+            .rank()
+        };
+        assert_eq!([rank(0, 5), rank(5, 0)], ["Lowest", "Highest"]);
+        assert_eq!([rank(2, 5), rank(5, 1)], ["3rd lowest", "2nd highest"]);
+        let (up, flat, down) = (Trend::Up, Trend::Flat, Trend::Down);
+        for (parts, wanted) in [
+            (vec![(up, vec!["margin"])], "margin is higher."),
+            (
+                vec![
+                    (up, vec!["margin", "revenue growth"]),
+                    (down, vec!["price to earnings"]),
+                ],
+                "margin and revenue growth are higher, and price to earnings is lower.",
+            ),
+            (
+                vec![(up, vec!["a"]), (flat, vec!["b"]), (down, vec!["c"])],
+                "a is higher, b is similar, and c is lower.",
+            ),
+            (
+                vec![(flat, vec!["a", "b", "c"])],
+                "a, b and c are all similar.",
+            ),
+        ] {
+            let wanted = format!("Compared with the industry median, {wanted}");
+            assert_eq!(words_in_english(&parts), wanted);
+        }
     }
 
     #[test]

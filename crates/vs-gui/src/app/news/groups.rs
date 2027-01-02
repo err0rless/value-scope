@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use vs_core::{Country, News, Scope, Sector, Store, Symbol, Theme};
+use vs_core::{Country, News, Scope, Sector, Store, Symbol, Theme, tr};
 
 /// The page is about one of these at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,7 +36,7 @@ impl About {
     pub fn name<'a>(&'a self, store: &'a Store) -> &'a str {
         match self {
             Self::Theme(Some(theme)) => theme.name(),
-            Self::Theme(None) => "그 밖",
+            Self::Theme(None) => tr!("그 밖", "Other"),
             Self::Field(sector) => sector.name(),
             Self::Stock(symbol) => store.name(symbol),
         }
@@ -66,18 +66,18 @@ pub enum Tie {
 impl Tie {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Held => "보유",
-            Self::Watched => "관심",
-            Self::Other => "그 밖",
+            Self::Held => tr!("보유", "Held"),
+            Self::Watched => tr!("관심", "Watched"),
+            Self::Other => tr!("그 밖", "Other"),
         }
     }
 
     /// What several of them are called.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Held => "보유 종목",
-            Self::Watched => "관심 종목",
-            Self::Other => "그 밖의 종목",
+            Self::Held => tr!("보유 종목", "Holdings"),
+            Self::Watched => tr!("관심 종목", "Watchlist"),
+            Self::Other => tr!("그 밖의 종목", "Other stocks"),
         }
     }
 }

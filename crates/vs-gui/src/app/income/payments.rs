@@ -3,7 +3,7 @@
 
 use eframe::egui::{Align2, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{Currency, Decimal, Received};
+use vs_core::{Currency, Decimal, Received, is_english, tr, trf};
 
 use super::sums::{Book, Both, Line};
 use super::{LINE, SIZE, Sums, Table, head, name_of, paint, row};
@@ -38,11 +38,23 @@ pub fn show(
 ) -> bool {
     use Cell::*;
     let mut is_enough = false;
-    let about = format!("{}건", all.len());
-    page::section_about(ui, "모든 내역", &about, false, |ui| {
-        ui.add_space(-8.0);
-        is_enough = icon_button(ui, Icon::Close, "모든 내역 접기", true).clicked();
-    });
+    let about = trf!("{}건", "{}", all.len());
+    page::section_about(
+        ui,
+        tr!("모든 내역", "All payments"),
+        &about,
+        false,
+        |ui| {
+            ui.add_space(-8.0);
+            is_enough = icon_button(
+                ui,
+                Icon::Close,
+                tr!("모든 내역 접기", "Close all payments"),
+                true,
+            )
+            .clicked();
+        },
+    );
     // Without any taxes what was paid is what has come.
     let has_tax = all.iter().any(|r| r.tax > Decimal::ZERO);
     let has_rate = all.iter().any(|r| r.usd_krw.is_some());
@@ -56,19 +68,36 @@ pub fn show(
         right.insert(0, (Tax, 110.0));
     }
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-    let table = Table::of(line, edge, DAY, &left, &right);
+    // An English day has its month with it.
+    let day = if is_english() { 66.0 } else { DAY };
+    let table = Table::of(line, edge, day, &left, &right);
     for &(cell, right, _) in table.cells.iter().rev() {
         let (name, what) = match cell {
             Rate => (
-                "환율",
-                "달러로 받은 배당을 원화로 계산할 때 증권사가 쓴 그날의 환율입니다.",
+                tr!("환율", "FX rate"),
+                tr!(
+                    "달러로 받은 배당을 원화로 계산할 때 증권사가 쓴 그날의 환율입니다.",
+                    "The exchange rate of that day that your broker used to count a dividend in USD as KRW."
+                ),
             ),
-            Before => ("세전", "세금을 떼기 전의 배당입니다."),
+            Before => (
+                tr!("세전", "Before tax"),
+                tr!("세금을 떼기 전의 배당입니다.", "The dividend before taxes."),
+            ),
             Tax => (
-                "세금",
-                "증권사가 알려 준 세금입니다. 알려 주지 않은 배당은 –로 표시합니다.",
+                tr!("세금", "Tax"),
+                tr!(
+                    "증권사가 알려 준 세금입니다. 알려 주지 않은 배당은 –로 표시합니다.",
+                    "Taxes reported by your broker. – means that it has reported none."
+                ),
             ),
-            Net => ("받은 금액", "계좌에 실제로 들어온 금액입니다."),
+            Net => (
+                tr!("받은 금액", "Received"),
+                tr!(
+                    "계좌에 실제로 들어온 금액입니다.",
+                    "What was actually paid into your account."
+                ),
+            ),
         };
         head(ui, pos2(right, line.center().y), name, what);
     }
@@ -90,10 +119,10 @@ pub fn show(
 fn month(ui: &mut Ui, sums: &Sums, first: NaiveDate, sum: Both) {
     let size = vec2(ui.available_width(), LINE);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let name = format!("{}년 {}월", first.year(), first.month());
+    let name = format::year_month(first);
     let sum = sums.both(sum);
     response.widget_info(|| {
-        let words = format!("{name} 합계 {}", sum.front());
+        let words = trf!("{name} 합계 {}", "{name} total {}", sum.front());
         WidgetInfo::labeled(WidgetType::Label, true, words)
     });
     let y = rect.bottom() - 13.0;
@@ -149,7 +178,10 @@ fn payment(
     let is_way = r.symbol.is_some();
     let response = row(ui, ("payment", at), LINE, &spoken, is_way, |ui, rect| {
         let left = Align2::LEFT_CENTER;
-        let day = format!("{}일", r.day.day());
+        let day = match is_english() {
+            true => format::month_day(r.day),
+            false => format!("{}일", r.day.day()),
+        };
         let font = theme::regular(SIZE);
         let at = rect.left_center();
         text::paint_number(ui, at, left, &day, font, theme::muted());
@@ -178,14 +210,14 @@ fn spoken<'a>(
     let mut words = format!("{} {name}", format::full_day(r.day));
     for (cell, text) in cells {
         let name = match cell {
-            Cell::Rate => "환율",
-            Cell::Before => "세전",
-            Cell::Tax => "세금",
-            Cell::Net => "받은 금액",
+            Cell::Rate => tr!("환율", "FX rate"),
+            Cell::Before => tr!("세전", "Before tax"),
+            Cell::Tax => tr!("세금", "Tax"),
+            Cell::Net => tr!("받은 금액", "Received"),
         };
         let Some(text) = text else { continue };
         match text.front().as_str() {
-            format::UNKNOWN => words += &format!(", {name} 알 수 없음"),
+            format::UNKNOWN => words += &trf!(", {name} 알 수 없음", ", {name} unknown"),
             text => words += &format!(", {name} {text}"),
         }
     }

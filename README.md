@@ -13,7 +13,7 @@
 
 ![Details of a stock in dark mode](docs/images/detail.png)
 
-The pictures show made-up sample data. The interface is in Korean.
+The pictures show made-up sample data. The interface is in Korean or English (`설정` → `언어`).
 
 > [!NOTE]
 > **Trading is turned off for now.** The app only reads your account. The engine for orders, paper trading and automatic rules is still in the code and tested, see [Trading](#trading).

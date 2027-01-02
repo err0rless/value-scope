@@ -5,6 +5,7 @@ use eframe::egui::{
     WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::{Datelike, Days, Months, NaiveDate};
+use vs_core::{Phrase, phrase, trf};
 
 use super::bend::{Bent, bend};
 use super::{Scale, step};
@@ -41,13 +42,13 @@ pub struct Curve<'a> {
 }
 
 /// The spans that a curve can show, in months.
-const SPANS: [(u32, &str); 6] = [
-    (1, "1개월"),
-    (3, "3개월"),
-    (6, "6개월"),
-    (12, "1년"),
-    (36, "3년"),
-    (60, "5년"),
+const SPANS: [(u32, Phrase); 6] = [
+    (1, phrase("1개월", "1M")),
+    (3, phrase("3개월", "3M")),
+    (6, phrase("6개월", "6M")),
+    (12, phrase("1년", "1Y")),
+    (36, phrase("3년", "3Y")),
+    (60, phrase("5년", "5Y")),
 ];
 
 /// Those of at least that many months that the values reach back for. The first one is there
@@ -69,7 +70,8 @@ pub fn spans<T>(
     let spans = SPANS
         .into_iter()
         .filter(move |(months, _)| *months >= least);
-    spans.filter(move |(months, _)| fits(*months))
+    let spans = spans.filter(move |(months, _)| fits(*months));
+    spans.map(|(months, name)| (months, name.get()))
 }
 
 /// The span that was chosen, or else the next shorter one.
@@ -268,8 +270,8 @@ pub(super) fn months(
         }
         // January says which year begins.
         let text = match date.month() {
-            1 => format!("{}년", date.year()),
-            month => format!("{month}월"),
+            1 => trf!("{}년", "{}", date.year()),
+            month => format::month(month),
         };
         let galley = text::line(ui, &text, theme::regular(SMALL));
         let half = galley.size().x / 2.0;
@@ -390,7 +392,11 @@ pub fn yields(
             Some(value) => format!("{term} {value:.2}%"),
             None => format!("{term} {}", format::UNKNOWN),
         });
-        let text = format!("금리 곡선 {}", all.collect::<Vec<_>>().join(", "));
+        let text = trf!(
+            "금리 곡선 {}",
+            "Yield curve {}",
+            all.collect::<Vec<_>>().join(", ")
+        );
         WidgetInfo::labeled(WidgetType::Other, true, text)
     });
     // The values stand above the line, and the first term has room beside it.

@@ -3,12 +3,14 @@
 use eframe::egui::accesskit::Role;
 use eframe::egui::{FullOutput, Plugin};
 
+use vs_core::{Phrase, phrase};
+
 use crate::format::own::MASK;
 
 /// Says it in a word, wherever the dots are in the name of something.
 pub struct Spoken;
 
-const WORD: &str = "숨김";
+const WORD: Phrase = phrase("숨김", "hidden");
 
 impl Plugin for Spoken {
     fn debug_name(&self) -> &'static str {
@@ -24,7 +26,7 @@ impl Plugin for Spoken {
             if node.role() == Role::TextRun {
                 continue;
             }
-            let word = |text: &str| text.contains(MASK).then(|| text.replace(MASK, WORD));
+            let word = |text: &str| text.contains(MASK).then(|| text.replace(MASK, &WORD));
             if let Some(label) = node.label().and_then(word) {
                 node.set_label(label);
             }

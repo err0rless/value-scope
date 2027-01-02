@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use vs_core::{AiEffort, AiModel, AiTool, Link, claude_models};
+use vs_core::{AiEffort, AiModel, AiTool, Link, claude_models, tr, trf};
 
 /// Large models read whole reports for minutes.
 const LONGEST: Duration = Duration::from_secs(480);
@@ -115,7 +115,12 @@ fn run(
         command.stdin(Stdio::piped());
     }
     let child = command.spawn();
-    let mut running = Running(child.map_err(|_| failed("AI 도구를 실행하지 못했습니다."))?);
+    let mut running = Running(child.map_err(|_| {
+        failed(tr!(
+            "AI 도구를 실행하지 못했습니다.",
+            "Could not start the AI tool."
+        ))
+    })?);
     if let (Some(text), Some(mut stdin)) = (input, running.0.stdin.take()) {
         std::thread::spawn(move || {
             let _ = stdin.write_all(text.as_bytes());
@@ -138,14 +143,20 @@ fn run(
             return Err(Trouble::Canceled);
         }
         if started.elapsed() > longest {
-            return Err(failed(
+            return Err(failed(tr!(
                 "AI가 제시간에 답하지 않았습니다. 다시 시도해 주세요.",
-            ));
+                "The AI did not answer in time. Try again."
+            )));
         }
         match running.0.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => std::thread::sleep(PAUSE),
-            Err(_) => return Err(failed("AI 도구의 상태를 확인하지 못했습니다.")),
+            Err(_) => {
+                return Err(failed(tr!(
+                    "AI 도구의 상태를 확인하지 못했습니다.",
+                    "Could not check on the AI tool."
+                )));
+            }
         }
     };
     Ok(Output {
@@ -158,10 +169,10 @@ fn run(
 fn sign_in(tool: AiTool) -> String {
     match tool {
         AiTool::Claude => {
-            "Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요."
+            tr!("Claude Code에 로그인되어 있지 않습니다. 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요.", "Claude Code is not signed in. Run claude auth login in a terminal, then check again.")
         }
         AiTool::Codex => {
-            "Codex에 로그인되어 있지 않습니다. 터미널에서 codex login을 실행한 뒤 다시 확인해 주세요."
+            tr!("Codex에 로그인되어 있지 않습니다. 터미널에서 codex login을 실행한 뒤 다시 확인해 주세요.", "Codex is not signed in. Run codex login in a terminal, then check again.")
         }
     }
     .into()
@@ -277,7 +288,13 @@ pub fn ask(
         Some(effort) if effort.is_slow() => LONGEST_SLOW,
         _ => LONGEST,
     };
-    let missing = || failed(format!("{}가 설치되어 있지 않습니다.", tool.name()));
+    let missing = || {
+        failed(trf!(
+            "{}가 설치되어 있지 않습니다.",
+            "{} is not installed.",
+            tool.name()
+        ))
+    };
     let program = find(tool).ok_or_else(missing)?;
     let mut command = command(&program, folder);
     let effort = effort.map(|effort| ["--effort", effort.id()]);
@@ -301,8 +318,12 @@ pub fn ask(
         }
         AiTool::Codex => {
             let file = folder.join(format!("answer-{}.json", schema_name(schema)));
-            std::fs::write(&file, schema.to_string())
-                .map_err(|_| failed("앱 데이터 폴더에 쓰지 못했습니다."))?;
+            std::fs::write(&file, schema.to_string()).map_err(|_| {
+                failed(tr!(
+                    "앱 데이터 폴더에 쓰지 못했습니다.",
+                    "Could not write to the app data folder."
+                ))
+            })?;
             let features = {
                 let mut list = self::command(&program, folder);
                 list.args(["features", "list"]);
@@ -384,22 +405,31 @@ fn explain(tool: AiTool, text: &str) -> Trouble {
         "quota",
     ]) {
         let name = tool.name();
-        return failed(format!(
-            "{name} 사용 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도해 주세요."
+        return failed(trf!(
+            "{name} 사용 한도에 도달했습니다. 한도가 초기화된 뒤 다시 시도해 주세요.",
+            "The {name} usage limit is reached. Try again after it resets."
         ));
     }
     if has(&["unknown option", "unexpected argument"]) {
-        return failed(format!(
+        return failed(trf!(
             "{}가 오래된 버전입니다. 업데이트한 뒤 다시 시도해 주세요.",
+            "{} is out of date. Update it and try again.",
             tool.name()
         ));
     }
     if has(&["network", "connect", "offline", "timed out", "dns"]) {
-        return failed("AI 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.");
+        return failed(tr!(
+            "AI 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.",
+            "Could not reach the AI server. Check your internet connection."
+        ));
     }
     let short: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let short: String = short.chars().take(200).collect();
-    failed(format!("{}가 오류로 끝났습니다. {short}", tool.name()))
+    failed(trf!(
+        "{}가 오류로 끝났습니다. {short}",
+        "{} ended with an error. {short}",
+        tool.name()
+    ))
 }
 
 fn claude(output: &Output, asked: &str) -> Result<Reply, Trouble> {
@@ -417,7 +447,10 @@ fn claude(output: &Output, asked: &str) -> Result<Reply, Trouble> {
         ));
     }
     match &answer["structured_output"] {
-        Value::Null => Err(failed("AI의 답을 읽지 못했습니다. 다시 시도해 주세요.")),
+        Value::Null => Err(failed(tr!(
+            "AI의 답을 읽지 못했습니다. 다시 시도해 주세요.",
+            "Could not read the AI's answer. Try again."
+        ))),
         found => Ok(Reply {
             answer: found.clone(),
             instead: other_than(asked, &answer["modelUsage"]),
@@ -460,7 +493,12 @@ fn codex(output: &Output) -> Result<Value, Trouble> {
         ));
     }
     let answer = answer.and_then(|text| serde_json::from_str(&text).ok());
-    answer.ok_or_else(|| failed("AI의 답을 읽지 못했습니다. 다시 시도해 주세요."))
+    answer.ok_or_else(|| {
+        failed(tr!(
+            "AI의 답을 읽지 못했습니다. 다시 시도해 주세요.",
+            "Could not read the AI's answer. Try again."
+        ))
+    })
 }
 
 #[cfg(test)]

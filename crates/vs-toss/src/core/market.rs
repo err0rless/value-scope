@@ -7,8 +7,8 @@ use chrono::{Datelike, Days, NaiveDate};
 use rust_decimal::Decimal;
 use vs_core::{
     Candle, Country, Currency, Event, Filing, INDICATORS, Indicator, IndicatorKind, Interval,
-    Listed, MarketHours, Notable, OrderBook, Origin, Quote, Reason, ReasonKind, Stock, Symbol,
-    Time, put_in_order, sample,
+    Listed, MarketHours, Notable, OrderBook, Origin, Phrase, Quote, Reason, ReasonKind, Stock,
+    Symbol, Time, phrase, put_in_order, sample, tr, trf,
 };
 
 use super::look::{calendar_call, rate_call};
@@ -35,7 +35,7 @@ const BOOK_AGE: Duration = Duration::from_secs(5);
 const RATE_AGE: u32 = 300;
 
 /// Who says so, in the words of the screen.
-const BROKER: &str = "토스증권";
+const BROKER: Phrase = phrase("토스증권", "Toss Securities");
 const DOLLAR: &str = "USDKRW";
 const INDICES: [&str; 8] = [
     "KOSPI",
@@ -65,15 +65,25 @@ pub fn is_ours(id: &str) -> bool {
 }
 
 /// Which rankings make a stock notable, and down to which place.
-const RANKINGS: [(&str, ReasonKind, &str, usize); 3] = [
+const RANKINGS: [(&str, ReasonKind, Phrase, usize); 3] = [
     (
         "MARKET_TRADING_AMOUNT",
         ReasonKind::Turnover,
-        "거래대금",
+        phrase("거래대금", "Turnover"),
         10,
     ),
-    ("TOP_GAINERS", ReasonKind::Gain, "상승률", 5),
-    ("TOP_LOSERS", ReasonKind::Loss, "하락률", 5),
+    (
+        "TOP_GAINERS",
+        ReasonKind::Gain,
+        phrase("상승률", "Gainers"),
+        5,
+    ),
+    (
+        "TOP_LOSERS",
+        ReasonKind::Loss,
+        phrase("하락률", "Losers"),
+        5,
+    ),
 ];
 const BOUGHT: usize = 5;
 const NOTABLE: usize = 10;
@@ -309,8 +319,13 @@ impl Market {
     }
 
     pub fn name(&self, symbol: &Symbol) -> String {
-        let listing = self.listings.get(symbol);
-        listing.map_or_else(|| symbol.to_string(), |l| l.stock.name.clone())
+        let name = self.known_name(symbol);
+        name.unwrap_or_else(|| symbol.to_string())
+    }
+
+    /// What is kept in files may have a name in another language, so this one goes first.
+    pub fn known_name(&self, symbol: &Symbol) -> Option<String> {
+        Some(self.listings.get(symbol)?.called().name)
     }
 
     /// As long as it is new.
@@ -441,7 +456,7 @@ impl Market {
         let of = |kind: &IndicatorKind| {
             let symbol = Symbol::new(kind.id);
             let build =
-                |values: &[_], base| Indicator::of(kind.id, values, base, BROKER, Origin::Live);
+                |values: &[_], base| Indicator::of(kind.id, values, base, &BROKER, Origin::Live);
             if kind.is_fund {
                 let quote = self.quotes.get(&symbol)?;
                 let day = self.day_of(&symbol, now);
@@ -637,10 +652,12 @@ impl Core {
         for listing in listings {
             let symbol = listing.stock.symbol.clone();
             let old = self.market.listings.insert(symbol, listing.clone());
-            if old.is_none_or(|old| old.stock != listing.stock) {
-                self.tell(Event::Stock(listing.stock));
+            if old.is_none_or(|old| old.called() != listing.called()) {
+                self.tell(Event::Stock(listing.called()));
                 // They show names.
                 self.stale.orders = true;
+                self.stale.paper = true;
+                self.stale.real = true;
                 self.stale.notable = true;
             }
         }
@@ -743,7 +760,8 @@ impl Core {
         let market = &mut self.market;
         let found = if market.directory.entries.is_empty() {
             market.wanted = Some(text.clone());
-            let known = market.listings.values().map(|l| Entry::of(&l.stock));
+            let known = market.listings.values();
+            let known = known.map(|l| Entry::of(&l.stock, l.english.clone()));
             let known = Directory {
                 day: None,
                 entries: known.collect(),
@@ -786,17 +804,21 @@ impl Core {
                     let found = wire::listings(&result)
                         .into_iter()
                         .filter(|l| !l.is_delisted);
-                    shares.extend(found.map(|l| (l.stock.symbol, l.stock.shares_outstanding)));
+                    shares.extend(
+                        found.map(|l| (l.stock.symbol, (l.stock.shares_outstanding, l.english))),
+                    );
                 }
                 let mut prices: HashMap<Symbol, Decimal> =
                     prices.into_iter().map(|p| (p.symbol, p.price)).collect();
-                let listed = companies.into_iter().filter_map(|entry| {
+                let listed = companies.into_iter().filter_map(|mut entry| {
+                    let (shares, english) = shares.remove(&entry.symbol)?;
+                    entry.english = english.or(entry.english);
                     Some(Listed {
+                        name: entry.called(),
                         price: prices.remove(&entry.symbol)?,
-                        shares: shares.remove(&entry.symbol)?,
+                        shares,
                         is_depositary: entry.kind == Some(Kind::Depositary),
                         symbol: entry.symbol,
-                        name: entry.name,
                         market: entry.market,
                     })
                 });
@@ -806,7 +828,13 @@ impl Core {
                 Ok(listed) => core.tell(Event::Listed(listed, rate)),
                 Err(failure) => {
                     core.market.told_all = None;
-                    core.problem("종목의 시세를 모두 받지 못함", &failure.text());
+                    core.problem(
+                        tr!(
+                            "종목의 시세를 모두 받지 못함",
+                            "Couldn't get all stock prices"
+                        ),
+                        &failure.text(),
+                    );
                 }
             },
         );
@@ -819,7 +847,7 @@ impl Core {
     }
 
     pub(super) fn set_directory(&mut self, stocks: &[Stock]) {
-        let entries = stocks.iter().map(Entry::of).collect();
+        let entries = stocks.iter().map(|s| Entry::of(s, None)).collect();
         self.market.directory = Directory { day: None, entries };
     }
 
@@ -1211,12 +1239,19 @@ impl Core {
         for ranks in all {
             let mut places = Places::default();
             let country = match ranks.country {
-                Country::Us => "미국 ",
+                Country::Us => tr!("미국 ", "US "),
                 Country::Kr => "",
             };
             for ((_, kind, name, most), list) in RANKINGS.iter().zip(&ranks.lists) {
                 for ranked in list.iter().filter(|r| r.rank <= *most) {
-                    let text = format!("{country}{name} {}위", ranked.rank);
+                    let rank = ranked.rank;
+                    let text = match country {
+                        "" => trf!("{name} {rank}위", "{name} #{rank}"),
+                        _ => {
+                            let low = name.to_lowercase();
+                            trf!("{country}{name} {rank}위", "{country}{low} #{rank}")
+                        }
+                    };
                     if let Some(place) = places.add(&ranked.symbol, *kind, text) {
                         place.price = place.price.or(ranked.price);
                         place.change_rate = place.change_rate.or(ranked.change_rate);
@@ -1225,12 +1260,16 @@ impl Core {
             }
             if ranks.country == Country::Kr {
                 let kinds = [
-                    (ReasonKind::ForeignBuying, "외국인"),
-                    (ReasonKind::InstitutionBuying, "기관"),
+                    (ReasonKind::ForeignBuying, tr!("외국인", "Foreign")),
+                    (ReasonKind::InstitutionBuying, tr!("기관", "Institutional")),
                 ];
                 for ((kind, who), list) in kinds.into_iter().zip(bought) {
                     for (rank, symbol) in list.iter().filter(|(rank, _)| *rank <= BOUGHT) {
-                        places.add(symbol, kind, format!("{who} 순매수 {rank}위"));
+                        places.add(
+                            symbol,
+                            kind,
+                            trf!("{who} 순매수 {rank}위", "{who} net buying #{rank}"),
+                        );
                     }
                 }
             }
@@ -1511,4 +1550,32 @@ fn weekdays_before(day: NaiveDate, count: usize) -> Vec<NaiveDate> {
     }
     days.reverse();
     days
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use vs_core::{Language, speak_here};
+
+    use super::*;
+
+    #[test]
+    fn a_listing_names_its_stock_in_the_language_that_is_spoken() {
+        let listed = json!([
+            {"symbol": "AAPL", "name": "애플", "englishName": "APPLE INC", "market": "NASDAQ"},
+            {"symbol": "005930", "name": "삼성전자", "market": "KOSPI"},
+        ]);
+        let mut market = Market::default();
+        for listing in wire::listings(&listed) {
+            market
+                .listings
+                .insert(listing.stock.symbol.clone(), listing);
+        }
+        let names = || ["AAPL", "005930", "KO"].map(|s| market.name(&Symbol::new(s)));
+        assert_eq!(names(), ["애플", "삼성전자", "KO"]);
+        speak_here(Language::English);
+        // The Korean one only as long as there is no other.
+        assert_eq!(names(), ["Apple Inc", "삼성전자", "KO"]);
+        assert_eq!(market.known_name(&Symbol::new("KO")), None);
+    }
 }

@@ -4,16 +4,22 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use vs_core::{Command, Event, Link, Sector, Source, Stock, Symbol, Time, Topic, TradeMode};
+use vs_core::{
+    Command, Event, Link, Sector, Source, Stock, Symbol, Theme, Time, Topic, TradeMode, tr,
+};
 
 use crate::http::{Failure, Http, agent};
-use crate::news::{Article, FEEDS, Interest, company, rank, read, search, search_sector};
+use crate::news::{
+    Article, Interest, company, feeds, rank, read, search, search_sector, search_theme,
+};
 use crate::{Emit, Input};
 
 const FEEDS_EVERY: Duration = Duration::from_secs(5 * 60);
 const BETWEEN_SEARCHES: Duration = Duration::from_millis(1500);
 /// Every field is searched for that often.
 const SECTORS_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Every part of the economy, where that is searched for.
+const THEMES_EVERY: Duration = Duration::from_secs(15 * 60);
 /// After Google refuses.
 const REST: Duration = Duration::from_secs(30 * 60);
 /// So that a busy market doesn't become a flood of requests.
@@ -124,6 +130,16 @@ impl Room {
         interests
     }
 
+    /// The part of the economy to search for now, with what to ask. None where feeds tell enough.
+    fn due_theme(&self) -> Option<(String, String)> {
+        let is_due = |theme: &Theme| {
+            let at = self.searched.get(theme.name());
+            at.is_none_or(|at| at.elapsed() > THEMES_EVERY)
+        };
+        let theme = Theme::ALL.into_iter().find(is_due)?;
+        Some((search_theme(theme)?, theme.name().to_owned()))
+    }
+
     /// The field to search for when no company is waiting: the longest overdue.
     fn due_sector(&self) -> Option<Sector> {
         let overdue = Sector::ALL.into_iter().filter_map(|sector| {
@@ -188,11 +204,11 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
         if feeds_at.is_none_or(|at| at.elapsed() > FEEDS_EVERY) {
             feeds_at = Some(Instant::now());
             let mut answered = 0;
-            for feed in FEEDS {
+            for feed in feeds() {
                 // One that fails keeps its old articles.
                 if let Ok(bytes) = http.get(feed.url, &agent) {
                     answered += 1;
-                    let articles = read(&bytes, feed.publisher, feed.is_official);
+                    let articles = read(&bytes, &feed.publisher, feed.is_official);
                     room.articles.insert(feed.url.into(), articles);
                     room.has_changed = true;
                 }
@@ -203,7 +219,13 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
                     Link::Connected
                 } else {
                     // The screen says itself that there are no news.
-                    Link::Failed("인터넷 연결을 확인해 주세요.".into())
+                    Link::Failed(
+                        tr!(
+                            "인터넷 연결을 확인해 주세요.",
+                            "Check your internet connection."
+                        )
+                        .into(),
+                    )
                 };
                 emit(Event::Link(Source::News, link));
             }
@@ -216,12 +238,13 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             let sector = room.due_sector()?;
             Some((search_sector(sector), sector.name().to_owned()))
         };
-        if may_search && let Some((url, name)) = company.or_else(sector) {
+        let wanted = || room.due_theme().or(company).or_else(sector);
+        if may_search && let Some((url, name)) = wanted() {
             resting = None;
             room.searched.insert(name.clone(), Instant::now());
             match http.get(&url, &agent) {
                 Ok(bytes) => {
-                    let articles = read(&bytes, "Google 뉴스", false);
+                    let articles = read(&bytes, tr!("Google 뉴스", "Google News"), false);
                     room.articles.insert(name, articles);
                     room.has_changed = true;
                 }
@@ -236,6 +259,7 @@ pub fn run(inbox: &Receiver<Input>, emit: &Emit) {
             room.articles.retain(|place, _| {
                 place.starts_with("https://")
                     || Sector::ALL.iter().any(|sector| sector.name() == place)
+                    || Theme::ALL.iter().any(|theme| theme.name() == place)
                     || interests.iter().any(|i| i.name == *place)
             });
             let articles: Vec<Article> = room.articles.values().flatten().cloned().collect();

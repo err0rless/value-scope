@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use vs_core::{
     Country, Currency, Level, Money, Order, OrderBook, OrderDraft, OrderPrice, OrderSize,
     OrderState, Origin, Portfolio, Quote, Rule, RuleDraft, Side, Stock, Symbol, Time, TradeMode,
-    sample,
+    sample, tr,
 };
 
 use crate::check::fee;
@@ -91,6 +91,7 @@ pub struct Position {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
     pub id: String,
+    pub symbol: Symbol,
     pub name: String,
     pub side: Side,
     pub shares: Decimal,
@@ -311,9 +312,16 @@ impl Ledger {
             (Side::Sell, OrderSize::Amount(_)) => shares <= self.sellable(&order.symbol),
         };
         let why = if !is_enough {
-            Some("가격이 움직여 가진 돈이나 수량을 넘었습니다.")
+            Some(tr!(
+                "가격이 움직여 가진 돈이나 수량을 넘었습니다.",
+                "The price has moved, and the order is now for more than the cash or \
+                 shares available."
+            ))
         } else if shares.is_zero() && draft.price == OrderPrice::Market {
-            Some("금액이 너무 작아 살 수 있는 수량이 없습니다.")
+            Some(tr!(
+                "금액이 너무 작아 살 수 있는 수량이 없습니다.",
+                "The amount is too small to buy any shares."
+            ))
         } else {
             None
         };
@@ -415,6 +423,7 @@ impl Ledger {
         };
         Some(Fill {
             id: order.id.clone(),
+            symbol: order.symbol.clone(),
             name: order.name.clone(),
             side: order.side,
             shares,
@@ -426,9 +435,15 @@ impl Ledger {
 
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
         let order = self.orders.iter_mut().find(|o| o.id == id);
-        let order = order.ok_or("없는 모의 주문입니다.")?;
+        let order = order.ok_or(tr!(
+            "없는 모의 주문입니다.",
+            "There is no such paper order."
+        ))?;
         if !order.state.is_open() {
-            return Err("이미 끝난 모의 주문입니다.");
+            return Err(tr!(
+                "이미 끝난 모의 주문입니다.",
+                "This paper order is already over."
+            ));
         }
         order.state = OrderState::Canceled;
         Ok(())
@@ -441,7 +456,13 @@ impl Ledger {
             let country = order.symbol.country();
             if trading_date(country, order.at) < trading_date(country, now) {
                 order.state = OrderState::Canceled;
-                order.note = Some("당일 주문이어서 장이 끝나며 취소되었습니다.".into());
+                order.note = Some(
+                    tr!(
+                        "당일 주문이어서 장이 끝나며 취소되었습니다.",
+                        "Canceled at the end of the session, as orders are for one day."
+                    )
+                    .into(),
+                );
                 is_changed = true;
             }
         }

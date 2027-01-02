@@ -1,10 +1,12 @@
 //! What an article is about: everything, a field of business or a company.
 
-use vs_core::{Scope, Sector, Theme};
+use vs_core::{Phrase, Scope, Sector, Theme, is_english};
 
-/// Words in a title that name a field. They don't name anything else: `조선` is a newspaper, too,
+use crate::{english, news};
+
+/// Words in a title that name a field, in Korean and in English. They don't name anything else: `조선` is a newspaper, too,
 /// and `은행` a part of the central bank.
-const SECTORS: &[(Sector, &[&str])] = &[
+const SECTORS: &[(Sector, &[&str], &[&str])] = &[
     (
         Sector::Chips,
         &[
@@ -16,6 +18,17 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "웨이퍼",
             "TSMC",
             "DRAM",
+        ],
+        &[
+            "semiconductor",
+            "chip",
+            "chipmaker",
+            "HBM",
+            "DRAM",
+            "NAND",
+            "foundry",
+            "wafer",
+            "TSMC",
         ],
     ),
     (
@@ -29,6 +42,16 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "챗GPT",
             "빅테크",
         ],
+        &[
+            "AI",
+            "artificial intelligence",
+            "cloud computing",
+            "data center",
+            "software",
+            "ChatGPT",
+            "OpenAI",
+            "Big Tech",
+        ],
     ),
     (
         Sector::Cars,
@@ -41,6 +64,20 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "수입차",
             "車",
         ],
+        &[
+            "automaker",
+            "carmaker",
+            "auto industry",
+            "auto sales",
+            "auto parts",
+            "auto tariff",
+            "electric vehicle",
+            "electric car",
+            "EV",
+            "self-driving",
+            "robotaxi",
+            "car sales",
+        ],
     ),
     (
         Sector::Batteries,
@@ -52,6 +89,15 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "음극재",
             "리튬",
             "전고체",
+        ],
+        &[
+            "battery",
+            "batteries",
+            "battery maker",
+            "cathode",
+            "anode",
+            "lithium",
+            "solid-state",
         ],
     ),
     (
@@ -68,6 +114,20 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "전력기기",
             "재생에너지",
         ],
+        &[
+            "nuclear power",
+            "nuclear plant",
+            "SMR",
+            "solar",
+            "wind power",
+            "wind farm",
+            "refiner",
+            "refinery",
+            "petrochemical",
+            "LNG",
+            "power grid",
+            "renewable",
+        ],
     ),
     (
         Sector::Health,
@@ -81,6 +141,18 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "비만치료제",
             "의료기기",
             "치료제",
+        ],
+        &[
+            "biotech",
+            "pharma",
+            "drugmaker",
+            "new drug",
+            "clinical trial",
+            "FDA",
+            "obesity drug",
+            "weight-loss drug",
+            "medical device",
+            "vaccine",
         ],
     ),
     (
@@ -99,6 +171,17 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "보험업",
             "카드사",
         ],
+        &[
+            "bank stock",
+            "bank shares",
+            "banking sector",
+            "banks",
+            "lenders",
+            "brokerage",
+            "insurer",
+            "private credit",
+            "card issuer",
+        ],
     ),
     (
         Sector::Defense,
@@ -116,6 +199,19 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "항공우주",
             "발사체",
         ],
+        &[
+            "defense stock",
+            "defense industry",
+            "defense contractor",
+            "defense export",
+            "arms export",
+            "shipbuilder",
+            "shipbuilding",
+            "shipyard",
+            "submarine",
+            "aerospace",
+            "rocket launch",
+        ],
     ),
     (
         Sector::Crypto,
@@ -126,6 +222,14 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "가상화폐",
             "암호화폐",
             "스테이블코인",
+        ],
+        &[
+            "bitcoin",
+            "ethereum",
+            "crypto",
+            "cryptocurrency",
+            "stablecoin",
+            "ether",
         ],
     ),
     (
@@ -143,6 +247,16 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "K푸드",
             "K-푸드",
         ],
+        &[
+            "cosmetics",
+            "K-beauty",
+            "department store",
+            "duty-free",
+            "retailer",
+            "e-commerce",
+            "grocer",
+            "K-food",
+        ],
     ),
     (
         Sector::Property,
@@ -156,12 +270,25 @@ const SECTORS: &[(Sector, &[&str])] = &[
             "집값",
             "주택",
         ],
+        &[
+            "real estate",
+            "home price",
+            "home sale",
+            "homebuilder",
+            "housing",
+            "REIT",
+            "apartment",
+            "mortgage",
+        ],
     ),
 ];
 
 /// What to ask a search for to get articles about a field. Together with words that matter to
 /// somebody who owns stocks.
 pub fn query(sector: Sector) -> String {
+    if is_english() {
+        return english::query_of_sector(sector);
+    }
     let names = match sector {
         Sector::Chips => "반도체 OR HBM",
         Sector::Software => "AI OR 데이터센터",
@@ -192,15 +319,19 @@ fn has(text: &str, word: &str) -> bool {
 
 /// The fields that a title names, in their usual order.
 pub fn sectors(title: &str) -> Vec<Sector> {
-    let named = SECTORS
-        .iter()
-        .filter(|(_, words)| words.iter().any(|word| has(title, word)));
-    named.map(|(sector, _)| *sector).collect()
+    let named = SECTORS.iter().filter(|(_, korean, english)| {
+        if is_english() {
+            english::has(title, english)
+        } else {
+            korean.iter().any(|word| has(title, word))
+        }
+    });
+    named.map(|(sector, ..)| *sector).collect()
 }
 
 /// What a reason from the words about the economy belongs to.
-pub fn theme(reason: &str) -> Option<Theme> {
-    Some(match reason {
+pub fn theme(reason: Phrase) -> Option<Theme> {
+    Some(match reason.korean {
         "기준금리" | "미 연준" | "금통위" | "국채 금리" => Theme::Rates,
         "물가" | "경기침체" | "경제성장률" | "고용" | "금융위기" | "가계부채" => {
             Theme::Growth
@@ -209,7 +340,7 @@ pub fn theme(reason: &str) -> Option<Theme> {
         "미국 증시" => Theme::America,
         "국내 증시" | "거래 일시 중단" | "증시 제도" => Theme::Korea,
         "무역" | "수출" => Theme::Trade,
-        "유가" => Theme::Materials,
+        "유가" | "금속" => Theme::Materials,
         _ => return None,
     })
 }
@@ -227,17 +358,51 @@ fn headed(title: &str) -> (&str, &str) {
     (head, rest.trim_start_matches(quotes))
 }
 
+/// What only titles about the market name in English, unless they name a company first.
+const MARKETS: &[&str] = &[
+    "Wall Street",
+    "stock market",
+    "stock futures",
+    "US stocks",
+    "U.S. stocks",
+    "Nasdaq",
+    "S&P 500",
+    "Dow",
+    "KOSPI",
+    "Kospi",
+    "KOSDAQ",
+    "Kosdaq",
+    "Seoul shares",
+    "exchange rate",
+];
+
+/// Whether a title in English names a company before anything about the economy. Then the title is
+/// about the company: `Why Tesla fell as the Fed raised rates`.
+fn is_company_first(title: &str, strong: i32, companies: &[&str]) -> bool {
+    let places = companies
+        .iter()
+        .filter_map(|name| english::name_place(title, name));
+    let Some(before) = places.min().map(|at| &title[..at]) else {
+        return false;
+    };
+    let economy = news::found(before, news::ECONOMY);
+    !english::has(before, MARKETS) && economy.iter().all(|(points, _)| *points < strong)
+}
+
 /// The one thing that a title is about. `words` are its words about the economy, the strongest
 /// first, and `companies` the names in it.
-pub fn scope(
+pub fn scope<Reason>(
     title: &str,
-    words: &[(i32, &'static str)],
+    words: &[(i32, Reason)],
     sectors: &[Sector],
     companies: &[&str],
 ) -> Scope {
     /// Interest rates, prices and crises, which are about everything whoever is named with them.
     const STRONG: i32 = 26;
     let is_market = |text: &str| {
+        if is_english() {
+            return english::has(text, MARKETS);
+        }
         let words = ["증시", "코스피", "코스닥", "나스닥", "환율", "마감시황"];
         words.iter().any(|word| text.contains(word))
     };
@@ -245,7 +410,11 @@ pub fn scope(
     if is_market(head) {
         return Scope::Market;
     }
-    if companies.iter().any(|name| rest.starts_with(name)) {
+    let is_first = match is_english() {
+        true => is_company_first(rest, STRONG, companies),
+        false => companies.iter().any(|name| rest.starts_with(name)),
+    };
+    if is_first {
         return Scope::Company;
     }
     // It has its own news all day, and each names a reason from the economy.

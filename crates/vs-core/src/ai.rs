@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Filter, RuleDraft, Symbol, Time};
+use crate::{Filter, RuleDraft, Symbol, Time, tr};
 
 /// The official command-line tools, with the sign-in the user already has there. That may
 /// be a subscription. The app never sees it.
@@ -57,11 +57,11 @@ impl AiEffort {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Low => "낮음",
-            Self::Medium => "보통",
-            Self::High => "높음",
-            Self::Xhigh => "매우 높음",
-            Self::Max => "최대",
+            Self::Low => tr!("낮음", "Low"),
+            Self::Medium => tr!("보통", "Medium"),
+            Self::High => tr!("높음", "High"),
+            Self::Xhigh => tr!("매우 높음", "Very high"),
+            Self::Max => tr!("최대", "Max"),
         }
     }
 
@@ -146,7 +146,7 @@ impl AiModels {
 pub enum AiTask {
     /// What a company does, how its figures changed, what speaks for it and against it.
     Company(Symbol),
-    /// The document of a filing, in short and in Korean. By [`crate::Filing::id`].
+    /// The document of a filing, in short and in the language of the app. By [`crate::Filing::id`].
     Filing(Symbol, String),
     /// What the news and filings of today mean for the stocks the user holds and watches.
     Briefing,

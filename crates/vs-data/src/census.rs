@@ -15,8 +15,8 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use vs_core::{
-    Command, Country, Event, Figures, Listed, Metric, Origin, ScreenState, Screening, Secret,
-    Symbol, Values, screen,
+    Command, Country, Event, Figures, Listed, Metric, Origin, Phrase, ScreenState, Screening,
+    Secret, Symbol, Values, phrase, screen, tr, trf,
 };
 
 use crate::company::{Cache, american_companies, korean_companies, plain, sec_contact, trouble};
@@ -34,11 +34,22 @@ const MONTH: Duration = Duration::from_secs(30 * 24 * 3600);
 const AMERICAN: &str = "census-us-2";
 const KOREAN: &str = "census-kr-1";
 
-const NO_KEY: &str = "국내 종목의 재무 지표를 보려면 설정에서 OpenDART 인증키를 입력해 주세요.";
-const NO_CONTACT: &str =
-    "설정에서 SEC 연락처를 입력하면 미국 중소형주까지 모두 찾습니다. 지금은 일부가 빠져 있습니다.";
-const NO_RATE: &str = "환율을 받지 못해 미국 종목의 시가총액을 원화로 바꾸지 못했습니다.";
-const MINORITIES: &str = "시가총액 3,000억 원 미만인 국내 종목의 순이익과 자본에는 자회사의 다른 주주 몫도 들어 있어, 지주회사는 PER와 PBR이 실제보다 낮을 수 있습니다.";
+const NO_KEY: Phrase = phrase(
+    "국내 종목의 재무 지표를 보려면 설정에서 OpenDART 인증키를 입력해 주세요.",
+    "To see figures of Korean stocks, enter an OpenDART key in Settings.",
+);
+const NO_CONTACT: Phrase = phrase(
+    "설정에서 SEC 연락처를 입력하면 미국 중소형주까지 모두 찾습니다. 지금은 일부가 빠져 있습니다.",
+    "Enter an SEC contact in Settings to include all smaller US stocks. Some are missing now.",
+);
+const NO_RATE: Phrase = phrase(
+    "환율을 받지 못해 미국 종목의 시가총액을 원화로 바꾸지 못했습니다.",
+    "No exchange rate available, so market caps of US stocks could not be converted to won.",
+);
+const MINORITIES: Phrase = phrase(
+    "시가총액 3,000억 원 미만인 국내 종목의 순이익과 자본에는 자회사의 다른 주주 몫도 들어 있어, 지주회사는 PER와 PBR이 실제보다 낮을 수 있습니다.",
+    "For Korean stocks below ₩300bn in market cap, net income and equity include minority interests, so P/E and P/B of holding companies may look too low.",
+);
 const OWNED: &str = "census-owned-1";
 const NEWER: &str = "census-newer-1";
 /// The last day of a quarter isn't always told as the same one.
@@ -351,14 +362,19 @@ impl<'a> Census<'a> {
         }
         let missing = self.stocks.len() - rows.len();
         if state == ScreenState::Ready && missing > 0 {
-            notes.push(format!(
-                "재무제표를 찾지 못한 {missing}개 종목은 빠져 있습니다. 우선주, 새로 상장한 회사, SEC에 분기 실적을 내지 않는 해외 기업이 많습니다."
+            notes.push(trf!("재무제표를 찾지 못한 {missing}개 종목은 빠져 있습니다. 우선주, 새로 상장한 회사, SEC에 분기 실적을 내지 않는 해외 기업이 많습니다.", "Stocks without financial statements are left out ({missing}). Most are preferred shares, newly listed companies and foreign companies that file no quarterly results with the SEC."
             ));
         }
         let state = match state {
             ScreenState::Ready if rows.is_empty() => {
                 let why = notes.first().cloned();
-                ScreenState::Failed(why.unwrap_or_else(|| "재무 자료를 받지 못했습니다.".into()))
+                ScreenState::Failed(why.unwrap_or_else(|| {
+                    tr!(
+                        "재무 자료를 받지 못했습니다.",
+                        "Could not load financial data."
+                    )
+                    .into()
+                }))
             }
             state => state,
         };
@@ -508,7 +524,11 @@ impl<'a> Census<'a> {
                 dart.everybody(&companies, now().date_naive(), progress)
             });
             let found = found.map_err(|trouble| match trouble {
-                Trouble::Empty => "OpenDART에 재무 자료가 없습니다.".into(),
+                Trouble::Empty => tr!(
+                    "OpenDART에 재무 자료가 없습니다.",
+                    "OpenDART has no financial data."
+                )
+                .into(),
                 Trouble::Key(why) | Trouble::Other(why) => why,
             })?;
             Ok(Found::Korean(found))
@@ -536,7 +556,13 @@ impl<'a> Census<'a> {
                     }
                 })
             }));
-            let found = found.unwrap_or_else(|_| Err("재무 자료를 읽지 못했습니다.".into()));
+            let found = found.unwrap_or_else(|_| {
+                Err(tr!(
+                    "재무 자료를 읽지 못했습니다.",
+                    "Could not read the financial data."
+                )
+                .into())
+            });
             let _ = results.send((country, Progress::Done(found)));
         });
     }

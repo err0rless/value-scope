@@ -6,6 +6,8 @@ mod assistant;
 mod contrast;
 mod detail;
 mod dividends;
+mod english;
+mod english_detail;
 mod find;
 mod glass;
 mod hidden;

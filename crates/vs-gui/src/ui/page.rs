@@ -10,6 +10,7 @@ use eframe::egui::{
     Rangef, Rect, Response, ScrollArea, Sense, Shape, Ui, UiBuilder, WidgetInfo, WidgetType, lerp,
     pos2, remap_clamp, vec2,
 };
+use vs_core::{is_english, tr};
 
 use super::chrome;
 use super::clicks;
@@ -19,7 +20,8 @@ use super::spot::{self, With};
 use super::text;
 use super::wheels::Faces;
 use super::widgets::{
-    Button, Emphasis, Touch, back_button, focus_ring, sample_tag, skeleton, whole_on_hover,
+    Button, Emphasis, Touch, back_button, focus_ring, sample_tag, skeleton, tag_width,
+    whole_on_hover,
 };
 use super::{inside, scrolling};
 use crate::format;
@@ -340,7 +342,11 @@ pub fn label(ui: &mut Ui, rect: Rect, title: &str, about: &str, is_sample: bool)
     let words = format!("{title} {about}");
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words.trim_end()));
     spot::mark(ui, spot::name(("label", title)), rect, With::Below);
-    let mark = if is_sample { MARK } else { 0.0 };
+    let mark = match is_sample {
+        true if is_english() => tag_width(ui, "Sample") + 2.0 * BETWEEN,
+        true => MARK,
+        false => 0.0,
+    };
     let about_width = match about {
         "" => 0.0,
         about => text::line(ui, about, theme::regular(14.0)).size().x + BETWEEN,
@@ -412,7 +418,7 @@ pub fn hero_behind(ui: &mut Ui, grid: &Grid, before: f32, hero: &Hero) -> Around
     let (around, number) = lines(ui, grid, words, hero.is_sample, [before, hero.taken]);
     let response = ui.interact(number, ui.id().with("number"), Sense::hover());
     let (words, color) = match hero.number.front().as_str() {
-        format::UNKNOWN => ("알 수 없음", theme::muted()),
+        format::UNKNOWN => (tr!("알 수 없음", "Unknown"), theme::muted()),
         number => (number, theme::text()),
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, words));

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use vs_core::chrono::{Datelike, Months, NaiveDate};
-use vs_core::{Currency, Decimal, Holding, Money, Portfolio, Received, Store, Symbol};
+use vs_core::{Currency, Decimal, Holding, Money, Portfolio, Received, Store, Symbol, tr};
 
 use crate::app::is_cut_off;
 
@@ -289,7 +289,10 @@ impl<'a> Each<'a> {
             Some(Ok(yearly)) => Self::Known(yearly.per_share),
             Some(Err(why)) => Self::Unknown(why),
             // Only the broker tells what kind of stock it is, and nobody asks before that.
-            None if is_cut_off(store) => Self::Unknown("토스증권에 연결하지 못했습니다."),
+            None if is_cut_off(store) => Self::Unknown(tr!(
+                "토스증권에 연결하지 못했습니다.",
+                "Could not connect to Toss Securities."
+            )),
             None => Self::Waiting,
         }
     }

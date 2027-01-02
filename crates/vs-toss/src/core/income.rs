@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use vs_core::{Event, Received, Symbol, sample};
+use vs_core::{Event, Received, Symbol, sample, tr};
 
 use super::market::{is_askable, or_none};
 use super::{Core, Phase};
@@ -52,7 +52,10 @@ impl Core {
         if self.is_sample {
             return self.tell(Event::Received(Ok(sample::received())));
         }
-        let why = "토스증권에 연결되면 받은 배당을 불러옵니다.";
+        let why = tr!(
+            "토스증권에 연결되면 받은 배당을 불러옵니다.",
+            "Received dividends are loaded once Toss Securities is connected."
+        );
         let (Some(account), Phase::Up) = (self.account, self.phase) else {
             return self.tell(Event::Received(Err(why.into())));
         };

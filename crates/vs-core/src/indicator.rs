@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
-use crate::Origin;
+use crate::{Origin, Phrase, phrase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IndicatorGroup {
@@ -45,7 +45,7 @@ pub enum IndicatorUnit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IndicatorKind {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: Phrase,
     pub group: IndicatorGroup,
     pub unit: IndicatorUnit,
     /// An American fund that stands for what has no free prices of its own.
@@ -54,7 +54,7 @@ pub struct IndicatorKind {
 
 const fn kind(
     id: &'static str,
-    name: &'static str,
+    name: Phrase,
     group: IndicatorGroup,
     unit: IndicatorUnit,
 ) -> IndicatorKind {
@@ -67,7 +67,7 @@ const fn kind(
     }
 }
 
-const fn fund(id: &'static str, name: &'static str, group: IndicatorGroup) -> IndicatorKind {
+const fn fund(id: &'static str, name: Phrase, group: IndicatorGroup) -> IndicatorKind {
     IndicatorKind {
         is_fund: true,
         ..kind(id, name, group, IndicatorUnit::Dollar)
@@ -79,54 +79,161 @@ pub const INDICATORS: [IndicatorKind; 38] = {
     use IndicatorGroup::*;
     use IndicatorUnit::*;
     [
-        fund("SPY", "S&P 500 ETF (SPY)", America),
-        fund("QQQ", "나스닥 100 ETF (QQQ)", America),
-        fund("DIA", "다우 ETF (DIA)", America),
-        fund("IWM", "러셀 2000 ETF (IWM)", America),
-        fund("SOXX", "반도체 ETF (SOXX)", America),
-        kind("VIX", "변동성 지수 (VIX)", America, Number),
-        kind("KOSPI", "코스피", Korea, Number),
-        kind("KOSDAQ", "코스닥", Korea, Number),
-        kind("USDKRW", "달러/원", Currency, Won),
-        kind("JPYKRW", "100엔/원", Currency, Won),
-        kind("EURKRW", "유로/원", Currency, Won),
-        kind("CNYKRW", "위안/원", Currency, Won),
-        kind("GBPKRW", "파운드/원", Currency, Won),
-        kind("USDJPY", "달러/엔", Currency, Number),
-        kind("EURUSD", "유로/달러", Currency, Number),
-        kind("US_RATE", "미국 기준금리 (실효)", Interest, Percent),
-        kind("US_3M", "미국 국채 3개월", Interest, Percent),
-        kind("US_2Y", "미국 국채 2년", Interest, Percent),
-        kind("US_5Y", "미국 국채 5년", Interest, Percent),
-        kind("US_10Y", "미국 국채 10년", Interest, Percent),
-        kind("US_30Y", "미국 국채 30년", Interest, Percent),
+        fund(
+            "SPY",
+            phrase("S&P 500 ETF (SPY)", "S&P 500 ETF (SPY)"),
+            America,
+        ),
+        fund(
+            "QQQ",
+            phrase("나스닥 100 ETF (QQQ)", "Nasdaq 100 ETF (QQQ)"),
+            America,
+        ),
+        fund("DIA", phrase("다우 ETF (DIA)", "Dow ETF (DIA)"), America),
+        fund(
+            "IWM",
+            phrase("러셀 2000 ETF (IWM)", "Russell 2000 ETF (IWM)"),
+            America,
+        ),
+        fund(
+            "SOXX",
+            phrase("반도체 ETF (SOXX)", "Semiconductor ETF (SOXX)"),
+            America,
+        ),
         kind(
-            "US_10Y_2Y",
-            "미국 장단기 금리차 (10년-2년)",
+            "VIX",
+            phrase("변동성 지수 (VIX)", "Volatility index (VIX)"),
+            America,
+            Number,
+        ),
+        kind("KOSPI", phrase("코스피", "KOSPI"), Korea, Number),
+        kind("KOSDAQ", phrase("코스닥", "KOSDAQ"), Korea, Number),
+        kind("USDKRW", phrase("달러/원", "USD/KRW"), Currency, Won),
+        kind("JPYKRW", phrase("100엔/원", "100 JPY/KRW"), Currency, Won),
+        kind("EURKRW", phrase("유로/원", "EUR/KRW"), Currency, Won),
+        kind("CNYKRW", phrase("위안/원", "CNY/KRW"), Currency, Won),
+        kind("GBPKRW", phrase("파운드/원", "GBP/KRW"), Currency, Won),
+        kind("USDJPY", phrase("달러/엔", "USD/JPY"), Currency, Number),
+        kind("EURUSD", phrase("유로/달러", "EUR/USD"), Currency, Number),
+        kind(
+            "US_RATE",
+            phrase("미국 기준금리 (실효)", "Fed funds rate (effective)"),
             Interest,
             Percent,
         ),
-        fund("TLT", "미국 장기국채 ETF (TLT)", Interest),
-        kind("KR_BOND_2Y", "한국 국채 2년", Interest, Percent),
-        kind("KR_BOND_3Y", "한국 국채 3년", Interest, Percent),
-        kind("KR_BOND_5Y", "한국 국채 5년", Interest, Percent),
-        kind("KR_BOND_10Y", "한국 국채 10년", Interest, Percent),
-        kind("KR_BOND_20Y", "한국 국채 20년", Interest, Percent),
-        kind("KR_BOND_30Y", "한국 국채 30년", Interest, Percent),
-        fund("GLD", "금 ETF (GLD)", Material),
-        fund("SLV", "은 ETF (SLV)", Material),
-        fund("USO", "원유 ETF (USO)", Material),
-        fund("UNG", "천연가스 ETF (UNG)", Material),
-        fund("CPER", "구리 ETF (CPER)", Material),
-        fund("IBIT", "비트코인 ETF (IBIT)", Material),
-        kind("US_CPI", "미국 소비자물가 (1년 전 대비)", Economy, Percent),
         kind(
-            "US_CORE_CPI",
-            "미국 근원 소비자물가 (1년 전 대비)",
+            "US_3M",
+            phrase("미국 국채 3개월", "US Treasury 3M"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "US_2Y",
+            phrase("미국 국채 2년", "US Treasury 2Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "US_5Y",
+            phrase("미국 국채 5년", "US Treasury 5Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "US_10Y",
+            phrase("미국 국채 10년", "US Treasury 10Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "US_30Y",
+            phrase("미국 국채 30년", "US Treasury 30Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "US_10Y_2Y",
+            phrase("미국 장단기 금리차 (10년-2년)", "US yield spread (10Y-2Y)"),
+            Interest,
+            Percent,
+        ),
+        fund(
+            "TLT",
+            phrase("미국 장기국채 ETF (TLT)", "Long US Treasury ETF (TLT)"),
+            Interest,
+        ),
+        kind(
+            "KR_BOND_2Y",
+            phrase("한국 국채 2년", "Korea Treasury 2Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "KR_BOND_3Y",
+            phrase("한국 국채 3년", "Korea Treasury 3Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "KR_BOND_5Y",
+            phrase("한국 국채 5년", "Korea Treasury 5Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "KR_BOND_10Y",
+            phrase("한국 국채 10년", "Korea Treasury 10Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "KR_BOND_20Y",
+            phrase("한국 국채 20년", "Korea Treasury 20Y"),
+            Interest,
+            Percent,
+        ),
+        kind(
+            "KR_BOND_30Y",
+            phrase("한국 국채 30년", "Korea Treasury 30Y"),
+            Interest,
+            Percent,
+        ),
+        fund("GLD", phrase("금 ETF (GLD)", "Gold ETF (GLD)"), Material),
+        fund("SLV", phrase("은 ETF (SLV)", "Silver ETF (SLV)"), Material),
+        fund("USO", phrase("원유 ETF (USO)", "Oil ETF (USO)"), Material),
+        fund(
+            "UNG",
+            phrase("천연가스 ETF (UNG)", "Natural gas ETF (UNG)"),
+            Material,
+        ),
+        fund(
+            "CPER",
+            phrase("구리 ETF (CPER)", "Copper ETF (CPER)"),
+            Material,
+        ),
+        fund(
+            "IBIT",
+            phrase("비트코인 ETF (IBIT)", "Bitcoin ETF (IBIT)"),
+            Material,
+        ),
+        kind(
+            "US_CPI",
+            phrase("미국 소비자물가 (1년 전 대비)", "US CPI (YoY)"),
             Economy,
             Percent,
         ),
-        kind("US_JOBLESS", "미국 실업률", Economy, Percent),
+        kind(
+            "US_CORE_CPI",
+            phrase("미국 근원 소비자물가 (1년 전 대비)", "US core CPI (YoY)"),
+            Economy,
+            Percent,
+        ),
+        kind(
+            "US_JOBLESS",
+            phrase("미국 실업률", "US unemployment rate"),
+            Economy,
+            Percent,
+        ),
     ]
 };
 
@@ -236,6 +343,18 @@ mod tests {
         assert_eq!(index.history.len(), 2);
         assert!(Indicator::of("?", &values, None, "", Origin::Live).is_none());
         assert!(Indicator::of("KOSPI", &[], None, "", Origin::Live).is_none());
+    }
+
+    #[test]
+    fn indicators_have_names_in_both_languages() {
+        let name = || {
+            let of = Indicator::of("US_2Y", &days(&[dec!(4)]), None, "", Origin::Live);
+            of.unwrap().name
+        };
+        assert_eq!(name(), "미국 국채 2년");
+        crate::speak_here(crate::Language::English);
+        assert_eq!(name(), "US Treasury 2Y");
+        assert!(INDICATORS.iter().all(|kind| kind.name.is_ascii()));
     }
 
     #[test]

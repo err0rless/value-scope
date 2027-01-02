@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use vs_core::{Country, Stock, Symbol};
 
+use crate::names;
 use crate::wire::{Kind, Listing};
 
 /// More than anyone reads.
@@ -26,21 +27,26 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn of(stock: &Stock) -> Self {
+    pub fn of(stock: &Stock, english: Option<String>) -> Self {
         Self {
             symbol: stock.symbol.clone(),
             name: stock.name.clone(),
             market: stock.market.clone(),
             is_etf: stock.is_etf,
-            english: None,
+            english,
             kind: None,
         }
+    }
+
+    /// The name to show.
+    pub fn called(&self) -> String {
+        names::spoken(&self.name, self.english.as_deref(), &self.symbol)
     }
 
     fn stock(&self) -> Stock {
         Stock {
             symbol: self.symbol.clone(),
-            name: self.name.clone(),
+            name: self.called(),
             market: self.market.clone(),
             currency: self.symbol.country().currency(),
             shares_outstanding: None,
@@ -117,7 +123,7 @@ impl Directory {
         let scored = self.entries.iter().filter_map(|e| {
             let score = score(e, &wanted)?;
             let is_korean = e.symbol.country() == Country::Kr;
-            Some(((score, e.is_etf, is_korean, e.name.len()), e))
+            Some(((score, e.is_etf, is_korean, e.called().len()), e))
         });
         let mut found: Vec<_> = scored.collect();
         found.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.symbol.cmp(&y.symbol)));
@@ -152,6 +158,8 @@ fn score(entry: &Entry, wanted: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use vs_core::{Language, speak_here};
+
     use super::*;
 
     fn entry(symbol: &str, name: &str, is_etf: bool, english: Option<&str>) -> Entry {
@@ -220,5 +228,24 @@ mod tests {
         let day = "2026-07-03".parse().unwrap();
         directory.renew(day, vec![entry("AAPL", "애플", false, None)]);
         assert_eq!(found(&directory, "appleinc"), ["AAPL"]);
+    }
+
+    #[test]
+    fn names_and_the_search_follow_the_language() {
+        let mut directory = directory();
+        let listing = |symbol: &str, english: &str| Listing {
+            stock: entry(symbol, "", false, None).stock(),
+            english: Some(english.into()),
+            is_halted: false,
+            is_delisted: false,
+        };
+        let all = [listing("AAPL", "APPLE INC"), listing("TSLA", "")];
+        directory.learn(&["AAPL", "TSLA"].map(Symbol::new), &all);
+        let name = |text: &str| directory.find(text)[0].name.clone();
+        assert_eq!([name("애플"), name("apple")], ["애플", "애플"]);
+        speak_here(Language::English);
+        assert_eq!([name("애플"), name("apple")], ["Apple Inc", "Apple Inc"]);
+        // There is none, or nobody has asked for it yet.
+        assert_eq!([name("tsla"), name("005930")], ["테슬라", "삼성전자"]);
     }
 }

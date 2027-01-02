@@ -460,7 +460,7 @@ fn what_is_missing_says_why() {
         (
             World::Live,
             "detail NVDA; companies failed",
-            &[super::world::OFFLINE],
+            &[super::world::OFFLINE.get()],
         ),
         (
             World::Live,

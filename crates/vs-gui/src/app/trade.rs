@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use vs_core::{
     Command, Country, Currency, Decimal, Elsewhere, Holding, Order, OrderSize, OrderState, Origin,
-    Rule, RuleState, Side, Store, Symbol, TradeMode, Trigger,
+    Phrase, Rule, RuleState, Side, Store, Symbol, TradeMode, Trigger, is_english, phrase, tr, trf,
 };
 
 use super::{Act, Cx, Dialog, Page, is_cut_off, order, rules};
@@ -80,16 +80,16 @@ fn shown_mode(store: &Store, state: &State) -> TradeMode {
 /// What the orders of this mode work with: large the money that the chosen stock costs, and
 /// the other one below it. They are never added up.
 fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
-    const LABEL: &str = "주문 가능";
+    const LABEL: Phrase = phrase("주문 가능", "Buying power");
     let store = cx.store;
     let about = match store.mode {
-        TradeMode::Paper => "모의 계좌",
-        TradeMode::Live => "실제 계좌",
+        TradeMode::Paper => tr!("모의 계좌", "paper account"),
+        TradeMode::Live => tr!("실제 계좌", "live account"),
     };
     let Some(portfolio) = store.portfolio_of(store.mode) else {
         if is_cut_off(store) {
             let hero = Hero {
-                label: LABEL,
+                label: &LABEL,
                 about,
                 is_sample: false,
                 number: format::UNKNOWN.to_owned().into(),
@@ -97,24 +97,27 @@ fn cash(ui: &mut Ui, cx: &Cx, grid: &Grid, symbol: Option<&Symbol>) {
             };
             let around = page::hero(ui, grid, &hero);
             let (at, room) = (around.below.left_center(), around.below.width());
-            let text = "토스증권에 연결하지 못했습니다.";
+            let text = tr!(
+                "토스증권에 연결하지 못했습니다.",
+                "Couldn't connect to Toss Securities."
+            );
             text::paint_elided(ui, at, room, text, theme::regular(16.0), theme::muted());
         } else {
-            page::waiting(ui, grid, LABEL, about, 0.0);
+            page::waiting(ui, grid, &LABEL, about, 0.0);
         }
         return;
     };
     let currency = symbol.map_or(Currency::Usd, |s| s.country().currency());
     let (other, name) = match currency {
-        Currency::Usd => (Currency::Krw, "원화"),
-        Currency::Krw => (Currency::Usd, "달러"),
+        Currency::Usd => (Currency::Krw, tr!("원화", "Won")),
+        Currency::Krw => (Currency::Usd, tr!("달러", "Dollars")),
     };
     let sum = |currency| match portfolio.cash {
         Some(cash) => own::sum(currency, cash.of(currency)),
-        None => "알 수 없음".into(),
+        None => tr!("알 수 없음", "Unknown").into(),
     };
     let hero = Hero {
-        label: LABEL,
+        label: &LABEL,
         about,
         is_sample: portfolio.origin == Origin::Sample,
         number: sum(currency).into(),
@@ -145,25 +148,47 @@ fn others(ui: &mut Ui, cx: &Cx, state: &mut State) -> bool {
     }
     let is_live = other == TradeMode::Live;
     let name = chrome::mode_name(is_live);
+    let [said, kept] = [counted(orders, "open order"), counted(rules, "rule")];
     let text = match (orders, rules) {
-        (0, rules) if is_live => {
-            format!("실거래 규칙 {rules}개가 토스증권에 등록돼 있습니다.")
-        }
-        (0, rules) => format!("모의투자 규칙 {rules}개가 계속 실행 중입니다."),
-        (orders, 0) => format!("{name} 미체결 주문이 {orders}건 있습니다."),
+        (0, rules) if is_live => trf!(
+            "실거래 규칙 {rules}개가 토스증권에 등록돼 있습니다.",
+            "Live mode has {kept} registered at Toss Securities."
+        ),
+        (0, rules) => trf!(
+            "모의투자 규칙 {rules}개가 계속 실행 중입니다.",
+            "Paper mode has {kept} still running."
+        ),
+        (orders, 0) => trf!(
+            "{name} 미체결 주문이 {orders}건 있습니다.",
+            "{name} mode has {said}."
+        ),
         (orders, rules) => {
-            let what = if is_live {
-                "등록된"
-            } else {
-                "실행 중인"
+            let what = match is_live {
+                true => "등록된",
+                false => "실행 중인",
             };
-            format!("{name} 미체결 주문 {orders}건과 {what} 규칙 {rules}개가 있습니다.")
+            trf!(
+                "{name} 미체결 주문 {orders}건과 {what} 규칙 {rules}개가 있습니다.",
+                "{name} mode has {said} and {kept}."
+            )
         }
     };
     let action = if state.is_other {
-        ("돌아가기", "지금 거래 방식의 주문과 규칙 보기")
+        (
+            tr!("돌아가기", "Back"),
+            tr!(
+                "지금 거래 방식의 주문과 규칙 보기",
+                "Show orders and rules of the current mode"
+            ),
+        )
     } else {
-        ("보기", "다른 거래 방식의 주문과 규칙 보기")
+        (
+            tr!("보기", "Show"),
+            tr!(
+                "다른 거래 방식의 주문과 규칙 보기",
+                "Show orders and rules of the other mode"
+            ),
+        )
     };
     if aside(ui, "other mode", (is_live, true), &text, Some(action)) {
         state.is_other = !state.is_other;
@@ -177,7 +202,12 @@ fn other_accounts(ui: &mut Ui, cx: &mut Cx, is_first: bool) {
     for (i, left) in store.elsewhere.iter().enumerate() {
         // One that these keys don't know can't be chosen.
         let action = left.account.as_ref();
-        let action = action.map(|_| ("계좌 바꾸기", "설정에서 계좌 바꾸기"));
+        let action = action.map(|_| {
+            (
+                tr!("계좌 바꾸기", "Switch account"),
+                tr!("설정에서 계좌 바꾸기", "Switch account in Settings"),
+            )
+        });
         let (salt, kind) = (("other account", i), (true, is_first && i == 0));
         if aside(ui, salt, kind, &elsewhere(left), action) {
             cx.act(Act::Go(Page::Settings));
@@ -185,17 +215,34 @@ fn other_accounts(ui: &mut Ui, cx: &mut Cx, is_first: bool) {
     }
 }
 
+/// `1 rule`, `2 rules`, for English texts only.
+fn counted(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", format::plural(count))
+}
+
 /// What goes on in an account that isn't on screen.
 pub(super) fn elsewhere(left: &Elsewhere) -> String {
+    let orders = counted(left.orders, "open order");
+    let rules = counted(left.rules, "rule");
+    let said = match (left.orders, left.rules) {
+        (0, _) => rules,
+        (_, 0) => orders,
+        _ => format!("{orders} and {rules}"),
+    };
     let what = match (left.orders, left.rules) {
-        (0, rules) => format!("규칙 {rules}개가"),
-        (orders, 0) => format!("미체결 주문 {orders}건이"),
-        (orders, rules) => format!("미체결 주문 {orders}건과 규칙 {rules}개가"),
+        (0, rules) => trf!("규칙 {rules}개가", "{said}"),
+        (orders, 0) => trf!("미체결 주문 {orders}건이", "{said}"),
+        (orders, rules) => trf!("미체결 주문 {orders}건과 규칙 {rules}개가", "{said}"),
     };
     match &left.account {
-        Some(account) => format!("화면에 없는 계좌 {account}에 실거래 {what} 있습니다."),
-        None => format!(
-            "지금 키로 볼 수 없는 계좌에 실거래 {what} 있습니다. 토스증권 앱에서만 취소할 수 있습니다."
+        Some(account) => trf!(
+            "화면에 없는 계좌 {account}에 실거래 {what} 있습니다.",
+            "Account {account}, which isn't on screen, has live {what}."
+        ),
+        None => trf!(
+            "지금 키로 볼 수 없는 계좌에 실거래 {what} 있습니다. 토스증권 앱에서만 취소할 수 있습니다.",
+            "An account that this key can't see has live {what}. They can only be \
+                 canceled in the Toss Securities app."
         ),
     }
 }
@@ -264,10 +311,24 @@ fn open_orders(ui: &mut Ui, cx: &mut Cx, mode: TradeMode) {
     let store = cx.store;
     let of_mode = store.orders.iter().filter(|o| o.mode == mode);
     let open: Vec<&Order> = of_mode.filter(|o| o.state.is_open()).collect();
-    let count = format!("{}건", open.len());
-    heading(ui, store, "미체결 주문", count, mode, |_| {});
+    let count = trf!("{}건", "{}", open.len());
+    heading(
+        ui,
+        store,
+        tr!("미체결 주문", "Open orders"),
+        count,
+        mode,
+        |_| {},
+    );
     if open.is_empty() {
-        page::empty(ui, "체결을 기다리는 주문이 없습니다.", None);
+        page::empty(
+            ui,
+            tr!(
+                "체결을 기다리는 주문이 없습니다.",
+                "No orders are waiting to be filled."
+            ),
+            None,
+        );
     }
     for order in open {
         order_row(ui, cx, order);
@@ -279,10 +340,21 @@ fn past_orders(ui: &mut Ui, cx: &mut Cx, state: &mut State, mode: TradeMode) {
     let store = cx.store;
     let of_mode = store.orders.iter().filter(|o| o.mode == mode);
     let past: Vec<&Order> = of_mode.filter(|o| !o.state.is_open()).collect();
-    let count = format!("{}건", past.len());
-    heading(ui, store, "지난 주문", count, mode, |_| {});
+    let count = trf!("{}건", "{}", past.len());
+    heading(
+        ui,
+        store,
+        tr!("지난 주문", "Past orders"),
+        count,
+        mode,
+        |_| {},
+    );
     if past.is_empty() {
-        page::empty(ui, "지난 주문이 없습니다.", None);
+        page::empty(
+            ui,
+            tr!("지난 주문이 없습니다.", "There are no past orders."),
+            None,
+        );
         return;
     }
     let shown = if state.shows_all {
@@ -294,7 +366,7 @@ fn past_orders(ui: &mut Ui, cx: &mut Cx, state: &mut State, mode: TradeMode) {
         order_row(ui, cx, order);
     }
     if shown < past.len() {
-        let text = format!("{}건 더 보기", past.len() - shown);
+        let text = trf!("{}건 더 보기", "See {} more", past.len() - shown);
         ui.add_space(4.0);
         if more(ui, &text, &text).clicked() {
             state.shows_all = true;
@@ -319,14 +391,16 @@ fn stocks(
         held.iter().map(|h| &h.symbol).collect()
     };
     list.sort_by_key(|s| s.country() == Country::Kr);
-    page::section(ui, "주문할 종목", |ui| {
+    page::section(ui, tr!("주문할 종목", "Stocks to order"), |ui| {
         let names = [
-            format!("보유 {}", held.len()),
-            format!("관심 {}", store.watched.len()),
+            trf!("보유 {}", "Holdings {}", held.len()),
+            trf!("관심 {}", "Watchlist {}", store.watched.len()),
         ];
         let choices = [
-            Choice::new(false, &names[0]).named("보유 종목에서 고르기"),
-            Choice::new(true, &names[1]).named("관심 종목에서 고르기"),
+            Choice::new(false, &names[0])
+                .named(tr!("보유 종목에서 고르기", "Choose from holdings")),
+            Choice::new(true, &names[1])
+                .named(tr!("관심 종목에서 고르기", "Choose from watchlist")),
         ];
         let place = (ui.max_rect(), Align::Max);
         words(ui, "stocks", place, &mut state.lists_watched, &choices);
@@ -335,9 +409,12 @@ fn stocks(
     motion::swap(ui, ui.id().with("stocks"), lists, |ui| {
         if list.is_empty() {
             let text = if lists_watched {
-                "관심 종목이 없습니다. 종목의 별을 누르면 여기에 나옵니다."
+                tr!(
+                    "관심 종목이 없습니다. 종목의 별을 누르면 여기에 나옵니다.",
+                    "The watchlist is empty. Press the star of a stock to add it."
+                )
             } else {
-                "보유한 종목이 없습니다."
+                tr!("보유한 종목이 없습니다.", "You don't hold any stocks.")
             };
             page::empty(ui, text, None);
             return;
@@ -368,7 +445,7 @@ fn stock_row(
     const BUTTON: f32 = 48.0;
     const BUTTONS: f32 = 2.0 * BUTTON + 4.0;
     let name = store.name(symbol);
-    let label = format!("{name} 주문하기");
+    let label = trf!("{name} 주문하기", "Order {name}");
     let mut side = None;
     let response = page::choice_row(ui, symbol, ROW, &label, is_chosen, |ui, rect, _| {
         let (first, second) = (rect.center().y - 10.0, rect.center().y + 10.0);
@@ -412,7 +489,7 @@ fn stock_row(
             let mut has_focus = false;
             for (way, can) in [(Side::Sell, held.is_some()), (Side::Buy, true)] {
                 let word = format::side(way);
-                let label = format!("{name} {word} 준비");
+                let label = trf!("{name} {word} 준비", "Prepare: {word} {name}");
                 let button = Button::new(word).named(&label).small().enabled(can);
                 let response = button.width(BUTTON).show(ui);
                 if response.clicked() {
@@ -441,20 +518,21 @@ const ROW: f32 = 54.0;
 /// What has become of an order, and whether somebody has to look after it.
 fn order_state(order: &Order) -> (&'static str, bool) {
     match order.state {
-        OrderState::Pending => ("대기 중", false),
-        OrderState::Partial => ("일부 체결", false),
-        OrderState::Filled => ("체결됨", false),
-        OrderState::Canceling => ("취소하는 중", false),
-        OrderState::Canceled => ("취소됨", false),
-        OrderState::Replacing => ("정정하는 중", false),
-        OrderState::Replaced => ("정정됨", false),
-        OrderState::Rejected => ("거절됨", true),
-        OrderState::Unknown => ("접수 확인 필요", true),
+        OrderState::Pending => (tr!("대기 중", "Waiting"), false),
+        OrderState::Partial => (tr!("일부 체결", "Partly filled"), false),
+        OrderState::Filled => (tr!("체결됨", "Filled"), false),
+        OrderState::Canceling => (tr!("취소하는 중", "Canceling"), false),
+        OrderState::Canceled => (tr!("취소됨", "Canceled"), false),
+        OrderState::Replacing => (tr!("정정하는 중", "Changing"), false),
+        OrderState::Replaced => (tr!("정정됨", "Changed"), false),
+        OrderState::Rejected => (tr!("거절됨", "Rejected"), true),
+        OrderState::Unknown => (tr!("접수 확인 필요", "Not confirmed"), true),
     }
 }
 
 fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
-    const CANCEL: f32 = 66.0;
+    // As wide as the button and a little room before it.
+    let cancel = if is_english() { 84.0 } else { 66.0 };
     let (state, is_problem) = order_state(order);
     let about = about_order(cx, order);
     // What is wrong is never cut off.
@@ -467,13 +545,18 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         ui.add_space(height);
         return;
     }
-    let name = format!("{} {} 주문", order.name, format::side(order.side));
+    let name = trf!(
+        "{} {} 주문",
+        "{}: {} order",
+        order.name,
+        format::side(order.side)
+    );
     let can_cancel = matches!(order.state, OrderState::Pending | OrderState::Partial);
     let mut is_canceled = false;
     let mut is_cut = false;
     let response = page::row(ui, &order.id, height, &name, |ui, rect, _| {
         let (first, second) = (rect.top() + 17.0, rect.top() + 37.0);
-        let end = rect.right() - if can_cancel { CANCEL } else { 0.0 };
+        let end = rect.right() - if can_cancel { cancel } else { 0.0 };
         let right = Align2::RIGHT_CENTER;
         let (font, color) = if is_problem {
             (theme::semibold(14.0), theme::text())
@@ -500,8 +583,8 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         );
         if order.rule.is_some() {
             let at = pos2(title.right() + 7.0, first);
-            if at.x + tag_width(ui, "자동") < place.left() {
-                put_tag(ui, at, "자동");
+            if at.x + tag_width(ui, tr!("자동", "Rule")) < place.left() {
+                put_tag(ui, at, tr!("자동", "Rule"));
             }
         }
         if let Some(words) = words {
@@ -529,9 +612,9 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         (_, is_cut) = text::paint_elided(ui, at, room, &about, font, theme::muted());
         if can_cancel {
             let id = Id::new(("cancel", &order.id));
-            page::at_end(ui, id, rect.right_center(), CANCEL - 8.0, |ui| {
-                let label = format!("{name} 취소");
-                let button = Button::new("취소").named(&label).small();
+            page::at_end(ui, id, rect.right_center(), cancel - 8.0, |ui| {
+                let label = trf!("{name} 취소", "Cancel {name}");
+                let button = Button::new(tr!("취소", "Cancel")).named(&label).small();
                 is_canceled = button.show(ui).clicked();
             });
         }
@@ -541,7 +624,7 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
         return;
     }
     let rule = order.rule.as_ref();
-    let rule = rule.map(|rule| format!("규칙: {}", own::told(rule)));
+    let rule = rule.map(|rule| trf!("규칙: {}", "Rule: {}", own::told(rule)));
     let note = order.note.as_ref();
     let note = note.map(|note| own::told(note).into_owned());
     let note = note.filter(|note| !about.contains(note));
@@ -557,7 +640,12 @@ fn order_row(ui: &mut Ui, cx: &mut Cx, order: &Order) {
 /// What the order asks for and since when, or what is wrong with it.
 fn about_order(cx: &Cx, order: &Order) -> String {
     if order.state == OrderState::Unknown {
-        return "주문이 들어갔을 수 있습니다. 토스증권에서 확인하고, 다시 주문하지 마세요.".into();
+        return tr!(
+            "주문이 들어갔을 수 있습니다. 토스증권에서 확인하고, 다시 주문하지 마세요.",
+            "The order may have been accepted. Check at Toss Securities, and don't order \
+             again."
+        )
+        .into();
     }
     let note = order.note.as_deref().map(own::told);
     if let (OrderState::Rejected, Some(note)) = (order.state, &note) {
@@ -613,14 +701,24 @@ fn automatic(
 ) {
     let store = cx.store;
     let list: Vec<&Rule> = store.rules.iter().filter(|r| r.mode == mode).collect();
-    let count = format!("{}개", list.len());
-    heading(ui, store, "자동매매", count, mode, |ui| {
-        if mode == store.mode && more(ui, "규칙 만들기", "규칙 만들기").clicked() {
+    let count = trf!("{}개", "{}", list.len());
+    heading(ui, store, tr!("자동매매", "Rules"), count, mode, |ui| {
+        if mode == store.mode
+            && more(
+                ui,
+                tr!("규칙 만들기", "New rule"),
+                tr!("규칙 만들기", "New rule"),
+            )
+            .clicked()
+        {
             make_rule(cx, symbol);
         }
     });
     if list.is_empty() {
-        let text = "정한 가격이나 지표에 닿으면 대신 주문하는 규칙을 만들 수 있습니다.";
+        let text = tr!(
+            "정한 가격이나 지표에 닿으면 대신 주문하는 규칙을 만들 수 있습니다.",
+            "A rule orders for you once a price or an indicator reaches what you set."
+        );
         page::empty(ui, text, None);
         return;
     }
@@ -645,11 +743,11 @@ fn make_rule(cx: &mut Cx, symbol: Option<&Symbol>) {
 /// What a rule is doing, and whether somebody has to look after it.
 fn rule_state(state: RuleState) -> (&'static str, bool) {
     match state {
-        RuleState::Watching => ("감시 중", false),
-        RuleState::Paused => ("일시 정지", false),
-        RuleState::Done => ("실행됨", false),
-        RuleState::Expired => ("기간 끝남", false),
-        RuleState::Failed => ("실패", true),
+        RuleState::Watching => (tr!("감시 중", "Watching"), false),
+        RuleState::Paused => (tr!("일시 정지", "Paused"), false),
+        RuleState::Done => (tr!("실행됨", "Done"), false),
+        RuleState::Expired => (tr!("기간 끝남", "Expired"), false),
+        RuleState::Failed => (tr!("실패", "Failed"), true),
     }
 }
 
@@ -670,7 +768,9 @@ fn rule(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule) {
     let height = RULE_NAME + words.size().y + gauge + RULE_END;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let name = own::told(&rule.draft.name);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("규칙 {name}")));
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Label, true, trf!("규칙 {name}", "Rule {name}"))
+    });
     let y = rect.top() + 14.0;
     let (word, is_problem) = rule_state(rule.state);
     let is_on = rule.state == RuleState::Watching;
@@ -716,12 +816,15 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
     let currency = rule.draft.symbol.country().currency();
     let now = store.quotes.get(&rule.draft.symbol).map(|q| q.price);
     let marks: Vec<(Decimal, &str)> = match rule.draft.trigger {
-        Trigger::PriceAtMost(price) => vec![(price, "이하")],
-        Trigger::PriceAtLeast(price) => vec![(price, "이상")],
+        Trigger::PriceAtMost(price) => vec![(price, tr!("이하", "or lower"))],
+        Trigger::PriceAtLeast(price) => vec![(price, tr!("이상", "or higher"))],
         Trigger::Bracket {
             stop_loss,
             take_profit,
-        } => vec![(stop_loss, "손절"), (take_profit, "익절")],
+        } => vec![
+            (stop_loss, tr!("손절", "Stop-loss")),
+            (take_profit, tr!("익절", "Take-profit")),
+        ],
         _ => return,
     };
     let known = marks.iter().map(|(price, _)| *price).chain(now);
@@ -777,7 +880,7 @@ fn gauge(ui: &Ui, store: &Store, rule: &Rule, rect: Rect) {
         let at = x(now);
         painter.circle_filled(pos2(at, line.center().y), 7.0, theme::canvas()[1]);
         painter.circle_filled(pos2(at, line.center().y), 5.0, theme::text());
-        let text = format!("지금 {}", format::price(currency, now));
+        let text = trf!("지금 {}", "Now {}", format::price(currency, now));
         label(&text, at, theme::text());
     }
     for (price, name) in marks {
@@ -792,16 +895,19 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
     let about = match latest {
         Some(entry) => {
             let text = own::told(&entry.text);
-            format!("{} {text}", format::ago(now, entry.at))
+            trf!("{} {text}", "{}: {text}", format::ago(now, entry.at))
         }
-        None => format!("{}에 만듦", format::ago(now, rule.created)),
+        None => trf!("{}에 만듦", "created {}", format::ago(now, rule.created)),
     };
     let until = format::day(now.date_naive(), rule.draft.until);
-    let until = format!("{until}까지");
+    let until = trf!("{until}까지", "Until {until}");
     let text = match rule.state {
         // It may order until the broker has forgotten it.
         state if rule.is_registered && state != RuleState::Watching => {
-            format!("토스증권에 아직 등록돼 있습니다 · {about}")
+            trf!(
+                "토스증권에 아직 등록돼 있습니다 · {about}",
+                "Still registered at Toss Securities · {about}"
+            )
         }
         RuleState::Watching | RuleState::Paused => format!("{until} · {about}"),
         _ => about,
@@ -820,21 +926,21 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
     page::at_end(ui, id, end, 112.0, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let name = own::told(&rule.draft.name);
-        let label = format!("{name} 삭제");
+        let label = trf!("{name} 삭제", "Delete {name}");
         if icon_button(ui, Icon::Trash, &label, true).clicked() {
             let (id, name) = (rule.id.clone(), rule.draft.name.clone());
             cx.act(Act::Ask(Dialog::DeleteRule { id, name }));
         }
         match rule.state {
             RuleState::Watching => {
-                let label = format!("{name} 일시 정지");
+                let label = trf!("{name} 일시 정지", "Pause {name}");
                 if icon_button(ui, Icon::Pause, &label, true).clicked() {
                     cx.send(Command::SetRuleActive(rule.id.clone(), false));
                 }
             }
             // The broker only takes one for real money while that is used.
             RuleState::Paused | RuleState::Failed if rule.mode == cx.store.mode => {
-                let label = format!("{name} 다시 시작");
+                let label = trf!("{name} 다시 시작", "Start {name} again");
                 if icon_button(ui, Icon::Play, &label, true).clicked() {
                     resume(cx, rule);
                 }
@@ -843,7 +949,7 @@ fn controls(ui: &mut Ui, cx: &mut Cx, state: &mut State, rule: &Rule, rect: Rect
         }
         if !rule.history.is_empty() {
             let is_open = state.opened.as_deref() == Some(&rule.id);
-            let label = format!("{name} 기록");
+            let label = trf!("{name} 기록", "History of {name}");
             if icon_button(ui, Icon::Clock, &label, true).clicked() {
                 state.opened = (!is_open).then(|| rule.id.clone());
             }

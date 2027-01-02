@@ -1,6 +1,7 @@
 //! The text of a filing, for the assistant.
 
 use std::io::Read;
+use vs_core::trf;
 
 use crate::news::plain;
 
@@ -121,12 +122,13 @@ fn shortened(text: &str, most: usize) -> String {
     });
     let take = |text: &str, n| text.chars().take(n).collect::<String>();
     match heart {
-        Some(at) => format!(
+        Some(at) => trf!(
             "{}\n[중략]\n{}\n[이하 생략]",
+            "{}\n[part left out]\n{}\n[rest left out]",
             take(text, begin),
             take(&text[at..], most - begin)
         ),
-        None => format!("{}\n[이하 생략]", take(text, most)),
+        None => trf!("{}\n[이하 생략]", "{}\n[rest left out]", take(text, most)),
     }
 }
 
