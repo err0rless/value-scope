@@ -33,7 +33,11 @@ A figure that isn't known is shown as unknown, never guessed, and samples are al
 
 ## Getting started
 
-There is no ready-made download. The app is built in WSL for 64-bit Windows, which needs:
+Download `value-scope.exe` from the [latest release](https://github.com/err0rless/value-scope/releases/latest). It is a single file for 64-bit Windows, needs no installation and can be anywhere. It isn't signed, so Windows may ask before it starts it for the first time.
+
+### Building it yourself
+
+The app is built in WSL, which needs:
 
 - Rust 1.89 or later, with the Windows target
 - Visual Studio C++ tools and the Windows SDK on the Windows side
