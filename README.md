@@ -1,0 +1,110 @@
+<p align="center">
+  <img src="docs/images/logo.png" width="112" alt="">
+</p>
+
+<h1 align="center">ValueScope</h1>
+
+<p align="center">
+  A Windows desktop app that shows your Toss Securities account, Korean and American stocks,<br>
+  company figures, filings and news in one place.
+</p>
+
+![Home: market indicators, news and the watch list](docs/images/home.png)
+
+![Details of a stock in dark mode](docs/images/detail.png)
+
+The pictures show made-up sample data. The interface is in Korean.
+
+> [!NOTE]
+> **Trading is turned off for now.** The app only reads your account. The engine for orders, paper trading and automatic rules is still in the code and tested, see [Trading](#trading).
+
+## Features
+
+- **Account**: holdings, cash in won and dollars, and profit, read from Toss Securities. Amounts can be hidden with one click.
+- **Stocks**: charts of up to five years, PER, PBR, EV/EBITDA, dividend yield and other figures, with filings and news next to them.
+- **Details**: valuation against the company's own history, growth, profitability, debt and shareholder returns in plain sentences, and a comparison with other companies of the same sector.
+- **Stock finder**: search Korean and American companies by conditions such as valuation, growth and margins.
+- **Markets**: indices, exchange rates, yields, commodities and economic statistics, each with its source and date.
+- **News**: the whole market, fields of business or single stocks. The same story from several publishers is shown once.
+- **Assistant** (optional): explains figures, filings and news through your own Claude Code or Codex. You can also point it at a single line of the details and ask about that.
+- **Light and dark** appearance.
+
+A figure that isn't known is shown as unknown, never guessed, and samples are always marked as such.
+
+## Getting started
+
+There is no ready-made download. The app is built in WSL for 64-bit Windows, which needs:
+
+- Rust 1.89 or later, with the Windows target
+- Visual Studio C++ tools and the Windows SDK on the Windows side
+- `libssl-dev` and `pkg-config` in WSL, for the tests and other Linux builds
+
+```sh
+git clone https://github.com/err0rless/value-scope.git
+cd value-scope
+rustup target add x86_64-pc-windows-msvc
+scripts/build-windows.sh
+```
+
+The result is a single file, `dist/value-scope.exe`.
+
+### Connections
+
+The app starts without any keys: prices and holdings are samples then, while news and American filings are real. Everything below is entered in the settings of the app (`설정`).
+
+| Connection | What it adds | What you need |
+| --- | --- | --- |
+| [Toss Securities Open API](https://developers.tossinvest.com) | Your account and live prices | Client id and secret, and your public IP address on its list of allowed ones |
+| [OpenDART](https://opendart.fss.or.kr) | Korean filings and financial statements | Free key |
+| [SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | The text of American filings, and some figures that are only there | A contact address, which the SEC asks for |
+| [Tiingo](https://www.tiingo.com) | Dividend yields of American ETFs | Free token |
+| Claude Code or Codex | The assistant | The tool installed and signed in |
+
+### Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl+F` or `Ctrl+K` | Search for a stock |
+| `Ctrl+J` | Ask the assistant |
+| `Ctrl+H` | Hide or show amounts |
+| `Ctrl+R` or `F5` | Refresh |
+| `Ctrl+1`, `Ctrl+2`, … | Go to a tab |
+| Side buttons of the mouse | Back and forward |
+
+## Privacy
+
+- Keys are kept in Windows Credential Manager, never in files.
+- Settings, the watch list and caches stay on your computer, in `%LOCALAPPDATA%\value-scope`.
+- News searches contain the names of the stocks you follow, so Google News can see those.
+- The assistant is off until you choose a tool. Quantities and values of your holdings are only sent to it if you allow that separately. [docs/ai.md](docs/ai.md) lists what is sent.
+
+## Trading
+
+`TRADES` in [`crates/vs-gui/src/main.rs`](crates/vs-gui/src/main.rs) is `false`, and every command that could lead to an order is refused. Setting it to `true` and building again brings trading back **with real money**. Read [docs/trading-safety.md](docs/trading-safety.md) first.
+
+## Development
+
+The app is written in Rust with [egui](https://github.com/emilk/egui).
+
+```sh
+cargo fmt
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Tests use a local fake server and never reach a real account.
+
+| Crate | Contents |
+| --- | --- |
+| `vs-core` | Shared data types, commands and events |
+| `vs-toss` | Toss Securities: account, prices, orders and rules |
+| `vs-data` | News, filings, financial figures and indicators |
+| `vs-ai` | The assistant |
+| `vs-engine` | Joins the sources behind one service |
+| `vs-gui` | The window |
+
+More in [architecture](docs/architecture.md), [data sources](docs/data-sources.md), [design](docs/design.md) and [development](docs/development.md).
+
+## Disclaimer
+
+This is a personal project, not affiliated with or endorsed by Toss Securities. Nothing in it is investment advice, and figures may be late or wrong. Data from Toss Securities and Tiingo is for your own use only and must not be passed on. See the [terms of each source](docs/data-sources.md#terms).
