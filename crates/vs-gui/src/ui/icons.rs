@@ -256,12 +256,29 @@ impl<'a> Pen<'a> {
     }
 }
 
+/// Broad, with round tips.
 fn star() -> Vec<(f32, f32)> {
+    const STEPS: usize = 5;
+    const TIP: f32 = 7.3;
+    const HOLLOW: f32 = 3.9;
+    /// How much of an edge the curve at a tip and the one in a hollow take.
+    const ROUND: (f32, f32) = (0.36, 0.14);
+    let corner = |i: usize| {
+        let (sin, cos) = ((i as f32 / 10.0 - 0.25) * TAU).sin_cos();
+        let radius = if i % 2 == 0 { TIP } else { HOLLOW };
+        (8.0 + radius * cos, 8.5 + radius * sin)
+    };
+    let between =
+        |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
     (0..10)
-        .map(|i| {
-            let a = (i as f32 / 10.0 - 0.25) * TAU;
-            let radius = if i % 2 == 0 { 6.6 } else { 2.9 };
-            (8.0 + radius * a.cos(), 8.5 + radius * a.sin())
+        .flat_map(|i| {
+            let (before, at, after) = (corner(i + 9), corner(i), corner(i + 1));
+            let round = if i % 2 == 0 { ROUND.0 } else { ROUND.1 };
+            let (from, to) = (between(at, before, round), between(at, after, round));
+            (0..=STEPS).map(move |step| {
+                let t = step as f32 / STEPS as f32;
+                between(between(from, at, t), between(at, to, t), t)
+            })
         })
         .collect()
 }
