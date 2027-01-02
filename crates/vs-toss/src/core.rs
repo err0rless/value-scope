@@ -1,6 +1,7 @@
 //! One thread owns all state and tells the screen about it. Requests run on other threads
 //! and come back as messages, so nothing in here ever waits for the network.
 
+mod detail;
 mod elsewhere;
 mod link;
 mod look;
@@ -303,6 +304,7 @@ pub struct Core {
 
     settings: Settings,
     market: Market,
+    details: detail::Details,
     real: Real,
     mode: TradeMode,
     desk: Desk,
@@ -365,6 +367,7 @@ impl Core {
             looked: (now, SystemTime::now()),
             settings: Settings::default(),
             market: Market::default(),
+            details: detail::Details::default(),
             real: Real::default(),
             mode: TradeMode::Paper,
             desk: Desk::default(),
@@ -497,6 +500,7 @@ impl Core {
             Command::LoadCandles(symbol, interval) => self.load_candles(symbol, interval),
             Command::Search(text) => self.search(text),
             Command::LoadScreening => self.list_all(),
+            Command::LoadDetail(symbol) => self.load_detail(symbol),
             Command::Watch(symbol, is_on) => self.watch(symbol, is_on),
             Command::Refresh => self.refresh(),
             Command::CheckOrder(draft) => self.check(draft),

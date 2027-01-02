@@ -30,6 +30,8 @@ pub struct Store {
     pub found: Option<(String, Vec<Stock>)>,
     pub watched: Vec<Symbol>,
     pub screening: Screening,
+    pub sectors: HashMap<Symbol, Vec<Business>>,
+    pub pressure: HashMap<Symbol, Pressure>,
     pub orders: Vec<Order>,
     pub rules: Vec<Rule>,
     /// What goes on in accounts that aren't on screen.
@@ -116,6 +118,12 @@ impl Store {
             Event::Watched(symbols) => self.watched = symbols,
             Event::Listed(..) => {}
             Event::Screening(screening) => self.screening = screening,
+            Event::Sectors(symbol, sectors) => {
+                self.sectors.insert(symbol, sectors);
+            }
+            Event::Pressure(symbol, pressure) => {
+                self.pressure.insert(symbol, *pressure);
+            }
             Event::Orders(orders) => self.orders = orders,
             Event::Rules(rules) => self.rules = rules,
             Event::Elsewhere(elsewhere) => self.elsewhere = elsewhere,

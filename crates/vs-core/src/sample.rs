@@ -213,6 +213,51 @@ pub fn flows(symbol: &Symbol) -> Vec<Flow> {
         .collect()
 }
 
+/// Among made-up companies, as [`screening`] has figures for these.
+pub fn sectors(symbol: &Symbol) -> Vec<Business> {
+    let rows = screening().rows;
+    let alike = rows
+        .iter()
+        .filter(|r| r.symbol.country() == symbol.country());
+    let alike: Vec<Symbol> = alike.map(|r| r.symbol.clone()).collect();
+    let part = |step: usize| {
+        let others = alike.iter().filter(|s| *s != symbol).step_by(step);
+        std::iter::once(symbol.clone())
+            .chain(others.cloned())
+            .collect()
+    };
+    let sector = |name: &str, depth, step| Business {
+        name: name.into(),
+        depth,
+        members: part(step),
+    };
+    vec![sector("예시 업종", 2, 25), sector("예시 산업", 0, 6)]
+}
+
+pub fn pressure(symbol: &Symbol) -> Option<Pressure> {
+    if symbol.country() == Country::Us {
+        return None;
+    }
+    let mut random = Random::of(&format!("{symbol}pressure"));
+    let today = now().date_naive();
+    let mut walk = |from: f64, by: f64| -> Vec<DayPart> {
+        let mut value = from;
+        let days = (1..140).rev().map(|i| today - Duration::days(i));
+        let open = days.filter(|day| day.weekday().num_days_from_monday() < 5);
+        open.map(|day| {
+            value = (value + random.swing() * by).clamp(from * 0.3, from * 2.5);
+            (day, value)
+        })
+        .collect()
+    };
+    Some(Pressure {
+        sold_short: walk(0.045, 0.02),
+        on_credit: walk(0.006, 0.0002),
+        lent: walk(0.021, 0.0006),
+        origin: Origin::Sample,
+    })
+}
+
 pub fn indicators() -> Vec<Indicator> {
     /// The value and its last change, which is a difference for percentages.
     fn of(id: &str) -> (f64, f64) {
@@ -1220,6 +1265,16 @@ impl Service for SampleService {
                     })
                     .collect();
                 inner.events.push(Event::Found(text, found));
+            }
+            Command::LoadDetail(symbol) => {
+                inner
+                    .events
+                    .push(Event::Sectors(symbol.clone(), sectors(&symbol)));
+                if let Some(pressure) = pressure(&symbol) {
+                    inner
+                        .events
+                        .push(Event::Pressure(symbol, Box::new(pressure)));
+                }
             }
             Command::LoadScreening => inner.events.push(Event::Screening(screening())),
             Command::Watch(symbol, is_on) => {

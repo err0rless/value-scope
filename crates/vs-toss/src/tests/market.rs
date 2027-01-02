@@ -278,6 +278,49 @@ fn all_companies_are_told_with_prices_and_shares() {
 }
 
 #[test]
+fn companies_in_the_same_business_are_found_from_the_widest_sector_down() {
+    let mut screen = Screen::connected();
+    screen.send(Command::LoadDetail(symbol("AAPL")));
+    screen.wait("the sectors", |s| {
+        s.store.sectors.contains_key(&symbol("AAPL"))
+    });
+    let found = screen.seen().store.sectors[&symbol("AAPL")].clone();
+    let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["업종 111", "업종 11", "업종 1"]);
+    assert_eq!(found[0].members, [symbol("NVDA"), symbol("AAPL")]);
+    // Nobody has to look below a sector without the stock.
+    assert!(asked(&screen, "/api/v1/sectors/21/stocks").is_empty());
+    assert!(screen.seen().store.pressure.is_empty());
+    // It is kept for the next start, too.
+    screen.stop();
+    screen.start();
+    screen.wait("the connection", |s| !s.store.hours.is_empty());
+    screen.send(Command::LoadDetail(symbol("NVDA")));
+    screen.wait("the sectors", |s| {
+        s.store.sectors.contains_key(&symbol("NVDA"))
+    });
+    assert_eq!(asked(&screen, "/api/v1/sectors").len(), 1);
+    assert_eq!(asked(&screen, "/api/v1/sectors/1/stocks").len(), 1);
+}
+
+#[test]
+fn what_is_borrowed_of_a_korean_stock_is_told() {
+    let screen = Screen::connected();
+    screen.send(Command::Open(symbol("005930")));
+    screen.wait("the stock", |s| {
+        s.store.stocks.contains_key(&symbol("005930"))
+    });
+    screen.send(Command::LoadDetail(symbol("005930")));
+    screen.wait("the pressure", |s| !s.store.pressure.is_empty());
+    let found = screen.seen().store.pressure[&symbol("005930")].clone();
+    let short: Vec<f64> = found.sold_short.iter().map(|(_, part)| *part).collect();
+    assert_eq!(short, [0.03, 0.05]);
+    assert_eq!(found.on_credit.len(), 1);
+    assert_eq!(found.lent.len(), 1);
+    assert!(found.lent[0].1 > 0.0);
+}
+
+#[test]
 fn a_stock_that_nobody_knows_doesnt_stop_the_others() {
     let screen = Screen::connected();
     screen.send(Command::Watch(symbol("NOPE"), true));

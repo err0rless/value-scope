@@ -16,6 +16,7 @@ pub enum Group {
     MarketData,
     Chart,
     Ranking,
+    Sector,
     Indicator,
     IndicatorChart,
     Order,
@@ -33,7 +34,7 @@ impl Group {
         match self {
             Self::Account | Self::StockAll => 1.0,
             // For order information that is the limit of the first minutes of a day.
-            Self::MarketInfo | Self::OrderInfo => 3.0,
+            Self::MarketInfo | Self::OrderInfo | Self::Sector => 3.0,
             Self::Auth
             | Self::Asset
             | Self::Stock

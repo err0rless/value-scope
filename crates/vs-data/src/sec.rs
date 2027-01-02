@@ -3,7 +3,7 @@
 //! Companies choose among many names for the same figure and report quarters as sums since
 //! the start of the business year. This turns them into the last four quarters.
 
-pub mod all;
+pub(crate) mod all;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

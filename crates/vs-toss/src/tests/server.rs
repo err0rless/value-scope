@@ -567,6 +567,37 @@ impl World {
                     "foreigner": {"netBuyVolume": "119900"}}], "nextUntil": null}),
                 )
             }
+            ("GET", ["stocks", _, "short-selling"]) => ok(json!({"records": [
+                {"date": "2026-07-16", "shortSellingAmountRate": "0.05"},
+                {"date": "2026-07-15", "shortSellingAmountRate": null},
+                {"date": "2026-07-14", "shortSellingAmountRate": "0.03"}]})),
+            ("GET", ["stocks", _, "credit-trades"]) => ok(json!({"records": [
+                {"date": "2026-07-15", "marginLoan": {"balanceRate": "0.0042"}},
+                {"date": "2026-07-14", "marginLoan": null}]})),
+            ("GET", ["stocks", _, "securities-lending"]) => {
+                ok(json!({"records": [{"date": "2026-07-15", "balanceQuantity": "1000"}]}))
+            }
+            ("GET", ["sectors"]) => {
+                let sector = |id: &str, depth: u32, parent: Option<&str>| {
+                    json!({"sectorId": id, "name": format!("업종 {id}"), "depth": depth,
+                        "parentSectorId": parent})
+                };
+                ok(
+                    json!({"sectors": [sector("1", 0, None), sector("2", 0, None),
+                    sector("11", 1, Some("1")), sector("21", 1, Some("2")),
+                    sector("111", 2, Some("11"))]}),
+                )
+            }
+            ("GET", ["sectors", id, "stocks"]) => {
+                let all: &[&str] = match (*id, query("marketCountry").as_str()) {
+                    ("1", "US") => &["AAPL", "NVDA", "TSLA"],
+                    ("11" | "111", "US") => &["NVDA", "AAPL"],
+                    ("2", "KR") => &["005930", "000660"],
+                    _ => &[],
+                };
+                let stock = |s: &&str| json!({"symbol": s, "name": s});
+                ok(json!({"stocks": all.iter().map(stock).collect::<Vec<_>>()}))
+            }
             ("GET", ["exchange-rate"]) => match self.rate {
                 Some(rate) => ok(json!({"rate": (rate + dec!(5)).to_string(),
                     "midRate": rate.to_string(), "validFrom": now.to_rfc3339()})),

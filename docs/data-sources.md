@@ -58,6 +58,10 @@ done
 
 To check everything without the broker: `VS_SEC_CONTACT=… VS_DART_KEY=… VS_STOCKS="KO=70" cargo test -p vs-data real_census -- --ignored --nocapture`.
 
+## Sectors and borrowed shares
+
+`Command::LoadDetail` asks Toss for them (`vs-toss/src/core/detail.rs`). It tells the stocks of a sector but not the sectors of a stock, so the search goes from the widest sectors down into those that have the stock, and what it finds is kept in `sectors.json` for a week. Short sales, purchases on credit and lent shares are told for Korean stocks only, a day late at most, and the last 100 trading days are read. Lent shares come as a number and are set against the shares of today.
+
 ## Indicators
 
 - `INDICATORS` in `vs-core` lists all of them. Each one names its source and the day or month it is about.

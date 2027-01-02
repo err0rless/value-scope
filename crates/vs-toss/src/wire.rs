@@ -3,11 +3,13 @@
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vs_core::{
-    Account, Candle, Country, Currency, Filing, FilingKind, Flow, Holding, Level, Money, OrderBook,
-    OrderPrice, OrderSize, OrderState, Origin, Portfolio, Side, Stock, Symbol, Time, TradeMode,
+    Account, Candle, Country, Currency, DayPart, Filing, FilingKind, Flow, Holding, Level, Money,
+    OrderBook, OrderPrice, OrderSize, OrderState, Origin, Portfolio, Side, Stock, Symbol, Time,
+    TradeMode,
 };
 
 use crate::hours::trading_date;
@@ -363,6 +365,57 @@ pub fn flows(result: &Value) -> Vec<Flow> {
         })
     };
     result.list("records").iter().filter_map(read).collect()
+}
+
+/// A sector with the one that it belongs to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Branch {
+    pub id: String,
+    pub name: String,
+    pub depth: u32,
+    pub parent: Option<String>,
+}
+
+pub fn branches(result: &Value) -> Vec<Branch> {
+    let read = |v: &Value| {
+        Some(Branch {
+            id: v.text("sectorId")?.into(),
+            name: v.text("name")?.into(),
+            depth: v.field("depth")?.as_u64()? as u32,
+            parent: v.text("parentSectorId").map(str::to_owned),
+        })
+    };
+    let mut all: Vec<Branch> = result.list("sectors").iter().filter_map(read).collect();
+    all.sort_by_key(|b| b.depth);
+    all
+}
+
+pub fn members(result: &Value) -> Vec<Symbol> {
+    let all = result.list("stocks").iter();
+    all.filter_map(|v| Some(Symbol::new(v.text("symbol")?)))
+        .collect()
+}
+
+/// One number of each day, newest first.
+fn parts(result: &Value, read: impl Fn(&Value) -> Option<Decimal>) -> Vec<DayPart> {
+    let part = |v: &Value| Some((v.date("date")?, read(v)?.to_f64()?));
+    result.list("records").iter().filter_map(part).collect()
+}
+
+pub fn sold_short(result: &Value) -> Vec<DayPart> {
+    parts(result, |v| v.number("shortSellingAmountRate"))
+}
+
+pub fn on_credit(result: &Value) -> Vec<DayPart> {
+    parts(result, |v| v.field("marginLoan")?.number("balanceRate"))
+}
+
+/// Nothing without knowing how many shares there are.
+pub fn lent(result: &Value, shares: Option<Decimal>) -> Vec<DayPart> {
+    parts(result, |v| {
+        v.number("balanceQuantity")?
+            .checked_div(shares.filter(|s| *s > Decimal::ZERO)?)
+    })
 }
 
 /// Won for a dollar.

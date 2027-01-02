@@ -164,7 +164,7 @@ fn scale(listing: &Listing) -> Scale {
 }
 
 /// The API takes nothing else, and one wrong code would spoil the whole request.
-fn is_askable(symbol: &Symbol) -> bool {
+pub(super) fn is_askable(symbol: &Symbol) -> bool {
     let is_right = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
     !symbol.as_str().is_empty() && symbol.as_str().bytes().all(is_right)
 }

@@ -38,6 +38,9 @@ pub enum Command {
     /// The figures of all stocks, to find some by conditions. Asking again renews the prices.
     /// Answered with [`Event::Screening`], more than once.
     LoadScreening,
+    /// For the deeper page of a stock. Answered with [`Event::Sectors`] and, for Korean stocks,
+    /// [`Event::Pressure`].
+    LoadDetail(Symbol),
     Watch(Symbol, bool),
     Refresh,
 
@@ -136,6 +139,9 @@ pub enum Event {
     /// All stocks that can be bought, and how many won a dollar is. For the research alone.
     Listed(Vec<Listed>, Option<Decimal>),
     Screening(Screening),
+    /// The narrowest first. None if the broker knows none or doesn't answer.
+    Sectors(Symbol, Vec<Business>),
+    Pressure(Symbol, Box<Pressure>),
 
     Ticket(Box<Ticket>),
     RuleTicket(Box<RuleTicket>),

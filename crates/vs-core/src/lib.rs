@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod auto;
+pub mod detail;
 pub mod indicator;
 pub mod market;
 pub mod research;
@@ -16,6 +17,7 @@ pub mod trade;
 
 pub use ai::*;
 pub use auto::*;
+pub use detail::*;
 pub use indicator::*;
 pub use market::*;
 pub use research::*;
