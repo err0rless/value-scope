@@ -375,6 +375,27 @@ fn what_the_user_watches_is_kept() {
 }
 
 #[test]
+fn what_the_user_watches_stays_in_their_order() {
+    let mut screen = Screen::connected();
+    let all = |text: &str| text.split(' ').map(symbol).collect::<Vec<_>>();
+    for symbol in all("TSLA 005930 NVDA AAPL") {
+        screen.send(Command::Watch(symbol, true));
+    }
+    screen.wait("the list", |s| s.store.watched.len() == 4);
+    // One of them is unknown, one is there twice, and one is missing.
+    screen.send(Command::SortWatched(all("NVDA MSFT 005930 NVDA TSLA")));
+    let sorted = all("NVDA 005930 TSLA AAPL");
+    screen.wait("their order", |s| s.store.watched == sorted);
+    screen.stop();
+    screen.start();
+    screen.wait("the same order", |s| s.store.watched == sorted);
+    // What comes later stands behind the rest.
+    screen.send(Command::Watch(symbol("MSFT"), true));
+    let more = all("NVDA 005930 TSLA AAPL MSFT");
+    screen.wait("one more", |s| s.store.watched == more);
+}
+
+#[test]
 fn small_charts_come_without_asking_and_large_ones_when_a_stock_is_opened() {
     let screen = Screen::connected();
     let day = |text: &str| (symbol(text), Interval::Day);

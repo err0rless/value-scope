@@ -502,6 +502,7 @@ impl Core {
             Command::LoadScreening => self.list_all(),
             Command::LoadDetail(symbol) => self.load_detail(symbol),
             Command::Watch(symbol, is_on) => self.watch(symbol, is_on),
+            Command::SortWatched(order) => self.sort_watched(&order),
             Command::Refresh => self.refresh(),
             Command::CheckOrder(draft) => self.check(draft),
             Command::ConfirmOrder(id) => self.confirm(id),

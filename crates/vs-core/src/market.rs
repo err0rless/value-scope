@@ -1,5 +1,7 @@
 //! Stocks and their prices.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,16 @@ impl std::fmt::Display for Symbol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Puts a list into the order that the user has given to its stocks. That may be older than the
+/// list: what it doesn't know stays at the end as it was, and what isn't there any more doesn't
+/// matter.
+pub fn put_in_order<T>(list: &mut [T], order: &[Symbol], symbol: impl Fn(&T) -> &Symbol) {
+    // Of one that is there twice the first place counts.
+    let places = order.iter().enumerate().rev();
+    let places: HashMap<&Symbol, usize> = places.map(|(i, symbol)| (symbol, i)).collect();
+    list.sort_by_key(|item| places.get(symbol(item)).copied().unwrap_or(usize::MAX));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -158,4 +170,25 @@ pub struct Flow {
     pub individual: Option<Decimal>,
     pub foreigner: Option<Decimal>,
     pub institution: Option<Decimal>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_order_never_adds_or_loses_a_stock() {
+        let check = |list: &str, order: &str, expected: &str| {
+            let all = |text: &str| text.split(' ').map(Symbol::new).collect::<Vec<_>>();
+            let mut list = all(list);
+            put_in_order(&mut list, &all(order), |symbol| symbol);
+            assert_eq!(list, all(expected), "{order}");
+        };
+        check("A B C", "C A B", "C A B");
+        // What came in the meantime follows as it was, and what has gone doesn't come back.
+        check("A B C D", "C A", "C A B D");
+        check("A B", "C B D A", "B A");
+        check("A B C", "", "A B C");
+        check("A B C", "B B A B C", "B A C");
+    }
 }

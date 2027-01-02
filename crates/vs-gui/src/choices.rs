@@ -6,6 +6,7 @@ use std::{fs, io};
 
 use eframe::egui::Theme;
 use serde::{Deserialize, Serialize};
+use vs_core::Symbol;
 
 const FILE: &str = "window.json";
 
@@ -31,12 +32,19 @@ impl Appearance {
 }
 
 /// What an older version didn't know yet is as at first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choices {
     pub appearance: Appearance,
     /// Nobody can see how much the user has.
     pub hides_money: bool,
+    /// What the user has, in the order that they have put it in. Without one it is sorted by its
+    /// value. What was sold keeps its place, and so does what only another account has.
+    pub holdings: Vec<Symbol>,
+    /// There Korean stocks stand above the American ones.
+    pub holds_korea_first: bool,
+    /// The same for what is watched. The order of the stocks themselves belongs to the engine.
+    pub watches_korea_first: bool,
 }
 
 impl Choices {
@@ -100,6 +108,7 @@ pub(crate) mod tests {
             let choices = Choices {
                 appearance,
                 hides_money,
+                ..Choices::default()
             };
             choices.write(&folder.0).unwrap();
             assert_eq!(Choices::read(&folder.0), choices);
@@ -108,6 +117,26 @@ pub(crate) mod tests {
         let files = fs::read_dir(&folder.0).unwrap();
         let names: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
         assert_eq!(names, [FILE]);
+    }
+
+    #[test]
+    fn the_order_of_stocks_outlives_the_app() {
+        let folder = Folder::new("order");
+        let choices = Choices {
+            holdings: ["KO", "005930", "AAPL"].map(Symbol::new).into(),
+            holds_korea_first: true,
+            watches_korea_first: true,
+            ..Choices::default()
+        };
+        choices.write(&folder.0).unwrap();
+        assert_eq!(Choices::read(&folder.0), choices);
+        // An older version didn't ask, and everything is where it was then.
+        let text = r#"{"appearance":"dark","hides_money":true}"#;
+        fs::write(folder.0.join(FILE), text).unwrap();
+        let old = Choices::read(&folder.0);
+        assert!(old.hides_money && old.appearance == Appearance::Dark);
+        assert!(old.holdings.is_empty());
+        assert!(!old.holds_korea_first && !old.watches_korea_first);
     }
 
     #[test]
@@ -122,6 +151,7 @@ pub(crate) mod tests {
             r#"{"appearance":"sepia"}"#,
             r#"{"appearance":7}"#,
             r#"{"hides_money":"yes"}"#,
+            r#"{"holdings":"AAPL"}"#,
         ] {
             fs::write(folder.0.join(FILE), text).unwrap();
             assert_eq!(Choices::read(&folder.0), Choices::default(), "{text}");
@@ -141,6 +171,7 @@ pub(crate) mod tests {
             let choices = Choices {
                 appearance,
                 hides_money,
+                ..Choices::default()
             };
             assert_eq!(Choices::read(&folder.0), choices, "{text}");
         }

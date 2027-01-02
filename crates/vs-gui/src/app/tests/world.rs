@@ -79,7 +79,7 @@ impl Engine {
     }
 
     /// From now on questions to the assistant and about orders and rules stay without an
-    /// answer.
+    /// answer, and so does a new order of what is watched.
     pub fn think(&self) {
         self.0.is_thinking.set(true);
     }
@@ -152,7 +152,8 @@ impl Service for Engine {
                 self.push(Event::Filings(symbol.clone(), Vec::new()));
             }
             (World::Empty | World::Broken, _) => {}
-            (_, Command::CheckOrder(_) | Command::CheckRule(_)) if self.0.is_thinking.get() => {}
+            (_, Command::CheckOrder(_) | Command::CheckRule(_) | Command::SortWatched(_))
+                if self.0.is_thinking.get() => {}
             (World::Live, Command::CheckRule(draft)) => {
                 let ticket = self.live_rule_ticket(draft);
                 self.push(Event::RuleTicket(Box::new(ticket)));

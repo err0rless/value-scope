@@ -34,10 +34,11 @@ impl Touch {
     }
 
     /// The same for one that has other controls on it. The pointer is still with it when it is
-    /// on one of those.
+    /// on one of those, but not when it only passes with something that it has taken elsewhere.
     pub fn around(ui: &Ui, response: &Response) -> Self {
-        let is_over = response.hovered() || ui.rect_contains_pointer(response.rect);
-        Self::when(ui, response, is_over)
+        let passes = ui.ctx().dragged_id().is_some();
+        let is_over = !passes && ui.rect_contains_pointer(response.rect);
+        Self::when(ui, response, is_over || response.hovered())
     }
 
     fn when(ui: &Ui, response: &Response, is_over: bool) -> Self {

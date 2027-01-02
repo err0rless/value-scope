@@ -24,6 +24,16 @@ pub const TOUR: &[Stop] = &[
         World::Empty,
         "page 홈; markets awaited",
     ),
+    (
+        "home with a stock that is pulled",
+        World::Sample,
+        "page 홈; scroll -99; pull 50 엔비디아 관심 종목; rest",
+    ),
+    (
+        "home with a country that is pulled",
+        World::Sample,
+        "page 홈; scroll -99; pull 90 미국 순서 바꾸기; rest",
+    ),
     ("home in live mode", World::Live, "page 홈"),
     ("home without anything", World::Empty, "page 홈"),
     ("home without a connection", World::Broken, "page 홈"),
@@ -44,6 +54,22 @@ pub const TOUR: &[Stop] = &[
         "what a holding has cost",
         World::Sample,
         "page 계좌; hover 애플 상세 보기; rest; run 60",
+    ),
+    (
+        "a holding that is pulled",
+        World::Sample,
+        "page 계좌; scroll -99; pull 60 애플 상세 보기; rest",
+    ),
+    (
+        "a country that is pulled",
+        World::Sample,
+        "page 계좌; scroll -99; pull 60 미국 순서 바꾸기; rest",
+    ),
+    (
+        "holdings in another order",
+        World::Sample,
+        "page 계좌; scroll -99; pull 46 애플 상세 보기; drop; pull 130 미국 순서 바꾸기; drop; rest; \
+         hover 국내 순서 바꾸기; rest; run 60",
     ),
     (
         "a part of the assets",
@@ -509,7 +535,7 @@ pub fn tour(
                     };
                     let mut hand = Hand::with(*world, size, 1.0, screen.as_ref());
                     if choices != Choices::default() {
-                        hand.arrange(choices);
+                        hand.arrange(choices.clone());
                     }
                     hand.play(script);
                     let wrong = look(name, &mut hand, screen.as_ref());

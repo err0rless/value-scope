@@ -6,7 +6,7 @@
 
 **One number, three columns, no boxes.** Every page has one big number or sentence at the same place, the upper left, which says what the page is about. The rest stands right on the ground in three equal columns. Edges that line up, size and space tell what belongs together. There are no cards, and no lines around or between things. Before a page gets a box, a line or a color, give it a better order or more space.
 
-**Glass is what floats or is pressed:** the bar with the pages, the corners next to it, the order panel, sheets, menus, messages, the buttons of the assistant, and a knob under the finger. It bends what is behind it, has a rim of light and a soft shadow. What is only read stands on the ground.
+**Glass is what floats or is pressed:** the bar with the pages, the corners next to it, the order panel, sheets, menus, messages, the buttons of the assistant, a knob under the finger, and what is being moved to another place. It bends what is behind it, has a rim of light and a soft shadow. What is only read stands on the ground.
 
 **Little is hollowed out.** Only what is written into, pressed or chosen differs by a shade from what it lies on: fields, buttons, the chosen one of several words, and the choices between buying and selling and between light and dark.
 
@@ -84,7 +84,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - Every figure explains itself under the pointer and with the focus: what it is, its formula with the numbers of this company, how to read it, or why it is missing. Nothing is said about other companies, as no source tells that, and nothing that would advise anybody.
 - The chart names the highest and the lowest price of what can be seen, with the day, right at the candle. They go along when it is moved or zoomed.
 - The chart offers a year as soon as there is one, and then as many whole years as there are, five at most. Where candles would be thinner than two points, a line through the last prices takes their place.
-- American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Their prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
+- American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Only in `내 종목` and `관심 종목` can the user turn that around. American prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
 - What exists only for one market leaves no hole on the page of the other.
 - On `시장` a span is offered only if the history reaches back that far, up to five years. What was chosen stays the choice: an indicator with less shows the next shorter span.
 - `뉴스` has three parts, the large words at its top: `시장 전체`, `분야별` and `종목별`. In each of them what belongs together stands together, at most three articles of a theme, a field or a stock. The group with the most important article comes first, or the one with the newest. No headline is there twice.
@@ -114,7 +114,7 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 | `BAR` | The bar with the pages, the corners, the buttons of the assistant |
 | `SOLID` | The corner with the mode while orders use real money |
 | `PANEL` | The order panel, which has more text and covers more |
-| `SHEET`, `MENU` | Sheets, messages, menus and explanations |
+| `SHEET`, `MENU` | Sheets, messages, menus and explanations, and what is being moved in a list |
 | Lens, ruler | The chosen tab or word on its way, knobs. The ruler on a chart only bends at its edges, as prices have to stay at their height |
 
 If the shaders don't work, everything is opaque and looks the same otherwise.
@@ -131,6 +131,18 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
 - Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
 - The arrow of `새로 고침`, which `홈` and `계좌` have, turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
+
+## The order of stocks
+
+`내 종목` on `계좌` and `관심 종목` on `홈` stand in the order that the user gives them, and both work alike (`app/lists.rs`). A stock is pulled to another place among those of its country, which it can't leave. A country is pulled by its name above or below the other one, with all of its stocks.
+
+- **Nothing shows that before the pointer is there.** Then a grip stands in front of the name, and the name of a country lights everything that goes along with it. In `관심 종목` the first country has its name next to the title, so only the second one takes a line of its own. With only one country there is none to move.
+- A click still opens a stock: pulling begins after 6 points. What is held lies on glass above the others and stays with the pointer, but hardly goes beyond the places that it may have. The others make room as soon as it is a little more than half over them, and a country needs no more than 130 points for that, however long the other one is.
+- **Nothing has changed before it is let go.** `Esc`, another window and a sheet put it back. So does leaving the window, until the pointer comes back with it. At the upper and the lower edge the page goes on, and the wheel turns it meanwhile.
+- Prices that come in change the numbers of what is held and nothing else, also where values decide the order. Nothing is explained while something is held, and then not before the pointer has moved.
+- `Alt+↑` and `Alt+↓` move what has the focus, and the focus goes along. Once the screen has been touched the grips of the stocks are always there, and a finger pulls them only by these, as it scrolls the page anywhere else.
+- `내 종목` is sorted by value until a stock is moved. From then on it stays as the user has seen it, in every account and with paper money as well: what is new comes last in its country, and what was sold has its old place when it is bought again. `평가금액순으로 정렬` next to the title lets the values decide again, and is only there as long as the user has an order of their own. Which country is first is a choice of its own in each of the two lists, and stays.
+- All of this only changes what stands where on the screen. Nothing of it is sent to Toss.
 
 ## Real money
 
@@ -177,6 +189,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `F5`, `Ctrl+R` | Get everything again |
 | `Ctrl+H` | Hide how much the user has, or show it again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |
+| `Alt+↑`, `Alt+↓` | Move the stock or the country with the focus in `내 종목` and `관심 종목` |
 | Arrows, `+`, `-` | Move and zoom the chart, move a slider |
 
 `Tab` reaches every control and scrolls to it, and passes over what only scrolls. A menu hands the focus back to its button. Each control has a name for screen readers, which the tests use as well. No button that orders has the focus by default.

@@ -68,6 +68,7 @@ fn choices() -> Choices {
     Choices {
         appearance,
         hides_money: variable("VS_HIDDEN").is_some(),
+        ..Choices::default()
     }
 }
 
@@ -159,10 +160,10 @@ fn logo() {
 fn icons() {
     use crate::ui::icons::{Icon::*, paint_eye, paint_icon};
     use eframe::egui::{CentralPanel, Frame, vec2};
-    const ALL: [crate::ui::icons::Icon; 33] = [
+    const ALL: [crate::ui::icons::Icon; 34] = [
         Home, Account, Stock, Trade, Market, News, Gear, Search, Star, StarFilled, Close, Check,
         Warning, Info, Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked,
-        Trash, Bolt, Key, Clock, Expand, Shrink, Report, Sparkle, Send,
+        Trash, Bolt, Key, Clock, Expand, Shrink, Report, Sparkle, Send, Grip,
     ];
     let folder = folder();
     let screen = Screen::new([1000, 560]).expect("no EGL");

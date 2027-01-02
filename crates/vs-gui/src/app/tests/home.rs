@@ -28,7 +28,7 @@ impl Hand {
     }
 
     /// Where that text stands.
-    fn stands(&self, wanted: &str) -> Pos2 {
+    pub(super) fn stands(&self, wanted: &str) -> Pos2 {
         let words = self.words();
         let word = words.iter().find(|(text, _)| text == wanted);
         word.unwrap_or_else(|| panic!("{wanted} isn't there")).1

@@ -52,6 +52,8 @@ pub enum Icon {
     Sparkle,
     /// Sends what was written.
     Send,
+    /// Something that can be pulled to another place.
+    Grip,
 }
 
 /// Draws on a grid.
@@ -404,6 +406,12 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(9.4, 2.8), (13.2, 2.8), (13.2, 6.6)]);
         }
         Icon::Refresh => pen.around(0.0),
+        Icon::Grip => {
+            for y in [3.6, 8.0, 12.4] {
+                pen.dot(5.8, y, 1.15);
+                pen.dot(10.2, y, 1.15);
+            }
+        }
         Icon::Play => pen.filled(&[(4.6, 2.6), (13.4, 8.0), (4.6, 13.4)]),
         Icon::Pause => {
             pen.block([3.8, 3.0, 6.6, 13.0], 1.0);

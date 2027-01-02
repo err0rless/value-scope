@@ -394,7 +394,7 @@ fn tiingo(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 /// Whether everything is light or dark.
 fn screen(ui: &mut Ui, cx: &mut Cx) {
     section(ui, ["화면", ""], None, |ui| {
-        let mut choices = cx.choices;
+        let mut choices = cx.choices.clone();
         let ways = [
             Choice::new(Appearance::Light, "라이트"),
             Choice::new(Appearance::Dark, "다크"),
@@ -734,7 +734,7 @@ fn storage(ui: &mut Ui, store: &Store) -> bool {
             "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
         ],
         [
-            "관심 종목, 한도, 모의투자, 화면 설정",
+            "관심 종목, 내 종목 순서, 한도, 모의투자, 화면 설정",
             "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
         ],
         [

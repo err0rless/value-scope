@@ -115,14 +115,22 @@ pub fn explain_beside(response: &Response, add: impl FnOnce(&mut Ui)) {
     explain_at(response, RectAlign::LEFT_START, 320.0, add);
 }
 
-/// A few words at the same place.
+/// A few words above it.
+pub fn hint(response: &Response, words: &str) {
+    let mut tooltip = opened(response).gap(GAP);
+    tooltip.popup = tooltip.popup.align(RectAlign::TOP_START);
+    tooltip.show(|ui| ui.label(words));
+}
+
+/// The same to the left of it, only for the pointer.
 pub fn hint_beside(response: &Response, words: &str) {
     let mut tooltip = Tooltip::for_enabled(response).gap(GAP);
     tooltip.popup = tooltip.popup.align(RectAlign::LEFT);
     tooltip.show(|ui| ui.label(words));
 }
 
-fn explain_at(response: &Response, place: RectAlign, width: f32, add: impl FnOnce(&mut Ui)) {
+/// Opens under the pointer, and for the keyboard with the focus.
+fn opened(response: &Response) -> Tooltip<'_> {
     let mut tooltip = Tooltip::for_enabled(response);
     let has_focus = response.has_focus()
         && response
@@ -131,6 +139,11 @@ fn explain_at(response: &Response, place: RectAlign, width: f32, add: impl FnOnc
     if has_focus {
         tooltip.popup = tooltip.popup.open(true);
     }
+    tooltip
+}
+
+fn explain_at(response: &Response, place: RectAlign, width: f32, add: impl FnOnce(&mut Ui)) {
+    let mut tooltip = opened(response);
     let id = response.id.with("explain");
     let from = Rect::from_center_size(response.rect.center(), response.rect.size() * 0.6);
     tooltip.popup = tooltip.popup.align(place).frame(Frame::NONE).gap(8.0);

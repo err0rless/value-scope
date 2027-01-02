@@ -1,18 +1,19 @@
 //! What the user has: how much it is worth and how that came about, what can be spent, what it
-//! all consists of, and their stocks. American stocks come first, as they are what the user
-//! trades most.
+//! all consists of, and their stocks. American stocks come first unless the user has put them
+//! below the others, as they are what they trade most.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{
-    Align, Align2, Layout, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Layout, Pos2, Rangef, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use vs_core::chrono::NaiveDate;
 use vs_core::{
     Country, Currency, Decimal, Holding, Interval, Link, Money, Origin, Portfolio, Source, Store,
-    TradeMode,
+    Symbol, TradeMode, put_in_order,
 };
 
+use super::lists::{self, Change, List, Names};
 use super::refresh::{self, Refresh};
 use super::{Act, Cx, Page};
 use crate::chart::curve::{self, Curve, curve};
@@ -26,7 +27,8 @@ use crate::ui::page::{self, Grid, Hero};
 use crate::ui::text;
 use crate::ui::wheels::{Faces, Turn};
 use crate::ui::widgets::{
-    Choice, Trend, eye_button, more, named_value, named_width, paint_fitted_change, skeleton, words,
+    Button, Choice, Emphasis, Trend, eye_button, more, named_value, named_width,
+    paint_fitted_change, skeleton, words,
 };
 
 /// Between the three lines at the top and what is below them.
@@ -236,7 +238,7 @@ fn account(
         if eye_button(ui, label, crossed).clicked() {
             cx.act(Act::Arrange(Choices {
                 hides_money: !hides_money,
-                ..cx.choices
+                ..cx.choices.clone()
             }));
         }
     });
@@ -847,13 +849,10 @@ impl About<'_> {
 /// Below the whole page if there is an `edge`, which is where its second column ends.
 fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: Option<f32>) {
     const ROW: f32 = 46.0;
-    let list = |country: Country| {
-        let all = portfolio.holdings.iter();
-        let mut list: Vec<&Holding> = all.filter(|h| h.country == country).collect();
-        list.sort_by(|a, b| b.value.cmp(&a.value).then(a.symbol.cmp(&b.symbol)));
-        list
-    };
-    let all = [list(Country::Us), list(Country::Kr)].concat();
+    let own_order = &cx.choices.holdings;
+    let mut all: Vec<&Holding> = portfolio.holdings.iter().collect();
+    all.sort_by(|a, b| b.value.cmp(&a.value).then(a.symbol.cmp(&b.symbol)));
+    put_in_order(&mut all, own_order, |holding| &holding.symbol);
     let count = all.len();
     let about = if count > 6 {
         format!("{count}개")
@@ -861,7 +860,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
         String::new()
     };
     let top = ui.cursor().top();
-    page::section_about(ui, "내 종목", &about, false, |_| {});
+    let end = page::section_about(ui, "내 종목", &about, false, |_| {});
     if all.is_empty() {
         let text = "아직 가진 종목이 없습니다.";
         if page::empty(ui, text, Some("종목 찾기")) {
@@ -877,6 +876,7 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
         Some(edge) => Table::across(head, edge),
         None => Table::of(head),
     };
+    let mut free = head.right();
     for (cell, right, _) in &table.cells {
         let name = match cell {
             Cell::Quantity | Cell::Profit => continue,
@@ -889,7 +889,14 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
         };
         let at = pos2(*right, head.center().y);
         let font = theme::regular(13.5);
-        text::paint(ui, at, Align2::RIGHT_CENTER, name, font, theme::muted());
+        let name = text::paint(ui, at, Align2::RIGHT_CENTER, name, font, theme::muted());
+        free = free.min(name.left());
+    }
+    if !own_order.is_empty() && by_value(ui, end, free) {
+        cx.act(Act::Arrange(Choices {
+            holdings: Vec::new(),
+            ..cx.choices.clone()
+        }));
     }
     let whole = sum(portfolio.value, portfolio.cash.unwrap_or_default());
     let about = About {
@@ -898,30 +905,55 @@ fn holdings(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, turn: Turn, edge: O
         whole: in_krw(portfolio, whole),
         table,
     };
-    page::rows(ui, count, ROW, |ui, i| {
-        let holding = all[i];
-        let is_first = i == 0 || all[i - 1].country != holding.country;
-        let name = format!("{} 상세 보기", holding.name);
-        let response = page::row(ui, &holding.symbol, ROW, &name, |ui, rect, _| {
-            holding_row(ui, rect, holding, &about, is_first);
-        });
-        if response.clicked() {
-            cx.act(Act::Open(holding.symbol.clone()));
-        }
-        menus::explain(&response, 300.0, |ui| more_of(ui, holding, &about));
+    let known: HashMap<&Symbol, &Holding> = all.iter().map(|h| (&h.symbol, *h)).collect();
+    let stocks: Vec<_> = all.iter().map(|h| (h.country, &h.symbol)).collect();
+    let list = List {
+        stocks: &stocks,
+        korea_first: cx.choices.holds_korea_first,
+        height: ROW,
+        names: match about.table.has_country {
+            true => Names::Beside(Table::COUNTRY),
+            false => Names::Above(None),
+        },
+    };
+    let name = |symbol: &Symbol| format!("{} 상세 보기", known[symbol].name);
+    let shown = lists::show(ui, &list, name, |ui, rect, symbol| {
+        holding_row(ui, rect, known[symbol], &about);
     });
+    for (symbol, response) in shown.rows {
+        if shown.explains {
+            menus::explain(&response, 300.0, |ui| more_of(ui, known[&symbol], &about));
+        }
+        if response.clicked() {
+            cx.act(Act::Open(symbol));
+        }
+    }
+    let Some(change) = shown.change else { return };
+    let mut choices = cx.choices.clone();
+    match change {
+        Change::Stock(step) => step.take(&mut choices.holdings),
+        Change::KoreaFirst(is_first) => choices.holds_korea_first = is_first,
+    }
+    cx.act(Act::Arrange(choices));
 }
 
-fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) {
+/// The way back from the order of the user, behind the title. Returns whether it was taken.
+fn by_value(ui: &mut Ui, start: Pos2, end: f32) -> bool {
+    let place = Rect::from_x_y_ranges(start.x..=end, Rangef::point(start.y).expand(15.0));
+    let layout = Layout::left_to_right(Align::Center);
+    let button = Button::new("평가금액순으로 정렬").emphasis(Emphasis::Quiet);
+    inside(ui, "by value", place, layout, |ui| {
+        let t = motion::appear(ui.ctx(), ui.id().with("shown"), Spring::SMOOTH);
+        ui.multiply_opacity(t.clamp(0.0, 1.0));
+        button.small().show(ui).clicked()
+    })
+}
+
+fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About) {
     const SIZE: f32 = 15.0;
     let table = &about.table;
     let y = rect.center().y;
     let left = Align2::LEFT_CENTER;
-    if table.has_country && is_first {
-        let name = country_name(h.country);
-        let font = theme::regular(13.5);
-        text::paint(ui, rect.left_center(), left, name, font, theme::muted());
-    }
     let quantity = own::shares(h.quantity);
     let at = pos2(table.name.min, y);
     let number = text::number(ui, &quantity, theme::regular(13.5));
@@ -987,13 +1019,6 @@ fn holding_row(ui: &Ui, rect: Rect, h: &Holding, about: &About, is_first: bool) 
             let galley = text::fitted_number(ui, text, font, SIZE, 10.0, width - 8.0);
             text::placed(at, Align2::RIGHT_CENTER, galley)
         });
-    }
-}
-
-fn country_name(country: Country) -> &'static str {
-    match country {
-        Country::Us => "미국",
-        Country::Kr => "국내",
     }
 }
 

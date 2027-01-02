@@ -154,11 +154,13 @@ mod tests {
             },
             || {},
         );
+        let sorted = Command::SortWatched(vec![Symbol::new("NVDA"), Symbol::new("005930")]);
         engine.send(Command::StopAll);
         engine.send(Command::SaveDartKey(vs_core::Secret("x".into())));
         engine.send(Command::AskAi(1, AiTask::Briefing));
+        engine.send(sorted.clone());
         // Neither a key for somebody else nor a question is any business of the broker.
-        assert_eq!(*got.lock().unwrap(), [Command::StopAll]);
+        assert_eq!(*got.lock().unwrap(), [Command::StopAll, sorted]);
         let started = Instant::now();
         let (mut has_quote, mut has_answer) = (false, false);
         while !(has_quote && has_answer) {

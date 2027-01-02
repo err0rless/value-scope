@@ -1284,6 +1284,10 @@ impl Service for SampleService {
                 }
                 inner.events.push(Event::Watched(inner.watched.clone()));
             }
+            Command::SortWatched(order) => {
+                put_in_order(&mut inner.watched, &order, |symbol| symbol);
+                inner.events.push(Event::Watched(inner.watched.clone()));
+            }
             Command::CheckOrder(draft) => {
                 let Some(stock) = stock(&draft.symbol) else {
                     return;
@@ -1502,6 +1506,20 @@ mod tests {
                 .portfolio()
                 .is_some_and(|p| p.in_krw(p.value).is_some())
         );
+    }
+
+    #[test]
+    fn what_is_watched_stands_as_the_user_has_put_it() {
+        let service = SampleService::new();
+        service.poll();
+        let all = |text: &str| text.split(' ').map(Symbol::new).collect::<Vec<_>>();
+        service.send(Command::SortWatched(all("TSLA NVDA AAPL 035420")));
+        let events = service.poll();
+        let [Event::Watched(watched)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        // Nothing has come, and what wasn't named is still there.
+        assert_eq!(*watched, all("TSLA NVDA 035420 196170"));
     }
 
     #[test]

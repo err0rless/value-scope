@@ -100,6 +100,20 @@ fn nothing_keeps_the_user_waiting() {
     check("won", &|hand| hand.click("원화로 보기"));
     check("the closed eye", &|hand| hand.click("자산 숨기기 (Ctrl+H)"));
     check("the open eye", &|hand| hand.click("자산 보기 (Ctrl+H)"));
+    check("a stock that is taken", &|hand| {
+        hand.play("pull 46 애플 상세 보기")
+    });
+    check("its new place", &|hand| hand.play("drop"));
+    check("the order by value", &|hand| {
+        hand.click("평가금액순으로 정렬")
+    });
+    check("a country that is taken", &|hand| {
+        hand.play("pull 130 미국 순서 바꾸기")
+    });
+    check("its new place", &|hand| hand.play("drop"));
+    check("a step with the keyboard", &|hand| {
+        hand.play("focus 국내 순서 바꾸기; key alt+ArrowDown")
+    });
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a question", &|hand| hand.key(Modifiers::COMMAND, Key::J));
@@ -176,6 +190,14 @@ fn without_animations_everything_is_there_at_once() {
     check("dollars", &|hand| hand.click("달러로 보기"));
     check("new amounts", &|hand| hand.click("새로 고침 (F5)"));
     check("the closed eye", &|hand| hand.click("자산 숨기기 (Ctrl+H)"));
+    check("a stock that is taken", &|hand| {
+        hand.play("scroll -99; pull 46 애플 상세 보기")
+    });
+    check("its new place", &|hand| hand.play("drop"));
+    check("a country that is taken", &|hand| {
+        hand.play("pull 130 미국 순서 바꾸기")
+    });
+    check("its new place", &|hand| hand.play("drop"));
     check("the search", &|hand| hand.key(Modifiers::COMMAND, Key::K));
     check("its end", &|hand| hand.key(Modifiers::NONE, Key::Escape));
     check("a dialog", &|hand| hand.click("거래 방식: 모의투자"));

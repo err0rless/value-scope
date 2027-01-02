@@ -246,17 +246,18 @@ pub fn section(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) {
     section_about(ui, title, "", false, controls);
 }
 
-/// The same with quiet words next to the name, and whether the contents are samples.
+/// The same with quiet words next to the name, and whether the contents are samples. Returns
+/// where there is room behind all that, in the middle of the line.
 pub fn section_about(
     ui: &mut Ui,
     title: &str,
     about: &str,
     is_sample: bool,
     controls: impl FnOnce(&mut Ui),
-) {
+) -> Pos2 {
     let size = vec2(ui.available_width(), LABEL);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    label(ui, rect, title, about, is_sample);
+    let end = label(ui, rect, title, about, is_sample);
     // They are higher than the line.
     let place = rect.expand2(vec2(0.0, 7.0));
     let layout = Layout::right_to_left(Align::Center);
@@ -265,6 +266,7 @@ pub fn section_about(
         controls(ui);
     });
     ui.add_space(BELOW_LABEL);
+    pos2(end, rect.center().y)
 }
 
 /// A name, quiet words about it, and the mark of samples. Returns where they end.

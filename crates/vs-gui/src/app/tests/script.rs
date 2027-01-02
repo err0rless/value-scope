@@ -1,6 +1,6 @@
 //! Short scripts that bring the screen into any state, for tests and for pictures.
 
-use eframe::egui::{epaint::Primitive, pos2};
+use eframe::egui::{epaint::Primitive, pos2, vec2};
 
 use super::*;
 
@@ -76,6 +76,17 @@ impl Hand {
                 }
                 "release" => self.button(at(0), false),
                 "drag" => self.drag(at(0), at(2) - at(0)),
+                // Takes something by its name and pulls it down that far: `pull 46 애플 상세 보기`.
+                "pull" => {
+                    let (_, name) = rest.split_once(' ').expect("how far, and what");
+                    let from = self.place(name).center();
+                    self.take(from, vec2(0.0, numbers[0]));
+                }
+                // Lets it go where it is.
+                "drop" => {
+                    let at = self.harness.ctx.pointer_latest_pos().expect("a pointer");
+                    self.button(at, false);
+                }
                 "wheel" => self.wheel(numbers[0]),
                 // The page, from where there is nothing else that the wheel could scroll.
                 "scroll" => {
@@ -88,9 +99,10 @@ impl Hand {
                 }
                 "text" => self.write(rest),
                 "key" => {
-                    let (modifiers, key) = match rest.strip_prefix("ctrl+") {
-                        Some(key) => (Modifiers::COMMAND | Modifiers::CTRL, key),
-                        None => (Modifiers::NONE, rest),
+                    let (modifiers, key) = match rest.split_once('+') {
+                        Some(("ctrl", key)) => (Modifiers::COMMAND | Modifiers::CTRL, key),
+                        Some(("alt", key)) => (Modifiers::ALT, key),
+                        _ => (Modifiers::NONE, rest),
                     };
                     self.key(modifiers, Key::from_name(key).expect("a key"));
                 }

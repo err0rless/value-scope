@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use vs_core::{
     Candle, Country, Currency, Event, Filing, INDICATORS, Indicator, IndicatorKind, Interval,
     Listed, MarketHours, Notable, OrderBook, Origin, Quote, Reason, ReasonKind, Stock, Symbol,
-    Time, sample,
+    Time, put_in_order, sample,
 };
 
 use super::look::{calendar_call, rate_call};
@@ -697,6 +697,18 @@ impl Core {
         self.save_settings();
         self.tell(Event::Watched(self.market.watched.clone()));
         self.hurry(&[Task::Listings, Task::Prices, Task::Charts]);
+    }
+
+    /// It is about the same stocks as before, so nothing has to be asked.
+    pub(super) fn sort_watched(&mut self, order: &[Symbol]) {
+        let mut watched = self.market.watched.clone();
+        put_in_order(&mut watched, order, |symbol| symbol);
+        if watched != self.market.watched {
+            self.settings.watched = Some(watched.clone());
+            self.save_settings();
+            self.market.watched = watched;
+        }
+        self.tell(Event::Watched(self.market.watched.clone()));
     }
 
     pub(super) fn tell_watched(&mut self) {

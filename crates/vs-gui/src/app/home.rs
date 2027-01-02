@@ -4,11 +4,15 @@
 
 use eframe::egui::{Align, Align2, Layout, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use vs_core::chrono::{Datelike, NaiveDate};
-use vs_core::{Country, Indicator, Interval, Link, News, Origin, Source, Store, Symbol, Time};
+use vs_core::{
+    Command, Country, Indicator, Interval, Link, News, Origin, Source, Store, Symbol, Time,
+};
 
+use super::lists::{self, Change, List, Names};
 use super::refresh::{self, Refresh};
 use super::{Act, Cx, Page, market, news, stock};
 use crate::chart::spark;
+use crate::choices::Choices;
 use crate::format;
 use crate::theme;
 use crate::ui::icons::Icon;
@@ -403,8 +407,10 @@ fn closes(store: &Store, symbol: &Symbol, count: usize) -> Vec<f32> {
 fn watched(ui: &mut Ui, cx: &mut Cx, is_sample: bool) {
     /// As high as a piece of news whose title takes one line, so both stand in the same lines.
     const ROW: f32 = 62.0;
+    /// Between the title and the name of the first country, with room for its sign and its ring.
+    const TO_COUNTRY: f32 = 26.0;
     let store = cx.store;
-    page::section_about(ui, "관심 종목", "", is_sample, |ui| {
+    let end = page::section_about(ui, "관심 종목", "", is_sample, |ui| {
         ui.add_space(-8.0);
         if icon_button(ui, Icon::Plus, "관심 종목 찾기", true).clicked() {
             cx.act(Act::Search);
@@ -417,21 +423,37 @@ fn watched(ui: &mut Ui, cx: &mut Cx, is_sample: bool) {
         }
         return;
     }
-    let mut list: Vec<&Symbol> = store.watched.iter().collect();
-    list.sort_by_key(|s| s.country() == Country::Kr);
-    let wait = come(store) && !list.iter().any(|s| store.quotes.contains_key(s));
+    let wait = come(store) && !store.watched.iter().any(|s| store.quotes.contains_key(s));
     // The first name stands as high as the first title beside it.
     ui.add_space(-2.5);
-    page::rows(ui, list.len(), ROW, |ui, i| {
-        let symbol = list[i];
-        let name = format!("{} 관심 종목", store.name(symbol));
-        let response = page::row(ui, symbol, ROW, &name, |ui, rect, _| {
-            stock_row(ui, store, rect, symbol, wait);
-        });
-        if response.clicked() {
-            cx.act(Act::Open(symbol.clone()));
-        }
+    let stocks: Vec<_> = store.watched.iter().map(|s| (s.country(), s)).collect();
+    let list = List {
+        stocks: &stocks,
+        korea_first: cx.choices.watches_korea_first,
+        height: ROW,
+        names: Names::Above(Some(end + vec2(TO_COUNTRY, 0.0))),
+    };
+    let name = |symbol: &Symbol| format!("{} 관심 종목", store.name(symbol));
+    let shown = lists::show(ui, &list, name, |ui, rect, symbol| {
+        stock_row(ui, store, rect, symbol, wait);
     });
+    for (symbol, response) in shown.rows {
+        if response.clicked() {
+            cx.act(Act::Open(symbol));
+        }
+    }
+    match shown.change {
+        Some(Change::Stock(step)) => {
+            let mut order = store.watched.clone();
+            step.take(&mut order);
+            cx.send(Command::SortWatched(order));
+        }
+        Some(Change::KoreaFirst(is_first)) => cx.act(Act::Arrange(Choices {
+            watches_korea_first: is_first,
+            ..cx.choices.clone()
+        })),
+        None => {}
+    }
 }
 
 /// A stock with its way of the last months and its price, which may be on its way.

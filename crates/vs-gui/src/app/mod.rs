@@ -6,6 +6,7 @@ mod ask;
 mod figures;
 mod fund;
 mod home;
+mod lists;
 mod market;
 mod news;
 mod notices;
@@ -31,7 +32,7 @@ use eframe::egui::{
 };
 use vs_core::{
     AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Service,
-    Side, Source, Store, Symbol, Time, Tone, TradeMode,
+    Side, Source, Store, Symbol, Time, Tone, TradeMode, put_in_order,
 };
 
 use self::places::{Place, Places};
@@ -129,7 +130,7 @@ pub(crate) enum Dialog {
 /// What a part of the screen works with.
 pub(crate) struct Cx<'a> {
     pub store: &'a Store,
-    pub choices: Choices,
+    pub choices: &'a Choices,
     /// Answers that may tell how much the user has.
     pub private: &'a [AiJobId],
     pub now: Time,
@@ -161,6 +162,8 @@ fn prepare(ctx: &Context) {
 pub struct App {
     service: Box<dyn Service>,
     store: Store,
+    /// How the user has put what they watch, until the engine says the same.
+    sorted: Option<Vec<Symbol>>,
     choices: Choices,
     /// Where they are kept. Missing in tests.
     dir: Option<PathBuf>,
@@ -233,6 +236,7 @@ impl App {
         Self {
             service,
             store: Store::default(),
+            sorted: None,
             choices: Choices::default(),
             dir: None,
             page: Page::Home,
@@ -270,10 +274,12 @@ impl App {
     // --- What the engine says -------------------------------------------------
 
     fn poll(&mut self, ctx: &Context) {
-        for event in self.service.poll() {
+        for mut event in self.service.poll() {
             let mode = self.store.mode;
-            if let Event::Ai(job) = &event {
-                self.answered(ctx, job);
+            match &mut event {
+                Event::Ai(job) => self.answered(ctx, job),
+                Event::Watched(watched) => self.keep_order(watched),
+                _ => {}
             }
             match self.store.apply(event) {
                 Some(Event::Ticket(ticket)) => self.show_ticket(*ticket),
@@ -291,6 +297,16 @@ impl App {
             if self.store.mode != mode {
                 self.mode_changed();
             }
+        }
+    }
+
+    /// What the engine says may be older than what the user has moved last.
+    fn keep_order(&mut self, watched: &mut [Symbol]) {
+        let Some(order) = &self.sorted else { return };
+        let said = watched.to_vec();
+        put_in_order(watched, order, |symbol| symbol);
+        if *watched == said {
+            self.sorted = None;
         }
     }
 
@@ -374,8 +390,14 @@ impl App {
     fn act(&mut self, ctx: &Context, act: Act) {
         match act {
             Act::Send(command) => {
-                if matches!(command, Command::ConfirmOrder(_)) {
-                    self.order.forget_size();
+                match &command {
+                    Command::ConfirmOrder(_) => self.order.forget_size(),
+                    // What was let go has to stay there from now on.
+                    Command::SortWatched(order) => {
+                        put_in_order(&mut self.store.watched, order, |symbol| symbol);
+                        self.sorted = Some(order.clone());
+                    }
+                    _ => {}
                 }
                 self.service.send(command);
             }
@@ -421,10 +443,10 @@ impl App {
 
     /// Follows what the user has chosen at once, and keeps it for the next time.
     fn arrange(&mut self, ctx: &Context, choices: Choices) {
-        self.choices = choices;
         own::hide(choices.hides_money);
         ctx.request_repaint();
         let kept = self.dir.as_ref().map(|dir| choices.write(dir));
+        self.choices = choices;
         if let Some(Err(why)) = kept {
             let title = "화면 설정을 저장하지 못했습니다".into();
             let detail = format!("앱을 다시 켜면 이전 설정으로 보입니다. {why}");
@@ -569,7 +591,7 @@ impl App {
                 ctx,
                 Choices {
                     hides_money,
-                    ..self.choices
+                    ..self.choices.clone()
                 },
             );
         }
@@ -732,7 +754,7 @@ impl App {
         ui.multiply_opacity(motion::clear(t));
         let mut cx = Cx {
             store: &self.store,
-            choices: self.choices,
+            choices: &self.choices,
             private: &self.private,
             now: crate::now(),
             acts: Vec::new(),
@@ -858,7 +880,7 @@ impl App {
         sheet::dim(ctx, self.is_covered());
         let mut cx = Cx {
             store: &self.store,
-            choices: self.choices,
+            choices: &self.choices,
             private: &self.private,
             now: crate::now(),
             acts: Vec::new(),

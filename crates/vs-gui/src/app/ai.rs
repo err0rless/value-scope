@@ -242,7 +242,7 @@ fn hidden(ui: &mut Ui, cx: &mut Cx) {
     if page::empty(ui, why, Some("자산 보기")) {
         cx.act(Act::Arrange(Choices {
             hides_money: false,
-            ..cx.choices
+            ..cx.choices.clone()
         }));
     }
 }

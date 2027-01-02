@@ -7,6 +7,7 @@ mod contrast;
 mod glass;
 mod hidden;
 mod home;
+mod lists;
 mod news;
 mod orders;
 mod pages;
@@ -262,12 +263,17 @@ impl Hand {
         self.click_at(at);
     }
 
-    fn drag(&mut self, from: Pos2, way: Vec2) {
+    /// Takes what is there that far, without letting it go.
+    fn take(&mut self, from: Pos2, way: Vec2) {
         self.point(from);
         self.button(from, true);
         for i in 1..=12 {
             self.point(from + way * (i as f32 / 12.0));
         }
+    }
+
+    fn drag(&mut self, from: Pos2, way: Vec2) {
+        self.take(from, way);
         self.button(from + way, false);
     }
 

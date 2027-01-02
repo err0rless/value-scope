@@ -42,6 +42,9 @@ pub enum Command {
     /// [`Event::Pressure`].
     LoadDetail(Symbol),
     Watch(Symbol, bool),
+    /// The stocks that are watched, in the order that the user has put them in. Nothing comes or
+    /// goes by that, see [`put_in_order`].
+    SortWatched(Vec<Symbol>),
     Refresh,
 
     /// Answered with [`Event::Ticket`].
