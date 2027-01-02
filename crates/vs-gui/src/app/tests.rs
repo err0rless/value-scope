@@ -4,6 +4,7 @@ mod account;
 mod appearance;
 mod assistant;
 mod contrast;
+mod detail;
 mod find;
 mod glass;
 mod hidden;

@@ -16,14 +16,17 @@ use crate::ui::widgets::{Trend, paint_step};
 #[derive(Clone, Copy)]
 pub enum Unit {
     Money(Currency),
+    /// How many shares there are.
+    Shares,
     /// A part of something else, such as a margin.
     Share,
 }
 
 impl Unit {
-    fn text(self, value: Decimal) -> String {
+    pub fn text(self, value: Decimal) -> String {
         match self {
             Self::Money(currency) => format::amount(currency, value),
+            Self::Shares => format!("{}주", format::count(value)),
             Self::Share => format::percent(value),
         }
     }
@@ -32,8 +35,8 @@ impl Unit {
     fn change(self, before: Decimal, now: Decimal) -> Option<(String, Trend)> {
         match self {
             // A change from or to a loss can't be told in percent.
-            Self::Money(_) if before <= Decimal::ZERO || now <= Decimal::ZERO => None,
-            Self::Money(_) => {
+            Self::Money(_) | Self::Shares if before.min(now) <= Decimal::ZERO => None,
+            Self::Money(_) | Self::Shares => {
                 let rate = (now - before) / before;
                 let text = format::percent_fine(rate.abs());
                 Some((text, Trend::of(rate.round_dp(4))))

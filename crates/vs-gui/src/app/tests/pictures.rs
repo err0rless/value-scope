@@ -113,7 +113,8 @@ fn everything() {
 fn time_for_a_frame() {
     const FRAMES: usize = 400;
     for world in [World::Sample, World::Extreme] {
-        for (page, _, name) in PAGES {
+        let pages = PAGES.map(|(page, _, name)| (page, name));
+        for (page, name) in pages.into_iter().chain([(Page::Detail, "상세")]) {
             let mut hand = Hand::with(world, [1360.0, 860.0], 1.5, None);
             hand.app().go(page);
             hand.point(pos2(1.0, 430.0));
@@ -200,10 +201,10 @@ fn logo() {
 fn icons() {
     use crate::ui::icons::{Icon::*, paint_eye, paint_icon};
     use eframe::egui::{CentralPanel, Frame, vec2};
-    const ALL: [crate::ui::icons::Icon; 34] = [
+    const ALL: [crate::ui::icons::Icon; 35] = [
         Home, Account, Stock, Trade, Market, News, Gear, Search, Star, StarFilled, Close, Check,
-        Warning, Info, Plus, Minus, Forward, Choose, Out, Refresh, Play, Pause, Stop, Blocked,
-        Trash, Bolt, Key, Clock, Expand, Shrink, Report, Sparkle, Send, Grip,
+        Warning, Info, Plus, Minus, Back, Forward, Choose, Out, Refresh, Play, Pause, Stop,
+        Blocked, Trash, Bolt, Key, Clock, Expand, Shrink, Report, Sparkle, Send, Grip,
     ];
     let folder = folder();
     let screen = Screen::new([1000, 560]).expect("no EGL");

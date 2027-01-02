@@ -67,10 +67,12 @@ fn the_wheel_turns_the_page_from_everywhere() {
             assert!(hand.turns(at, lines), "{page:?} in {size:?} from {at:?}");
         }
     };
+    let pages = PAGES.map(|(page, ..)| page);
+    let pages = [&pages[..], &[Page::Detail]].concat();
     std::thread::scope(|scope| {
         for size in [crate::LEAST, [2560.0, 680.0]] {
-            for pages in PAGES.chunks(2) {
-                scope.spawn(move || pages.iter().for_each(|(page, ..)| check(*page, size)));
+            for pages in pages.chunks(2) {
+                scope.spawn(move || pages.iter().for_each(|page| check(*page, size)));
             }
         }
     });
@@ -120,6 +122,8 @@ fn a_tiny_window_does_no_harm() {
                 hand.app().go(page);
                 hand.steps(20);
             }
+            hand.app().go(Page::Detail);
+            hand.steps(20);
             hand.play("read screen words; run 20");
             hand.play("key ctrl+K; run 20; key Escape; key ctrl+J; run 20; key Escape");
         }
@@ -132,6 +136,7 @@ fn samples_are_marked_everywhere() {
         "page 홈",
         "page 계좌",
         "open NVDA",
+        "detail NVDA",
         "page 매매",
         "page 시장",
         "page 시장; click 종목 찾기; rest",
@@ -362,6 +367,20 @@ fn the_keyboard_gets_everywhere() {
                 "BPS",
                 "AI로 이 회사 정리",
             ][..],
+        ),
+        (
+            "detail 005930",
+            &[
+                "삼성전자 종목 화면으로 돌아가기",
+                "가격, ",
+                "PER 14.97배",
+                "주주환원, ",
+                "주식 수 변화",
+                "EV/EBITDA",
+                "업종 고르기, 지금 예시 업종",
+                "영업이익률 29.3%, ",
+                "SK하이닉스 −16.8%, 종목 화면 열기",
+            ],
         ),
         (
             "trade AAPL",

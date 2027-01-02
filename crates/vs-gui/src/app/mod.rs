@@ -3,6 +3,7 @@
 mod account;
 mod ai;
 mod ask;
+mod detail;
 mod figures;
 mod fund;
 mod home;
@@ -22,13 +23,14 @@ mod tests;
 mod ticket;
 mod timeline;
 mod trade;
+mod turn;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{
     self, CentralPanel, Color32, Context, FocusDirection, Frame, Id, Key, Modifiers, Order, Popup,
-    Rect, Sense, Theme, Ui, emath::TSTransform, vec2,
+    Rect, Sense, Theme, Ui,
 };
 use vs_core::{
     AiJob, AiJobId, AiState, AiTask, Command, Country, Event, Link, OrderDraft, Origin, Service,
@@ -37,6 +39,7 @@ use vs_core::{
 
 use self::places::{Place, Places};
 use self::refresh::Refresh;
+use self::turn::Turn;
 use crate::choices::Choices;
 use crate::format::own;
 use crate::theme;
@@ -62,6 +65,18 @@ pub enum Page {
     Market,
     News,
     Settings,
+    /// One level below the page of a stock, and about the same one.
+    Detail,
+}
+
+impl Page {
+    /// The one whose tab is lit.
+    const fn tab(self) -> Self {
+        match self {
+            Self::Detail => Self::Stock,
+            page => page,
+        }
+    }
 }
 
 const PAGES: [(Page, Icon, &str); 7] = [
@@ -170,8 +185,8 @@ pub struct App {
     page: Page,
     /// Where the user was before.
     places: Places,
-    /// The side that the page comes from, 1 is the right one.
-    turn: f32,
+    /// How the page has come.
+    turn: Turn,
     /// The stock that its page and the orders are about.
     symbol: Option<Symbol>,
     /// The latest ones first.
@@ -179,6 +194,7 @@ pub struct App {
     refresh: Option<Refresh>,
     account: account::State,
     stock: stock::State,
+    detail: detail::State,
     order: order::State,
     trade: trade::State,
     market: market::State,
@@ -243,12 +259,13 @@ impl App {
             dir: None,
             page: Page::Home,
             places: Places::new(here),
-            turn: 0.0,
+            turn: Turn::Side(0.0),
             symbol: None,
             recent: Vec::new(),
             refresh: None,
             account: account::State::default(),
             stock: stock::State::default(),
+            detail: detail::State::default(),
             order: order::State::default(),
             trade: trade::State::default(),
             market,
@@ -444,6 +461,7 @@ impl App {
     fn refresh(&mut self, ctx: &Context) {
         self.refresh = Some(Refresh::new(ctx, &self.store));
         self.service.send(Command::Refresh);
+        self.detail.ask_again();
     }
 
     /// Follows what the user has chosen at once, and keeps it for the next time.
@@ -505,7 +523,7 @@ impl App {
     }
 
     fn go(&mut self, page: Page) {
-        if page == Page::Stock || page == Page::Trade {
+        if matches!(page, Page::Stock | Page::Detail | Page::Trade) {
             self.choose_any();
         }
         self.page = page;
@@ -551,7 +569,7 @@ impl App {
     fn open_question(&mut self) {
         if ai::is_on(&self.store) && self.dialog.is_none() && self.question.is_none() {
             self.search = None;
-            let is_there = matches!(self.page, Page::Stock | Page::Trade);
+            let is_there = matches!(self.page, Page::Stock | Page::Detail | Page::Trade);
             self.question = Some(ask::State::new(self.symbol.clone(), is_there));
         }
     }
@@ -579,8 +597,8 @@ impl App {
 
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
     /// the previous one. The buttons at the side of a mouse, or Alt with an arrow, go back to where
-    /// the user was and forward again. Ctrl+F or Ctrl+K finds a stock, Ctrl+J asks a question, and Ctrl+H hides
-    /// what the user has.
+    /// the user was and forward again, and Escape leads up from a page below another one. Ctrl+F
+    /// or Ctrl+K finds a stock, Ctrl+J asks a question, and Ctrl+H hides what the user has.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; PAGES.len()] = [
             Key::Num1,
@@ -658,6 +676,11 @@ impl App {
             }
             self.go(place.page);
         }
+        // One level up. A list that is open takes this key for itself.
+        let is_deeper = self.page == Page::Detail && !Popup::is_any_open(ctx);
+        if is_deeper && pressed(Modifiers::NONE, Key::Escape) {
+            self.go(Page::Stock);
+        }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
             self.refresh(ctx);
         }
@@ -671,7 +694,7 @@ impl App {
         if back || pressed(Modifiers::COMMAND, Key::Tab) {
             // To egui it is an ordinary Tab, which moves the focus.
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
-            let present = PAGES.iter().position(|(page, ..)| *page == self.page);
+            let present = PAGES.iter().position(|(page, ..)| *page == self.page.tab());
             let way = if back { PAGES.len() - 1 } else { 1 };
             self.go(PAGES[(present.unwrap_or(0) + way) % PAGES.len()].0);
         }
@@ -709,6 +732,9 @@ impl App {
             self.read(task);
         }
         self.forget_read();
+        if self.page != before {
+            self.turn = Turn::between(before, self.page);
+        }
         let (symbol, spot) = (self.symbol.as_ref(), self.news.spot());
         let place = Place::new(self.page, symbol, spot, self.market.part());
         self.places.visit(place);
@@ -753,19 +779,19 @@ impl App {
         if page != before {
             // It belongs to the page that goes.
             Popup::close_all(&ctx);
-            motion::leave(&ctx, Picture::of(&ctx, layer, start..end));
-            self.turn = if page as u8 > before as u8 { 1.0 } else { -1.0 };
+            let picture = Picture::of(&ctx, layer, start..end);
+            Turn::between(before, page).leave(&ctx, window, picture);
             self.go(page);
             ctx.request_repaint();
         }
         acts
     }
 
-    /// A page that has just been opened comes from the side where its tab is.
+    /// A page that has just been opened comes from the side where its tab is, or from below the
+    /// one that it belongs to.
     fn turn_to_page(&mut self, ui: &mut Ui, window: Rect) -> Vec<Act> {
-        const WAY: f32 = 24.0;
         let t = motion::appear(ui.ctx(), Id::new(("page", self.page)), Spring::SMOOTH);
-        let way = TSTransform::from_translation(vec2(self.turn * WAY * (1.0 - t), 0.0));
+        let way = self.turn.coming(window, t);
         ui.multiply_opacity(motion::clear(t));
         let mut cx = Cx {
             store: &self.store,
@@ -780,6 +806,7 @@ impl App {
             Page::Home => home::show(ui, &mut cx, refresh, window),
             Page::Account => account::show(ui, &mut cx, &mut self.account, refresh, window),
             Page::Stock => stock::show(ui, &mut cx, &mut self.stock, symbol, window),
+            Page::Detail => detail::show(ui, &mut cx, &mut self.detail, symbol, window),
             Page::Trade => {
                 trade::show(
                     ui,
@@ -808,7 +835,10 @@ impl App {
         });
         let count = 1 + usize::from(asking.is_some());
         let [mode, tabs, tools] = chrome::places(window, PAGES.len(), count);
-        chrome::tab_bar(ui, tabs, page, &PAGES);
+        let mut tab = page.tab();
+        if chrome::tab_bar(ui, tabs, &mut tab, &PAGES) {
+            *page = tab;
+        }
         self.mode(ui, mode);
         let tools = chrome::tool_bar(ui, tools, asking.as_ref());
         self.search_place = tools.search.rect;

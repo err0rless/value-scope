@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use vs_core::chrono::{Datelike, Days, Duration};
 use vs_core::rust_decimal::dec;
@@ -516,6 +517,114 @@ pub fn paying(symbol: &Symbol, years: i32, months: i32) -> Event {
     }))
 }
 
+/// A young company that sells more every year, loses less with that, and lives on the money that
+/// new shares bring.
+pub fn losing(symbol: &Symbol) -> Vec<Event> {
+    let mut f = sample::fundamentals(symbol).unwrap();
+    let lose = |figures: &mut Figures, part: Decimal| {
+        let of_sales = |part: Decimal| figures.revenue.map(|sales| (sales * part).round());
+        *figures = Figures {
+            operating_income: of_sales(-part),
+            net_income: of_sales(-part * dec!(1.1)),
+            ebitda: of_sales(dec!(0.05) - part),
+            free_cash_flow: of_sales(-part * dec!(0.8)),
+            interest: None,
+            dividends: Some(Decimal::ZERO),
+            buybacks: Some(Decimal::ZERO),
+            ..figures.clone()
+        };
+    };
+    for (i, year) in f.years.iter_mut().enumerate() {
+        year.revenue = year
+            .revenue
+            .map(|sales| sales * Decimal::new(4 + 2 * i as i64, 1));
+        year.shares = year
+            .shares
+            .map(|all| all * Decimal::new(900 + 24 * i as i64, 3));
+        lose(year, Decimal::new(62 - 9 * i as i64, 2));
+    }
+    for (i, quarter) in f.quarters.iter_mut().enumerate() {
+        lose(quarter, Decimal::new(34 - 2 * i as i64, 2));
+    }
+    lose(&mut f.latest, dec!(0.21));
+    for (i, basis) in f.history.iter_mut().rev().enumerate() {
+        basis.net_income = basis.net_income.map(|sum| -sum);
+        basis.ebitda = basis.ebitda.map(|sum| -sum);
+        basis.dividends = Some(Decimal::ZERO);
+        basis.shares = basis
+            .shares
+            .map(|all| all / (Decimal::ONE + Decimal::new(i as i64, 2)));
+    }
+    let latest = &f.latest;
+    f.operating_margin = latest.margin(|f| f.operating_income);
+    f.net_margin = latest.margin(|f| f.net_income);
+    f.roe = latest.net_income.and_then(|sum| sum.checked_div(f.equity?));
+    (f.per, f.peg, f.ev_ebitda) = (None, None, None);
+    f.dividend_yield = Some(Decimal::ZERO);
+    f.cash = f.debt.map(|debt| debt * dec!(2.5));
+    let mut all = sample::screening();
+    let rows = Arc::make_mut(&mut all.rows);
+    let own = rows.iter_mut().find(|row| row.symbol == *symbol).unwrap();
+    for (metric, value) in [
+        (Metric::Per, None),
+        (Metric::Roe, Some(-0.27)),
+        (Metric::OperatingMargin, Some(-0.21)),
+        (Metric::RevenueGrowth, Some(0.31)),
+        (Metric::DividendYield, Some(0.0)),
+    ] {
+        own.values.set(metric, value);
+    }
+    vec![Event::Fundamentals(Box::new(f)), Event::Screening(all)]
+}
+
+/// What is known of the other companies in the business of a stock.
+pub fn companies(which: &str, symbol: &Symbol) -> Vec<Event> {
+    let all = sample::screening();
+    let with = |state, count: usize| {
+        let rows: Vec<screen::Row> = all.rows.iter().take(count).cloned().collect();
+        let notes =
+            vec!["국내 종목의 재무 지표를 보려면 설정에서 OpenDART 인증키를 입력해 주세요.".into()];
+        vec![Event::Screening(Screening {
+            state,
+            rows: rows.into(),
+            notes,
+            ..all.clone()
+        })]
+    };
+    match which {
+        "awaited" => with(ScreenState::Loading(0.42), 0),
+        "more" => with(ScreenState::Loading(0.42), usize::MAX),
+        "failed" => with(ScreenState::Failed(OFFLINE.into()), 0),
+        "few" => with(ScreenState::Ready, 3),
+        // The broker doesn't know what the company does.
+        "unsorted" => vec![Event::Sectors(symbol.clone(), Vec::new())],
+        "strange" => strange_companies(symbol),
+        other => panic!("unknown state of the companies: {other}"),
+    }
+}
+
+/// Endless names, values beyond all others, and gaps.
+fn strange_companies(symbol: &Symbol) -> Vec<Event> {
+    let mut businesses = sample::sectors(symbol);
+    for business in &mut businesses {
+        business.name = format!("{} {LONG}", business.name);
+    }
+    let mut events = vec![
+        Event::Screening(screening("strange")),
+        Event::Sectors(symbol.clone(), businesses),
+    ];
+    if let Some(mut pressure) = sample::pressure(symbol) {
+        pressure.sold_short.truncate(4);
+        pressure
+            .on_credit
+            .iter_mut()
+            .for_each(|(_, part)| *part = 0.0);
+        pressure.lent = vec![(sample::now().date_naive(), 1e12)];
+        events.push(Event::Pressure(symbol.clone(), Box::new(pressure)));
+    }
+    events
+}
+
 /// In an account that can be chosen, and in one of other keys.
 pub fn elsewhere() -> Event {
     let all = [(Some("···· 5678"), 1, 2), (None, 0, 1)];
@@ -527,7 +636,7 @@ pub fn elsewhere() -> Event {
     Event::Elsewhere(all.into())
 }
 
-const OFFLINE: &str = "인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.";
+pub const OFFLINE: &str = "인터넷에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.";
 
 fn broken() -> Vec<Event> {
     let mut events: Vec<Event> = [Source::Dart, Source::Sec, Source::News]

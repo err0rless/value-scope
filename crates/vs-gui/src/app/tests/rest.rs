@@ -148,6 +148,18 @@ fn nothing_keeps_the_user_waiting() {
         hand.play("open NVDA; click PBR")
     });
     check("a longer past", &|hand| hand.click("3년, 종가"));
+    check("the way deeper", &|hand| {
+        hand.click("엔비디아 상세 화면 열기")
+    });
+    check("another subject", &|hand| hand.click("성장,"));
+    check("its quarters", &|hand| hand.click("분기"));
+    check("another figure", &|hand| hand.play("enter ROE 23.3%,"));
+    check("another business", &|hand| {
+        hand.play("enter 업종 고르기; rest; click 예시 산업");
+    });
+    check("the way back", &|hand| {
+        hand.key(Modifiers::NONE, Key::Escape)
+    });
     check("the way to an order", &|hand| {
         hand.click("엔비디아 매매 화면 열기")
     });
@@ -247,6 +259,14 @@ fn without_animations_everything_is_there_at_once() {
         hand.play("open NVDA; click PBR")
     });
     check("a longer past", &|hand| hand.click("3년, 종가"));
+    check("the way deeper", &|hand| {
+        hand.click("엔비디아 상세 화면 열기")
+    });
+    check("another subject", &|hand| hand.click("성장,"));
+    check("its quarters", &|hand| hand.click("분기"));
+    check("the way back", &|hand| {
+        hand.key(Modifiers::NONE, Key::Escape)
+    });
     check("the settings", &|hand| hand.click("설정"));
     check("the night", &|hand| hand.click("다크"));
     // The bar of the page is there for a while after it has moved.

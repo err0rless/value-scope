@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use eframe::egui::vec2;
 use vs_core::rust_decimal::dec;
 use vs_core::{AiSettings, Interval, Origin, sample};
 

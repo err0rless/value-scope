@@ -71,6 +71,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | 홈 | Which way S&P 500 and 코스피 went, as a sentence | Six indicators, the most important news, my watch list. Nothing about what I own |
 | 계좌 | What everything is worth, in won or dollars | How that came about, the cash, what it all consists of, my stocks. Nothing else |
 | 종목 | The price | Chart, what I have of it, filings, news, results and flows. The company in numbers is the third column |
+| 상세, below 종목 | How the business goes and what the market pays for it, in two sentences | Five subjects, each with an answer, a sentence and its figures, and the charts of the chosen one in the third column. Then the company among others of the same business, and of a Korean stock what is borrowed |
 | 매매 | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
 | 시장, `지표` | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 시장, `종목 찾기` | How many stocks meet the conditions | All of them in a table, and what is ready-made beside the number. The conditions are the third column |
@@ -80,9 +81,9 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - The pages are in a floating bar at the bottom center. In a small window its tabs are a little narrower, as the corners need the room. The corner on the left shows whose money orders use and how the connection is. It has `모두 중지` in live mode, and in paper mode as long as orders or rules with real money are open or on their way in any account. The corner on the right opens the search, with the question to the assistant next to it.
 - Pages end with room for the bar. What goes on above or below the place that can be seen fades out there.
 - An overview shows what matters, and `모두 보기` the rest at the same place, such as all filings by kind or all news about a theme.
-- Nothing is ordered on the page of a stock. `매매` next to its name goes on to the page for orders, with the same stock.
+- Nothing is ordered on the page of a stock. `매매` next to its name goes on to the page for orders, with the same stock. `상세` beside it leads [one level deeper](#one-level-deeper).
 - The company in numbers is always there, without a click. At the top are PER, PBR, EV/EBITDA and the dividend yield with their place among those of earlier days, and the curve of the chosen one. How far that goes back is next to the heading. Where there is too little of it, only the figures are there. Then come what the company earns, how it grows, what it owes, what its owners get, and its size. Small columns in front of a share are the years before.
-- Every figure explains itself under the pointer and with the focus: what it is, its formula with the numbers of this company, how to read it, or why it is missing. Nothing is said about other companies, as no source tells that, and nothing that would advise anybody.
+- Every figure explains itself under the pointer and with the focus: what it is, its formula with the numbers of this company, how to read it, or why it is missing. How it compares with others is told one level deeper, and nothing anywhere advises anybody.
 - The chart names the highest and the lowest price of what can be seen, with the day, right at the candle. They go along when it is moved or zoomed.
 - The chart offers a year as soon as there is one, and then as many whole years as there are, five at most. Where candles would be thinner than two points, a line through the last prices takes their place.
 - American stocks come first wherever both markets appear: lists, groups, the first stock that opens. Only in `내 종목` and `관심 종목` can the user turn that around. American prices are in dollars with cents, sums are in won or dollars as the user chooses. The session of the market is shown in Korean time.
@@ -112,6 +113,21 @@ Numbers have digits of the same width and Korean units (`3,251억`, `$3.45조`).
 
 Messages drop out of the upper edge and leave by themselves. Problems and long ones stay longer, and their time only runs while the window is in use. One about an answer leaves as soon as the answer is read.
 
+### One level deeper
+
+`상세` is for who wants to know more about a company without being an expert (`app/detail.rs`). The page of the stock stays as light as it is, and what this one adds are sentences. A figure is there to prove one.
+
+- **Five subjects, five sentences:** `가격`, `성장`, `수익성`, `재무 안전` and `주주환원`. Each has an answer of a word or two, the same as a sentence, and the two or three figures that it is made from. A click shows its charts. Fixed rules in `detail/findings.rs` make all of it, without the assistant, and the two sentences at the top come from the same rules.
+- **A sentence claims no more than its figures show.** What nobody can tell has `–` instead of an answer, and the reason as its sentence. The answers are plain words without a color or an arrow, and never say what to do.
+- Here a company is only compared with its own past: the price with what it was on the days before, a margin with the middle of the business years before, sales and earnings with the year before, where less than 2 % is no change. When the last quarter went the other way than the year, the sentence says both.
+- A loss has no PER, so the price is measured against the equity, and against the sales if that is gone. A bank tells no sales, so it is described by what it earns and owes for its equity. Who pays its owners in spite of a loss is said to do that.
+- `같은 업종과 비교` puts the company among those of its narrowest line of business in which at least six tell their figures. A menu has the wider ones. Two kinds of shares of a company count once. The line of a figure goes from the lowest to the highest of them, with the median in the middle and the stock at its rank: by value, a single company far out would push all others together. Above the lines stands which end people usually look for. What a market doesn't tell has no row.
+- Everything in that part comes from the [figures of all companies](data-sources.md#figures-of-all-companies), which are of the last twelve months, as its heading says. They are never set against the figures above, which are of business years.
+- Beside it stand the next larger and smaller companies with the chosen figure, and lead to their own pages.
+- Of a Korean stock there are short sales, purchases on credit and lent shares: what each of them is, how much there is, and whether that is a lot for this stock.
+- A fund has no such button, as its own page shows all that is known. Who gets there by way of the history reads why there is nothing.
+- It is a place of its own for the way back and forward. `Esc`, the button in the upper left and the tab of `종목`, which stays lit, lead up. For who came from there that is the way back, so no place is there twice.
+
 ## Glass
 
 `ui/glass.rs` draws it with a shader: a blurred picture of the page, refraction and a little dispersion at the edges, a limit for what shines through, a rim of light and a shadow. The material of each look is in the palette. `capture` takes the picture of what has been painted so far, `panel` draws on it.
@@ -131,13 +147,14 @@ If the shaders don't work, everything is opaque and looks the same otherwise.
 Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes over the current speed. Only what is painted moves: a button can be clicked where it ends up from the first frame on. Everything comes to rest within three quarters of a second, and then no frame is drawn until something changes. When animations are off in Windows, nothing moves.
 
 - Sums that change their currency turn letter by letter, like the wheels of a counter (`ui/wheels.rs`). Both faces of a wheel are true sums and nothing is made up in between. What is beside them stays where it is, the curve bends into its other shape, and a second click turns everything around from where it is.
+- Another page comes from the side where its tab is. One that lies deeper comes from farther away, while the page above it passes the user: it grows a little and fades. On the way back it is the other way around (`app/turn.rs`).
 - The bar at the chosen row glides over to the next one, and its words grow stronger on the way. Another assistant is chosen at once; whether it is there is looked up without a word, and only said if it isn't.
 - What is still on its way keeps its place with a grey bar, and a light passes over it about every second (`widgets::skeleton`). It is the only thing that moves until something arrives, and it stands still like everything else when animations are off.
 - Everything that can be pressed gives way a little under the finger. A button that becomes available fades into its colour.
 - A row stays lit while the pointer is on one of its own buttons, and so does what only shows under the pointer, such as `요약` of a filing.
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
 - When other stocks are found, or in another order, rows that stay close go over to their places. Otherwise all of them are replaced where they stand, out of half their strength: rows that cross each other can't be read, and those that come from far away leave a hole. While a slider is held they are there at once, and its bars follow softly. A condition that comes unfolds from above and pushes the others down.
-- Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
+- Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. What stands beside the rows of `상세` follows the chosen one in the same way. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
 - The arrow of `새로 고침`, which `홈` and `계좌` have, turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
 ## The order of stocks
@@ -195,6 +212,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
 | The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again. Each part of the markets and of the news, and each group that is opened there, is such a place, and looks as it was left |
+| `Esc` | Close what is open, or go up from `상세` |
 | `F5`, `Ctrl+R` | Get everything again |
 | `Ctrl+H` | Hide how much the user has, or show it again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |

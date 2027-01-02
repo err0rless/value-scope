@@ -514,14 +514,23 @@ fn round_button(
 
 /// Closes a sheet.
 pub fn close_button(ui: &mut Ui) -> Response {
+    way_out(ui, Icon::Close, 12.0, "닫기")
+}
+
+/// Leads from a page back to the one above it.
+pub fn back_button(ui: &mut Ui, name: &str) -> Response {
+    way_out(ui, Icon::Back, 15.0, name)
+}
+
+fn way_out(ui: &mut Ui, icon: Icon, size: f32, name: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "닫기"));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
     let touch = Touch::of(ui, &response);
     motion::scaled(ui, rect.center(), 1.0 - 0.08 * touch.press, |ui| {
         let painter = ui.painter();
         painter.circle_filled(rect.center(), 15.0, touch.fill());
         let color = theme::muted().lerp_to_gamma(theme::text(), touch.hover);
-        paint_icon(painter, rect.center(), 12.0, Icon::Close, color);
+        paint_icon(painter, rect.center(), size, icon, color);
     });
     focus_ring(ui, &response, rect, 15.0);
     response.on_hover_cursor(CursorIcon::PointingHand)

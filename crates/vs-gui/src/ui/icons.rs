@@ -28,6 +28,7 @@ pub enum Icon {
     Info,
     Plus,
     Minus,
+    Back,
     Forward,
     /// Opens a list to choose from.
     Choose,
@@ -389,6 +390,7 @@ pub fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color:
             pen.line(&[(2.8, 8.0), (13.2, 8.0)]);
         }
         Icon::Minus => pen.line(&[(2.8, 8.0), (13.2, 8.0)]),
+        Icon::Back => pen.line(&[(9.4, 3.4), (4.8, 8.0), (9.4, 12.6)]),
         Icon::Forward => pen.line(&[(6.0, 3.4), (10.6, 8.0), (6.0, 12.6)]),
         Icon::Choose => {
             pen.line(&[(5.0, 6.2), (8.0, 3.2), (11.0, 6.2)]);

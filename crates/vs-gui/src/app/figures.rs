@@ -1,8 +1,8 @@
 //! The company in numbers, beside the chart of its stock: how highly the market values it, now and
 //! on earlier days, and what it earns, owes and gives back. Every figure says what it means.
 
-mod course;
-mod kind;
+pub(super) mod course;
+pub(super) mod kind;
 
 use std::hash::Hash;
 
@@ -258,7 +258,7 @@ fn multiple(
 }
 
 /// What it was on every day that can be computed.
-fn way(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: &Course, rect: Rect) {
+pub(super) fn way(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: &Course, rect: Rect) {
     let past = &course.past;
     let note = match kind.value(f) {
         Value::Known(_) => format!("지금보다 낮았던 날 {}", share(past.rank)),
@@ -461,7 +461,7 @@ impl Steps {
 // --- What a figure means ------------------------------------------------------
 
 /// For what can only be read, also with the keyboard.
-fn read() -> Sense {
+pub(super) fn read() -> Sense {
     Sense::focusable_noninteractive() | Sense::hover()
 }
 
@@ -516,7 +516,7 @@ fn heading(ui: &mut Ui, name: &str, value: &str) {
     text::paint_number(ui, at, right, value, font(), color_of(value));
 }
 
-fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: Option<&Course>) {
+pub(super) fn explain(ui: &mut Ui, f: &Fundamentals, kind: Kind, course: Option<&Course>) {
     /// The values of all years.
     const YEARS: f32 = 78.0;
     let about = kind.about(f);

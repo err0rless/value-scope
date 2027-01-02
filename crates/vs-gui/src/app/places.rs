@@ -4,8 +4,8 @@ use vs_core::Symbol;
 
 use super::{Page, market, news};
 
-/// A page, with the stock if it is the page of one, and with what of the news or the markets is
-/// on theirs.
+/// A page, with the stock if it is about one, and with what of the news or the markets is on
+/// theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub page: Page,
@@ -23,7 +23,9 @@ impl Place {
     ) -> Self {
         Self {
             page,
-            symbol: symbol.filter(|_| page == Page::Stock).cloned(),
+            symbol: symbol
+                .filter(|_| matches!(page, Page::Stock | Page::Detail))
+                .cloned(),
             news: (page == Page::News).then(|| news.clone()),
             market: (page == Page::Market).then_some(market),
         }
@@ -50,6 +52,13 @@ impl Places {
     pub fn visit(&mut self, place: Place) {
         const MOST: usize = 50;
         if place == self.here {
+            return;
+        }
+        // Who goes up from below a page is back there, and from there the way forward leads down
+        // again.
+        let is_up = place.page != self.here.page && place.page == self.here.page.tab();
+        if is_up && self.before.last() == Some(&place) {
+            self.back();
             return;
         }
         // The page of a stock waits until there is one to show.
@@ -113,6 +122,31 @@ mod tests {
         assert_eq!(places.forward(), None);
         assert_eq!(places.back(), Some(stock("AAPL")));
         assert_eq!(places.back(), Some(home));
+    }
+
+    #[test]
+    fn the_way_up_is_the_way_back_for_who_came_from_there() {
+        let deeper = |symbol: &str| page(Page::Detail, Some(symbol));
+        let mut places = Places::new(page(Page::Home, None));
+        places.visit(stock("AAPL"));
+        places.visit(deeper("AAPL"));
+        places.visit(stock("AAPL"));
+        assert_eq!(places.forward(), Some(deeper("AAPL")));
+        assert_eq!(places.back(), Some(stock("AAPL")));
+        assert_eq!(places.back(), Some(page(Page::Home, None)));
+        // Who came from somewhere else goes on, and another stock is another place.
+        let mut places = Places::new(page(Page::Home, None));
+        places.visit(deeper("AAPL"));
+        places.visit(stock("AAPL"));
+        assert_eq!(places.back(), Some(deeper("AAPL")));
+        places.visit(stock("NVDA"));
+        assert_eq!(places.back(), Some(deeper("AAPL")));
+        assert_eq!(places.back(), Some(page(Page::Home, None)));
+        // A stock that is opened again from the page of another one is no way up.
+        let mut places = Places::new(stock("AAPL"));
+        places.visit(stock("NVDA"));
+        places.visit(stock("AAPL"));
+        assert_eq!(places.back(), Some(stock("NVDA")));
     }
 
     #[test]

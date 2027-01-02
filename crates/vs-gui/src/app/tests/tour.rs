@@ -165,6 +165,78 @@ pub const TOUR: &[Stop] = &[
         "open NVDA; scroll -99",
     ),
     ("a stock for real money", World::Live, "open NVDA"),
+    ("a stock one level deeper", World::Sample, "detail NVDA"),
+    (
+        "others in the same business",
+        World::Sample,
+        "detail NVDA; scroll -8",
+    ),
+    (
+        "what is borrowed of a Korean stock",
+        World::Sample,
+        "detail 005930; scroll -99",
+    ),
+    (
+        "how a company grows in quarters",
+        World::Sample,
+        "detail NVDA; click 성장,; rest; click 분기; rest",
+    ),
+    (
+        "what a company owes and has",
+        World::Sample,
+        "detail 005930; click 재무 안전,; rest",
+    ),
+    (
+        "a figure below a sentence",
+        World::Sample,
+        "detail NVDA; gone; focus PER 20.88배; rest",
+    ),
+    (
+        "the lines of business to choose from",
+        World::Sample,
+        "detail NVDA; enter 업종 고르기; rest",
+    ),
+    (
+        "a company that loses money and pays nothing",
+        World::Sample,
+        "detail NVDA; loses NVDA; click 주주환원,; rest",
+    ),
+    (
+        "what is compared of a loss",
+        World::Sample,
+        "detail NVDA; loses NVDA; scroll -8; enter PER 적자; rest",
+    ),
+    (
+        "a fund one level deeper",
+        World::Sample,
+        "detail NVDA; pays NVDA 5 1; rest",
+    ),
+    (
+        "others that are still on their way",
+        World::Sample,
+        "detail NVDA; companies awaited; scroll -99",
+    ),
+    (
+        "others that nobody can tell",
+        World::Sample,
+        "detail 005930; companies failed 005930; scroll -99",
+    ),
+    ("nothing deeper yet", World::Empty, "detail 005930"),
+    (
+        "nothing deeper without a connection",
+        World::Broken,
+        "detail 005930",
+    ),
+    (
+        "the strangest stock one level deeper",
+        World::Extreme,
+        "detail NVDA",
+    ),
+    (
+        "the strangest others",
+        World::Extreme,
+        "detail 005930; companies strange 005930; scroll -99",
+    ),
     ("orders", World::Sample, "page 매매"),
     ("rules", World::Sample, "page 매매; scroll -10"),
     (
@@ -622,7 +694,7 @@ pub const TOUR: &[Stop] = &[
 ];
 
 /// Where something is on its way, so that a light passes over its place until it arrives.
-pub const WAITING: [&str; 9] = [
+pub const WAITING: [&str; 11] = [
     "a question on its way",
     "a stock without anything",
     "a summary on its way",
@@ -630,7 +702,9 @@ pub const WAITING: [&str; 9] = [
     "an account on its way",
     "figures on their way",
     "home before the first price",
+    "nothing deeper yet",
     "orders without anything",
+    "others that are still on their way",
     "the market without anything",
 ];
 

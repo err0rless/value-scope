@@ -43,6 +43,24 @@ fn side_buttons_go_back_and_forward() {
     assert_eq!(place(&mut hand).0, Page::Home);
 }
 
+#[test]
+fn what_lies_below_a_page_is_a_place_as_well() {
+    let (back, forward) = (PointerButton::Extra1, PointerButton::Extra2);
+    let mut hand = Hand::new(World::Sample);
+    hand.play("open NVDA; detail NVDA; detail AAPL; page 뉴스");
+    let mut go = |button: PointerButton| {
+        hand.side_button(button);
+        let app = hand.app();
+        (app.page, app.symbol.as_ref().map(ToString::to_string))
+    };
+    let of = |page, symbol: &str| (page, Some(symbol.to_owned()));
+    assert_eq!(go(back), of(Page::Detail, "AAPL"));
+    assert_eq!(go(back), of(Page::Detail, "NVDA"));
+    assert_eq!(go(back), of(Page::Stock, "NVDA"));
+    assert_eq!(go(forward), of(Page::Detail, "NVDA"));
+    assert_eq!(go(forward), of(Page::Detail, "AAPL"));
+}
+
 /// Each of them is as it was left, and one that is opened begins at the top.
 #[test]
 fn what_is_opened_in_the_news_is_a_place_as_well() {

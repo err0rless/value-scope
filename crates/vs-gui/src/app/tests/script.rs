@@ -56,6 +56,12 @@ impl Hand {
                     self.app().choose(Symbol::new(rest));
                     self.rest();
                 }
+                // One level deeper.
+                "detail" => {
+                    self.app().choose(Symbol::new(rest));
+                    self.app().page = Page::Detail;
+                    self.rest();
+                }
                 // Where orders for it are made.
                 "trade" => {
                     self.app().choose(Symbol::new(rest));
@@ -139,6 +145,19 @@ impl Hand {
                     let mut number = || words.next().unwrap().parse().unwrap();
                     self.engine.push(world::paying(&symbol, number(), number()));
                     self.steps(2);
+                }
+                // A company with losses.
+                "loses" => {
+                    let events = world::losing(&Symbol::new(rest));
+                    events.into_iter().for_each(|e| self.engine.push(e));
+                    self.rest();
+                }
+                // What is known of the others in the business of a stock: `companies few NVDA`.
+                "companies" => {
+                    let (which, symbol) = rest.split_once(' ').unwrap_or((rest, "NVDA"));
+                    let events = world::companies(which, &Symbol::new(symbol));
+                    events.into_iter().for_each(|e| self.engine.push(e));
+                    self.rest();
                 }
                 // A source that works: `linked Tiingo`.
                 "linked" => {

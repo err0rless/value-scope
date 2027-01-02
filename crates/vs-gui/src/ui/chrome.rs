@@ -58,7 +58,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
     rect: Rect,
     current: &mut T,
     tabs: &[(T, Icon, &str)],
-) {
+) -> bool {
     let id = Id::new("tab bar");
     glass::panel(ui.painter(), rect, Look::BAR);
     // Nothing below it can be clicked.
@@ -74,11 +74,13 @@ pub fn tab_bar<T: Copy + PartialEq>(
         )
     };
     let mut pressed = 0.0f32;
+    let mut is_clicked = false;
     for (i, &(value, icon, name)) in tabs.iter().enumerate() {
         let area = place(i);
         let response = ui.interact(area, id.with(i), Sense::click());
         if response.clicked() {
             *current = value;
+            is_clicked = true;
         }
         let selected = *current == value;
         response.widget_info(|| {
@@ -103,7 +105,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
             .on_hover_text(format!("Ctrl+{}", i + 1));
     }
     let Some(selected) = tabs.iter().position(|(value, ..)| value == current) else {
-        return;
+        return is_clicked;
     };
     let target = place(selected);
     let drop = motion::slide(ui.ctx(), id.with("drop"), selected, target);
@@ -114,6 +116,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
     let risen = (way / 14.0).min(1.0).max(pressed);
     let drop = drop.expand2(vec2(3.0, 5.0) * risen);
     glass::lens(ui.painter(), drop, drop.height() / 2.0, risen);
+    is_clicked
 }
 
 /// Where orders go, and whether the data comes from the broker.

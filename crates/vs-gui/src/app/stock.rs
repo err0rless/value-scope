@@ -14,6 +14,7 @@ use vs_core::{
 };
 
 use super::ai::{self, Ask, Place};
+use super::detail;
 use super::figures::{self, Beside};
 use super::fund;
 use super::order::session_name;
@@ -158,7 +159,10 @@ fn company(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, beside:
 }
 
 /// What is known of the company, why that is nothing, or `None` as long as it is on its way.
-fn figures_of<'a>(store: &'a Store, symbol: &Symbol) -> Option<Result<&'a Fundamentals, &'a str>> {
+pub(super) fn figures_of<'a>(
+    store: &'a Store,
+    symbol: &Symbol,
+) -> Option<Result<&'a Fundamentals, &'a str>> {
     let known = store
         .fundamentals
         .get(symbol)
@@ -199,8 +203,8 @@ fn explain(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, rect: R
 
 // --- What it costs ------------------------------------------------------------
 
-/// The three lines at the top, with the way to make an order. Returns the place of the button
-/// for the assistant.
+/// The three lines at the top, with the ways to the deeper page and to an order. Returns the
+/// place of the button for the assistant.
 fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol) -> Option<Rect> {
     const STAR: f32 = 40.0;
     const SPACE: f32 = 8.0;
@@ -218,10 +222,16 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         true => chrome::capsule_width(ui, ASK),
         false => 0.0,
     };
+    let name = format!("{title} 상세 화면 열기");
+    let deeper = Button::new("상세").small().named(&name);
+    let deeper = detail::has_more(store, symbol).then_some(deeper);
     let name = format!("{title} 매매 화면 열기");
     let trade = Button::new("매매").small().named(&name);
     let wide = trade.wanted(ui);
-    let taken = STAR + wide + if capsule > 0.0 { SPACE + capsule } else { 0.0 };
+    let front = deeper
+        .as_ref()
+        .map_or(0.0, |button| button.wanted(ui) + SPACE);
+    let taken = STAR + front + wide + if capsule > 0.0 { SPACE + capsule } else { 0.0 };
     let quote = store.quotes.get(symbol);
     let number = match quote {
         Some(quote) => Some(format::money(currency, quote.price)),
@@ -265,6 +275,16 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     });
     if is_wanted {
         cx.act(Act::Go(Page::Trade));
+    }
+    if let Some(deeper) = deeper {
+        let at = place.left_center() - vec2(SPACE, 0.0);
+        let place = Align2::RIGHT_CENTER.anchor_size(at, vec2(front - SPACE, 30.0));
+        let is_wanted = inside(ui, "deeper", place, Layout::default(), |ui| {
+            deeper.show(ui).clicked()
+        });
+        if is_wanted {
+            cx.act(Act::Go(Page::Detail));
+        }
     }
 
     let known = store.candles.get(&(symbol.clone(), Interval::Day));

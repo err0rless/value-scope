@@ -12,7 +12,7 @@ use eframe::egui::{
     emath::TSTransform,
     epaint::{ClippedShape, shape_transform::adjust_colors},
     layers::ShapeIdx,
-    pos2, vec2,
+    lerp, pos2, vec2,
 };
 
 use super::glass::{self, Look};
@@ -403,7 +403,7 @@ pub fn swap<R>(ui: &mut Ui, id: Id, [now, next]: [usize; 2], add: impl FnOnce(&m
         });
     }
     if next != now {
-        leave(&ctx, Picture::of(&ctx, layer, start..end));
+        leave(&ctx, Picture::of(&ctx, layer, start..end), Pos2::ZERO, 1.0);
     }
     result
 }
@@ -567,6 +567,7 @@ pub fn emerge<R>(
     glass::fill(&painter, slot, morph.rect(), look);
     let ghost = Ghost {
         panel: Some((id, morph)),
+        swell: (Pos2::ZERO, 1.0),
         picture: Picture::of(&ctx, layer, slot.0..usize::MAX),
         left,
         frame,
@@ -627,6 +628,8 @@ impl Picture {
 struct Ghost {
     /// Where a panel shrinks to. Anything else fades where it is.
     panel: Option<(Id, Morph)>,
+    /// How large the rest gets around a point until it is gone.
+    swell: (Pos2, f32),
     picture: Picture,
     /// 1 while it is all there.
     left: Bob,
@@ -655,10 +658,12 @@ impl Ghosts {
     }
 }
 
-/// Lets something fade away.
-pub fn leave(ctx: &Context, picture: Picture) {
+/// Lets something fade away. Around that point it gets that much larger or smaller meanwhile, as
+/// if it came nearer or went farther away.
+pub fn leave(ctx: &Context, picture: Picture, center: Pos2, scale: f32) {
     let ghost = Ghost {
         panel: None,
+        swell: (center, scale),
         picture,
         left: Bob::at(1.0),
         frame: ctx.cumulative_frame_nr(),
@@ -701,6 +706,8 @@ impl Ghost {
         let t = self.left.place.clamp(0.0, 1.0);
         let painter = ctx.layer_painter(self.picture.layer);
         let morph = self.panel.map(|(_, morph)| Morph { t, ..morph });
+        let (center, scale) = self.swell;
+        let way = scaling(center, lerp(scale..=1.0, t));
         let mut has_glass = false;
         for part in &self.picture.parts {
             match part {
@@ -714,7 +721,7 @@ impl Ghost {
                     let rect = match morph {
                         Some(morph) if is_first => morph.rect(),
                         Some(morph) => morph.content().mul_rect(*rect),
-                        None => *rect,
+                        None => way.mul_rect(*rect),
                     };
                     glass::panel(&painter, rect, *look);
                 }
@@ -722,7 +729,12 @@ impl Ghost {
                     let mut shape = shape.clone();
                     match morph {
                         Some(morph) => morph.apply(&mut shape),
-                        None => thin(&mut shape.shape, t),
+                        None => {
+                            if scale != 1.0 {
+                                shape.transform(way);
+                            }
+                            thin(&mut shape.shape, t);
+                        }
                     }
                     painter.with_clip_rect(shape.clip_rect).add(shape.shape);
                 }
