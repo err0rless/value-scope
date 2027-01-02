@@ -147,6 +147,8 @@ pub(crate) enum Dialog {
 /// What a part of the screen works with.
 pub(crate) struct Cx<'a> {
     pub store: &'a Store,
+    /// Whether anything may lead to an order.
+    pub trades: bool,
     pub choices: &'a Choices,
     /// Answers that may tell how much the user has.
     pub private: &'a [AiJobId],
@@ -178,6 +180,8 @@ fn prepare(ctx: &Context) {
 
 pub struct App {
     service: Box<dyn Service>,
+    /// Whether anything leads to an order.
+    trades: bool,
     store: Store,
     /// How the user has put what they watch, until the engine says the same.
     sorted: Option<Vec<Symbol>>,
@@ -231,9 +235,15 @@ pub struct App {
 impl App {
     /// `service` is the engine. It wakes the window with `Context::request_repaint` when it
     /// has something to say. `dir` has the files of the app.
-    pub fn new(cc: &eframe::CreationContext<'_>, service: Box<dyn Service>, dir: PathBuf) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        service: Box<dyn Service>,
+        dir: PathBuf,
+        trades: bool,
+    ) -> Self {
         prepare(&cc.egui_ctx);
         let mut app = Self::with_service(service);
+        app.trades = trades;
         app.choices = Choices::read(&dir);
         app.dir = Some(dir);
         // What Windows is like is not known before the first frame, and that one is in time.
@@ -255,6 +265,7 @@ impl App {
         let here = Place::new(Page::Home, None, news.spot(), market.part());
         Self {
             service,
+            trades: true,
             store: Store::default(),
             sorted: None,
             choices: Choices::default(),
@@ -528,6 +539,13 @@ impl App {
         }
     }
 
+    /// The pages that have a tab.
+    fn pages(&self) -> Vec<(Page, Icon, &'static str)> {
+        let is_there = |page| self.trades || page != Page::Trade;
+        let pages = PAGES.into_iter();
+        pages.filter(|(page, ..)| is_there(*page)).collect()
+    }
+
     fn go(&mut self, page: Page) {
         if matches!(page, Page::Stock | Page::Detail | Page::Trade) {
             self.choose_any();
@@ -616,7 +634,10 @@ impl App {
             Key::Num7,
         ];
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if self.store.has_live() && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
+        if self.trades
+            && self.store.has_live()
+            && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::X)
+        {
             self.stop_all();
         }
         // Somebody may come up at any time. In a field these keys would delete a letter.
@@ -693,16 +714,17 @@ impl App {
         let number = NUMBERS
             .iter()
             .position(|&key| pressed(Modifiers::COMMAND, key));
-        if let Some(index) = number {
-            self.go(PAGES[index].0);
+        let pages = self.pages();
+        if let Some((page, ..)) = number.and_then(|index| pages.get(index)) {
+            self.go(*page);
         }
         let back = pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab);
         if back || pressed(Modifiers::COMMAND, Key::Tab) {
             // To egui it is an ordinary Tab, which moves the focus.
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
-            let present = PAGES.iter().position(|(page, ..)| *page == self.page.tab());
-            let way = if back { PAGES.len() - 1 } else { 1 };
-            self.go(PAGES[(present.unwrap_or(0) + way) % PAGES.len()].0);
+            let present = pages.iter().position(|(page, ..)| *page == self.page.tab());
+            let way = if back { pages.len() - 1 } else { 1 };
+            self.go(pages[(present.unwrap_or(0) + way) % pages.len()].0);
         }
     }
 
@@ -801,6 +823,7 @@ impl App {
         ui.multiply_opacity(motion::clear(t));
         let mut cx = Cx {
             store: &self.store,
+            trades: self.trades,
             choices: &self.choices,
             private: &self.private,
             now: crate::now(),
@@ -840,12 +863,21 @@ impl App {
             }
         });
         let count = 1 + usize::from(asking.is_some());
-        let [mode, tabs, tools] = chrome::places(window, PAGES.len(), count);
+        let pages = self.pages();
+        let [mode, tabs, tools] = chrome::places(window, pages.len(), count);
         let mut tab = page.tab();
-        if chrome::tab_bar(ui, tabs, &mut tab, &PAGES) {
+        if chrome::tab_bar(ui, tabs, &mut tab, &pages) {
             *page = tab;
         }
-        self.mode(ui, mode);
+        if self.trades {
+            self.mode(ui, mode);
+        } else {
+            let ([state, _], _) = self.connection();
+            let state = state.trim_start_matches("토스증권 ");
+            if chrome::broker_end(ui, mode, self.store.link(Source::Toss), state).clicked() {
+                *page = Page::Settings;
+            }
+        }
         let tools = chrome::tool_bar(ui, tools, asking.as_ref());
         self.search_place = tools.search.rect;
         if tools.search.clicked() {
@@ -907,7 +939,7 @@ impl App {
 
     /// The button that ends live trading stays in reach while a sheet covers the rest.
     fn stop_above_sheets(&mut self, ctx: &Context) {
-        let is_covered = self.is_covered();
+        let is_covered = self.trades && self.is_covered();
         let Some(place) = self.stop_place.filter(|_| is_covered) else {
             return;
         };
@@ -931,6 +963,7 @@ impl App {
         sheet::dim(ctx, self.is_covered());
         let mut cx = Cx {
             store: &self.store,
+            trades: self.trades,
             choices: &self.choices,
             private: &self.private,
             now: crate::now(),

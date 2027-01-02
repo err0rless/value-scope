@@ -6,6 +6,8 @@ use eframe::egui::{
     Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, remap_clamp, vec2,
 };
 
+use vs_core::Link;
+
 use super::glass::{self, Look};
 use super::icons::{Icon, paint_hatching, paint_icon};
 use super::inside;
@@ -291,6 +293,59 @@ pub fn mode_end(ui: &mut Ui, most: Rect, mode: &Mode) -> (Pressed, Response) {
     }
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     (pressed, response)
+}
+
+/// How the connection to the broker is. It stands at the left end when nothing can be ordered.
+pub fn broker_end(ui: &mut Ui, most: Rect, link: &Link, state: &str) -> Response {
+    /// Around the sign.
+    const FRONT: f32 = 38.0;
+    const TITLE: &str = "토스증권";
+    let id = Id::new("broker");
+    let words = text::line(ui, state, theme::regular(12.5)).size().x;
+    let title = text::line(ui, TITLE, theme::semibold(14.5)).size().x;
+    let wanted = FRONT + words.max(title) + 24.0;
+    let width = motion::follow(ui.ctx(), id.with("width"), wanted, Spring::SMOOTH);
+    let rect = most.with_max_x(most.left() + within(width.round(), HEIGHT, most.width()));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| {
+        let text = format!("{TITLE} {state}, 설정 열기");
+        WidgetInfo::labeled(WidgetType::Button, true, text)
+    });
+    let touch = Touch::of(ui, &response);
+    glass::panel(ui.painter(), rect, Look::BAR);
+    let round = CornerRadius::from(HEIGHT / 2.0);
+    let veil = touch.veil().gamma_multiply(0.7);
+    ui.painter().rect_filled(rect, round, veil);
+    motion::scaled(ui, rect.center(), 1.0 - 0.02 * touch.press, |ui| {
+        paint_link(ui, pos2(rect.left() + 24.0, rect.center().y), link);
+        let width = rect.width() - FRONT - 18.0;
+        let at = |y: f32| pos2(rect.left() + FRONT, rect.top() + y);
+        let font = theme::semibold(14.5);
+        text::paint_elided(ui, at(20.0), width, TITLE, font, theme::text());
+        let (color, font) = match link {
+            Link::Failed(_) => (theme::text(), theme::semibold(12.5)),
+            _ => (theme::muted(), theme::regular(12.5)),
+        };
+        text::paint_elided(ui, at(37.5), width, state, font, color);
+    });
+    focus_ring(ui, &response, rect.shrink(2.0), HEIGHT / 2.0 - 2.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A disc that is full and green once a connection works. What doesn't work has a cross through it.
+pub fn paint_link(ui: &Ui, at: Pos2, link: &Link) {
+    let painter = ui.painter();
+    match link {
+        Link::Missing | Link::Connecting => {
+            painter.circle_stroke(at, 3.5, Stroke::new(1.5, theme::muted()));
+        }
+        Link::Connected => {
+            painter.circle_filled(at, 4.0, theme::works());
+        }
+        Link::Failed(_) => {
+            paint_icon(painter, at, 13.0, Icon::Warning, theme::text());
+        }
+    }
 }
 
 /// Says which kind of money is used and what that means, where orders and rules are made. Real

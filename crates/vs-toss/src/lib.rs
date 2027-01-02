@@ -61,13 +61,14 @@ pub struct Broker {
 impl Broker {
     /// `dir` holds state: orders, rules, the ledgers on paper and settings, but no keys.
     /// `emit` is called from the threads of the broker, one event after the other, and must
-    /// not drop it.
-    pub fn start(dir: PathBuf, emit: Arc<dyn Fn(Event) + Send + Sync>) -> Self {
+    /// not drop it. Unless it `trades`, it takes no orders and no rules.
+    pub fn start(dir: PathBuf, trades: bool, emit: Arc<dyn Fn(Event) + Send + Sync>) -> Self {
         let setup = Setup {
             dir,
             addresses: Addresses::real(),
             pace: Pace::default(),
             vault: KEYS.into(),
+            trades,
         };
         Self::launch(setup, emit)
     }

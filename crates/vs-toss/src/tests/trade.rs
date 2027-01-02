@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use rust_decimal::dec;
 use serde_json::{Value, json};
-use vs_core::{Command, Event, Limits, OrderPrice, OrderSize, OrderState, Side, Symbol, TradeMode};
+use vs_core::{
+    Command, Event, Limits, OrderPrice, OrderSize, OrderState, RuleState, Side, Symbol, TradeMode,
+    Trigger,
+};
 
 use super::screen::{Screen, buy, draft, sell, symbol, won};
 use super::server::{ACCOUNT, Act, MORNING, Seen, refusal};
@@ -1156,4 +1159,77 @@ fn orders_from_elsewhere_are_shown_but_not_counted() {
         .server
         .wait("the cancellation", |w| w.orders[0].status == "CANCELED");
     let _ = symbol("TSLA") == Symbol::new("TSLA");
+}
+
+/// While trading is off the account is read as always, and nothing leads to an order.
+#[test]
+fn nothing_is_ordered_while_trading_is_off() {
+    let mut screen = Screen::off();
+    screen.trades = false;
+    screen.connect();
+    assert!(screen.seen().store.account_portfolio.is_some());
+    assert!(screen.seen().store.paper_portfolio.is_none());
+    let trigger = Trigger::PriceAtMost(dec!(1_000));
+    let rule = super::screen::rule("off", "AAPL", trigger, Side::Buy, 1);
+    let all = [
+        Command::SetMode(TradeMode::Live),
+        Command::CheckOrder(buy("AAPL", dec!(190), 1)),
+        Command::ConfirmOrder(1),
+        Command::CheckRule(rule.clone()),
+        Command::CreateRule(rule),
+        Command::ResetPaper,
+    ];
+    for command in all {
+        let count = |s: &super::screen::Seen| {
+            let all = s.messages();
+            all.iter()
+                .filter(|m| m.contains("매매가 꺼져 있음"))
+                .count()
+        };
+        let before = count(&screen.seen());
+        screen.send(command);
+        screen.wait("a refusal", |s| count(s) > before);
+    }
+    screen.rest();
+    let seen = screen.seen();
+    assert_eq!(seen.store.mode, TradeMode::Paper);
+    assert!(seen.store.rules.is_empty());
+    let told = |e: &Event| matches!(e, Event::Ticket(_) | Event::RuleTicket(_));
+    assert!(!seen.log.iter().any(told));
+    drop(seen);
+    assert!(sent(&screen).is_empty());
+    let world = screen.server.world();
+    for path in ["/api/v1/strategies", "/api/v1/conditional-orders"] {
+        assert!(world.calls("POST", path).is_empty());
+    }
+}
+
+/// What was on paper when trading was turned off stays as it was, whatever the price does.
+#[test]
+fn what_is_on_paper_waits_while_trading_is_off() {
+    let mut screen = Screen::connected();
+    let trigger = Trigger::PriceAtMost(dec!(190));
+    let rule = super::screen::rule("기다리기", "AAPL", trigger, Side::Buy, 2);
+    screen.send(Command::CreateRule(rule));
+    screen.wait_rule("기다리기", RuleState::Watching);
+    screen.order(buy("AAPL", dec!(150), 1));
+    screen.hear("모의 주문 접수");
+    screen.stop();
+    let low = ("AAPL".to_owned(), dec!(140));
+    screen.server.world().prices.extend([low]);
+    screen.trades = false;
+    screen.start();
+    let price = |s: &super::screen::Seen| {
+        let quote = s.store.quotes.get(&symbol("AAPL"));
+        quote.map(|quote| quote.price)
+    };
+    screen.send(Command::Open(symbol("AAPL")));
+    screen.wait("the price", |s| price(s) == Some(dec!(140)));
+    screen.rest();
+    screen.wait_rule("기다리기", RuleState::Watching);
+    let is_open = |s: &super::screen::Seen| {
+        let order = s.newest(TradeMode::Paper);
+        order.is_some_and(|order| order.state.is_open())
+    };
+    assert!(is_open(&screen.seen()));
 }

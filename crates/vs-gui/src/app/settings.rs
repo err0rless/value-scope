@@ -2,8 +2,8 @@
 //! need an answer before something is switched or taken away.
 
 use eframe::egui::{
-    Align2, Context, Id, Key, Layout, Pos2, Rect, RectAlign, Response, Sense, Stroke, Ui,
-    WidgetInfo, WidgetType, pos2, text_edit::TextEditState, vec2,
+    Align2, Context, Id, Key, Layout, Rect, RectAlign, Response, Sense, Ui, WidgetInfo, WidgetType,
+    pos2, text_edit::TextEditState, vec2,
 };
 use vs_core::{
     AiSettings, AiTool, Command, Currency, Limits, Link, Origin, Secret, Source, Store, Tone,
@@ -99,9 +99,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, window: Rect) {
             assistant(first, cx);
             dart(second, cx, state);
             sec(second, cx, state);
-            tiingo(second, cx, state);
-            limits(third, cx, state);
-            paper(third, cx);
+            if cx.trades {
+                tiingo(second, cx, state);
+                limits(third, cx, state);
+                paper(third, cx);
+            } else {
+                tiingo(third, cx, state);
+                left_over(third, cx);
+            }
         });
         let button = more(ui, "저장과 전송 안내", "저장과 전송 안내");
         if button.clicked() {
@@ -126,22 +131,6 @@ fn section(ui: &mut Ui, [title, about]: [&str; 2], link: Option<&Link>, add: imp
     ui.add_space(SECTION);
 }
 
-/// A disc that is full and green once a connection works. What doesn't work has a cross through it.
-fn paint_link(ui: &Ui, at: Pos2, link: &Link) {
-    let painter = ui.painter();
-    match link {
-        Link::Missing | Link::Connecting => {
-            painter.circle_stroke(at, 3.5, Stroke::new(1.5, theme::muted()));
-        }
-        Link::Connected => {
-            painter.circle_filled(at, 4.0, theme::works());
-        }
-        Link::Failed(_) => {
-            paint_icon(painter, at, 13.0, Icon::Warning, theme::text());
-        }
-    }
-}
-
 /// How a connection is, as a sign and a word.
 fn link_state(ui: &mut Ui, link: &Link) {
     const SIGN: f32 = 15.0;
@@ -155,7 +144,7 @@ fn link_state(ui: &mut Ui, link: &Link) {
     let size = vec2(galley.size().x + SIGN, 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, word));
-    paint_link(ui, rect.left_center() + vec2(4.0, 0.0), link);
+    chrome::paint_link(ui, rect.left_center() + vec2(4.0, 0.0), link);
     let at = rect.left_center() + vec2(SIGN, 0.0);
     text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, color);
 }
@@ -455,7 +444,7 @@ fn tool_row(ui: &mut Ui, cx: &mut Cx, tool: Option<AiTool>) {
         if let Some((word, color, link)) = state {
             let (at, font) = (rect.right_center(), theme::regular(14.0));
             let word = text::paint(ui, at, Align2::RIGHT_CENTER, word, font, color);
-            paint_link(ui, word.left_center() - vec2(11.0, 0.0), link);
+            chrome::paint_link(ui, word.left_center() - vec2(11.0, 0.0), link);
             end = word.left() - 26.0;
         }
         let font = theme::regular(14.0);
@@ -619,6 +608,21 @@ fn limits(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     });
 }
 
+/// What still trades at the broker although nothing can be ordered here any more.
+fn left_over(ui: &mut Ui, cx: &mut Cx) {
+    if !cx.store.has_live() {
+        return;
+    }
+    section(ui, ["남은 주문과 규칙", ""], None, |ui| {
+        let text = "토스증권에 남은 미체결 주문과 자동매매 규칙은 매매를 꺼 둔 동안에도 계속됩니다. '모두 중지'는 이 앱에서 낸 것만 취소합니다.";
+        text::paragraph(ui, text, 14.0, theme::muted());
+        let stop = Button::new("모두 중지").icon(Icon::Stop);
+        if stop.show(ui).clicked() {
+            cx.send(Command::StopAll);
+        }
+    });
+}
+
 fn paper(ui: &mut Ui, cx: &mut Cx) {
     let store = cx.store;
     section(ui, ["모의투자", ""], None, |ui| {
@@ -669,7 +673,7 @@ pub(super) fn ask(
         ui.spacing_mut().item_spacing = vec2(8.0, 14.0);
         match dialog {
             Dialog::Mode => mode(ui, cx),
-            Dialog::Storage => storage(ui, cx.store),
+            Dialog::Storage => storage(ui, cx),
             Dialog::DeleteRule { id, name } => {
                 let text =
                     format!("'{name}' 규칙과 그 기록을 삭제합니다. 이미 낸 주문은 그대로입니다.");
@@ -684,7 +688,14 @@ pub(super) fn ask(
                 question(ui, cx, "모의투자를 처음부터 할까요?", text, action, command)
             }
             Dialog::ForgetToss => {
-                let text = "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권에 등록된 실거래 규칙과 주문은 계속되니, 필요하면 먼저 '모두 중지'를 누르세요.";
+                let text = match cx.trades || cx.store.has_live() {
+                    true => {
+                        "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권에 등록된 실거래 규칙과 주문은 계속되니, 필요하면 먼저 '모두 중지'를 누르세요."
+                    }
+                    false => {
+                        "이 컴퓨터에서 키를 지우고 예시 화면으로 돌아갑니다. 토스증권 계좌는 그대로입니다."
+                    }
+                };
                 let command = Command::DeleteTossKeys;
                 let action = (Icon::Trash, "키 삭제");
                 question(ui, cx, "토스증권 키를 삭제할까요?", text, action, command)
@@ -709,7 +720,8 @@ pub(super) fn ask(
 }
 
 /// What is kept where, and who gets to know what.
-fn storage(ui: &mut Ui, store: &Store) -> bool {
+fn storage(ui: &mut Ui, cx: &Cx) -> bool {
+    let store = cx.store;
     let stays = !sheet::head(ui, "무엇을 어디에 저장하나");
     let assistant = store.ai.tool.map(|tool| {
         let amounts = match store.ai.shares_amounts {
@@ -734,7 +746,10 @@ fn storage(ui: &mut Ui, store: &Store) -> bool {
             "Windows 자격 증명 관리자에만 저장합니다. 파일이나 기록에는 남기지 않습니다.",
         ],
         [
-            "관심 종목, 내 종목 순서, 한도, 모의투자, 화면 설정",
+            match cx.trades {
+                true => "관심 종목, 내 종목 순서, 한도, 모의투자, 화면 설정",
+                false => "관심 종목, 내 종목 순서, 화면 설정",
+            },
             "이 컴퓨터의 %LOCALAPPDATA%\\value-scope 폴더에 저장합니다.",
         ],
         [
@@ -743,7 +758,7 @@ fn storage(ui: &mut Ui, store: &Store) -> bool {
         ],
         [
             "밖으로 나가는 것",
-            "시세와 주문은 토스증권, 공시는 DART와 SEC, ETF 분배금은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
+            "시세와 계좌는 토스증권, 공시는 DART와 SEC, ETF 분배금은 Tiingo, 종목 뉴스는 Google 뉴스, 시장 지표는 발표 기관과 Coinbase에 요청합니다. 그래서 Google은 어떤 종목 이름을 찾는지 알 수 있습니다. 개발자에게 보내는 것은 없습니다.",
         ],
     ];
     let assistant = assistant.as_deref().map(|text| ["AI가 읽는 것", text]);

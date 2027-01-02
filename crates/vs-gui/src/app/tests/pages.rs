@@ -538,3 +538,34 @@ fn results_have_periods_that_fit_and_no_chart_without_a_value() {
     hand.play("click 연간; rest");
     assert!(!hand.has("공시 자료에 없는 항목: 영업이익, EBITDA"));
 }
+
+/// The app can be built so that it only shows what there is.
+#[test]
+fn nothing_leads_to_an_order_while_trading_is_off() {
+    for world in [World::Sample, World::Live] {
+        let mut hand = Hand::new(world);
+        hand.app().trades = false;
+        hand.engine.forget();
+        hand.play("page 홈; rest; open NVDA; rest");
+        assert!(!hand.has("매매"), "no tab");
+        assert!(!hand.has("엔비디아 매매 화면 열기"));
+        assert!(!hand.has("모두 중지"));
+        for (key, page) in [(Key::Num4, Page::Market), (Key::Num6, Page::Settings)] {
+            hand.key(Modifiers::COMMAND, key);
+            hand.rest();
+            assert_eq!(hand.app().page, page);
+        }
+        for name in ["한도 저장", "모의투자 처음부터"] {
+            assert!(!hand.has(name), "{name}");
+        }
+        // Once around with the keyboard.
+        for _ in 0..6 {
+            hand.key(Modifiers::COMMAND, Key::Tab);
+            hand.rest();
+            assert_ne!(hand.app().page, Page::Trade);
+        }
+        assert_eq!(hand.app().page, Page::Settings);
+        // What is left at the broker can still be stopped.
+        assert_eq!(hand.has("모두 중지"), world == World::Live);
+    }
+}

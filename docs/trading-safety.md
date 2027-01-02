@@ -2,6 +2,17 @@
 
 The app can spend real money. These rules come before convenience, speed and looks.
 
+## Trading is off for now
+
+`TRADES` in `crates/vs-gui/src/main.rs` is `false`, so the app that is built only reads the account. Everything that trades is still there and tested. Setting it to `true` brings all of it back.
+
+- `vs-toss` refuses every command that could lead to an order, on paper as well: checking and confirming, live mode, making or starting a rule, a new start on paper. Orders and rules on paper stay as they are until trading is back.
+- `vs-gui` has no page, tab, button or setting for it. The corner on the left shows the connection and leads to `설정`.
+- The account on screen is the real one. What is on paper isn't shown instead of it if it can't be read.
+- What was left at the broker goes on there, and the app goes on following it. Then `설정` says so and has `모두 중지`, which works as always, and so do canceling, pausing and deleting in `vs-toss`.
+
+The tests run with trading on, apart from those whose names end with `while_trading_is_off`.
+
 ## For the app
 
 1. **It starts in paper mode, every time.** Live mode isn't remembered.

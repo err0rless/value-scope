@@ -14,6 +14,10 @@ use vs_toss::{Broker, vault};
 const DART: &str = "dart";
 const TIINGO: &str = "tiingo";
 
+/// Whether the app can order anything, with real money or on paper. While it can't, it only reads
+/// the account, and nothing on screen leads to an order. See `docs/trading-safety.md`.
+const TRADES: bool = false;
+
 fn main() -> ExitCode {
     let Some(dir) = folder() else {
         return fail("사용자 폴더를 찾지 못했습니다.");
@@ -37,10 +41,10 @@ fn main() -> ExitCode {
             }
         }),
     };
-    let result = vs_gui::run(dir.clone(), move |ctx| {
+    let result = vs_gui::run(dir.clone(), TRADES, move |ctx| {
         let ctx = ctx.clone();
         let broker = |emit| {
-            let broker = Broker::start(dir, emit);
+            let broker = Broker::start(dir, TRADES, emit);
             Box::new(move |command| broker.send(command)) as vs_engine::Trade
         };
         Box::new(Engine::start(settings, broker, move || {

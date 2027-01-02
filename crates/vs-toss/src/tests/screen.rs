@@ -58,6 +58,7 @@ pub struct Screen {
     pub dir: Scratch,
     pub vault: String,
     pub pace: Pace,
+    pub trades: bool,
 }
 
 impl Screen {
@@ -70,6 +71,7 @@ impl Screen {
             dir: scratch(),
             vault: format!("test-{:x}", random()),
             pace: hurry(),
+            trades: true,
         }
     }
 
@@ -158,6 +160,7 @@ impl Screen {
             addresses: Some(self.server.addresses.clone()),
             pace: self.pace.clone(),
             vault: self.vault.clone(),
+            trades: self.trades,
         };
         let seen = self.seen.clone();
         let emit = Arc::new(move |event: Event| {

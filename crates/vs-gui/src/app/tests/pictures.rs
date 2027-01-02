@@ -58,7 +58,7 @@ fn folder() -> PathBuf {
 }
 
 /// `VS_APPEARANCE` is `light`, which is also what it is without it, or `dark`. With `VS_HIDDEN`
-/// nobody can see how much the user has.
+/// nobody can see how much the user has. With `VS_TRADES=0` nothing can be ordered.
 fn choices() -> Choices {
     let appearance = match variable("VS_APPEARANCE").as_deref() {
         None | Some("light") => Appearance::Light,
@@ -87,6 +87,7 @@ fn pictures() {
     let screen = Screen::new(pixels).expect("no EGL");
     let mut hand = Hand::with(world, size, scale, Some(&screen));
     hand.arrange(choices());
+    hand.app().trades = variable("VS_TRADES").as_deref() != Some("0");
     hand.play_with(&script, |hand, name, rest| {
         draw(hand, &screen, &folder, name, rest)
     });

@@ -26,9 +26,10 @@ pub const LEAST: [f32; 2] = [1080.0, 680.0];
 
 /// Opens the window and returns when it has been closed. What the user chooses for it is kept in
 /// `dir`. `engine` gets the context, as it wakes the window with `request_repaint` when there are
-/// events.
+/// events. Unless the app `trades`, nothing leads to an order.
 pub fn run(
     dir: PathBuf,
+    trades: bool,
     engine: impl FnOnce(&Context) -> Box<dyn Service> + 'static,
 ) -> eframe::Result {
     // Windows gets sharp ones of its own in `dress`, and without one here nothing replaces them.
@@ -56,7 +57,7 @@ pub fn run(
         options,
         Box::new(|cc| {
             let service = engine(&cc.egui_ctx);
-            Ok(Box::new(App::new(cc, service, dir)))
+            Ok(Box::new(App::new(cc, service, dir, trades)))
         }),
     );
     if let Err(e) = &result {

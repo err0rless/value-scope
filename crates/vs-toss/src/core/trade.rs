@@ -1177,12 +1177,16 @@ impl Core {
 
     /// What a new price means for everything on paper.
     pub(super) fn on_price(&mut self, symbol: &Symbol) {
+        let trades = self.setup.trades;
         let (ledger, market, stale) = self.paper_parts();
         stale.paper |= ledger.held(symbol) > Decimal::ZERO;
         let Some(offer) = market.offer(symbol) else {
             return;
         };
         ledger.see(symbol, offer.price);
+        if !trades {
+            return;
+        }
         let fills = ledger.work(symbol, &offer);
         if !fills.is_empty() {
             stale.orders = true;
@@ -1200,14 +1204,16 @@ impl Core {
         let now = self.now();
         if !self.is_sample {
             self.show_hours(now);
-            if self.paper.expire(now) {
+            if self.setup.trades && self.paper.expire(now) {
                 self.stale.orders = true;
                 self.stale.paper = true;
                 self.stale.ledger = true;
             }
         }
-        self.end_rules(now);
-        self.run_daily_rules(now);
+        if self.setup.trades {
+            self.end_rules(now);
+            self.run_daily_rules(now);
+        }
         self.go_on_stopping();
     }
 

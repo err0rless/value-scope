@@ -476,7 +476,12 @@ fn it_is_hidden_from_the_first_frame_on() {
         own::hide(!hides_money);
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut app = App::new(&cc, Box::new(Engine::new(World::Live)), folder.0.clone());
+        let mut app = App::new(
+            &cc,
+            Box::new(Engine::new(World::Live)),
+            folder.0.clone(),
+            true,
+        );
         // Nothing on the first page has to be hidden.
         app.page = Page::Account;
         let mut has_amounts = false;

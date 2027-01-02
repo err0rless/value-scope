@@ -70,6 +70,9 @@ pub struct Setup {
     pub pace: Pace,
     /// Where the keys are in the credential store.
     pub vault: String,
+    /// Whether anything can be ordered, on paper or for real. Without it the account is only read,
+    /// and what is on paper stays as it is. Stopping what is left from before always works.
+    pub trades: bool,
 }
 
 pub enum Input {
@@ -490,7 +493,28 @@ impl Core {
         }
     }
 
+    /// Whether that would lead to an order, which nobody may make while trading is off.
+    fn is_off(&self, command: &Command) -> bool {
+        let trades = matches!(
+            command,
+            Command::CheckOrder(_)
+                | Command::ConfirmOrder(_)
+                | Command::SetMode(TradeMode::Live)
+                | Command::CheckRule(_)
+                | Command::CreateRule(_)
+                | Command::SetRuleActive(_, true)
+                | Command::ResetPaper
+        );
+        trades && !self.setup.trades
+    }
+
     fn obey(&mut self, command: Command) {
+        if self.is_off(&command) {
+            return self.problem(
+                "매매가 꺼져 있음",
+                "지금은 주문과 자동매매를 쓸 수 없습니다.",
+            );
+        }
         match command {
             Command::SaveTossKeys { id, secret } => self.try_keys(&id, &secret),
             Command::DeleteTossKeys => self.forget_keys(),
@@ -877,7 +901,8 @@ impl Core {
             self.tell(Event::Portfolio(portfolio));
         }
         // The screen shows the one on paper as long as it doesn't know the real one.
-        if self.stale.paper && !self.expects_account() {
+        let has_paper = self.setup.trades || self.is_sample;
+        if self.stale.paper && has_paper && !self.expects_account() {
             self.stale.paper = false;
             let portfolio = self.paper_portfolio();
             if !self.is_told(self.shown.paper.as_ref(), &portfolio) {

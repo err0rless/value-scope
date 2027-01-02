@@ -227,10 +227,11 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
     let deeper = detail::has_more(store, symbol).then_some(deeper);
     let name = format!("{title} 매매 화면 열기");
     let trade = Button::new("매매").small().named(&name);
-    let wide = trade.wanted(ui);
-    let front = deeper
-        .as_ref()
-        .map_or(0.0, |button| button.wanted(ui) + SPACE);
+    let trade = cx.trades.then_some(trade);
+    let wide = trade.as_ref().map_or(0.0, |button| button.wanted(ui));
+    let front = deeper.as_ref().map_or(0.0, |button| {
+        button.wanted(ui) + if wide > 0.0 { SPACE } else { 0.0 }
+    });
     let taken = STAR + front + wide + if capsule > 0.0 { SPACE + capsule } else { 0.0 };
     let quote = store.quotes.get(symbol);
     let number = match quote {
@@ -270,15 +271,19 @@ fn top(ui: &mut Ui, cx: &mut Cx, state: &mut State, grid: &Grid, symbol: &Symbol
         (capsule > 0.0).then(|| Align2::RIGHT_CENTER.anchor_size(right, vec2(capsule, 36.0)));
     let at = capsule.map_or(right, |place| place.left_center() - vec2(SPACE, 0.0));
     let place = Align2::RIGHT_CENTER.anchor_size(at, vec2(wide, 30.0));
-    let is_wanted = inside(ui, "trade", place, Layout::default(), |ui| {
-        trade.show(ui).clicked()
-    });
-    if is_wanted {
-        cx.act(Act::Go(Page::Trade));
+    let mut at = at;
+    if let Some(trade) = trade {
+        let is_wanted = inside(ui, "trade", place, Layout::default(), |ui| {
+            trade.show(ui).clicked()
+        });
+        if is_wanted {
+            cx.act(Act::Go(Page::Trade));
+        }
+        at = place.left_center() - vec2(SPACE, 0.0);
     }
     if let Some(deeper) = deeper {
-        let at = place.left_center() - vec2(SPACE, 0.0);
-        let place = Align2::RIGHT_CENTER.anchor_size(at, vec2(front - SPACE, 30.0));
+        let size = vec2(deeper.wanted(ui), 30.0);
+        let place = Align2::RIGHT_CENTER.anchor_size(at, size);
         let is_wanted = inside(ui, "deeper", place, Layout::default(), |ui| {
             deeper.show(ui).clicked()
         });
@@ -436,7 +441,7 @@ fn chart(ui: &mut Ui, cx: &mut Cx, state: &mut State, symbol: &Symbol, height: f
         symbol,
         currency: symbol.country().currency(),
         candles,
-        lines: &lines(store, symbol),
+        lines: &lines(cx, symbol),
         marks: &marks,
         has_volume: state.is_large,
         taken,
@@ -506,7 +511,8 @@ fn averages(ui: &mut Ui, chart: &mut Chart, right: Pos2) -> f32 {
 }
 
 /// What the user has to do with prices of this stock.
-fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
+fn lines(cx: &Cx, symbol: &Symbol) -> Vec<Line> {
+    let store = cx.store;
     let mut lines = Vec::new();
     let mut add = |price: Decimal, name: &str, color: Color32| {
         lines.push(Line {
@@ -520,6 +526,9 @@ fn lines(store: &Store, symbol: &Symbol) -> Vec<Line> {
         .and_then(|p| p.holdings.iter().find(|h| h.symbol == *symbol));
     if let Some(average) = held.and_then(|held| own::drawn(held.average_price)) {
         add(average, "내 평균", theme::text());
+    }
+    if !cx.trades {
+        return lines;
     }
     let is_ours = |mode: TradeMode, other: &Symbol| mode == store.mode && other == symbol;
     for order in &store.orders {
