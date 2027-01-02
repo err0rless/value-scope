@@ -66,6 +66,7 @@ The app starts without any keys: prices and holdings are samples then, while new
 | --- | --- |
 | `Ctrl+F` or `Ctrl+K` | Search for a stock |
 | `Ctrl+J` | Ask the assistant |
+| `Ctrl+,` | Open the settings |
 | `Ctrl+H` | Hide or show amounts |
 | `Ctrl+R` or `F5` | Refresh |
 | `Ctrl+1`, `Ctrl+2`, … | Go to a tab |

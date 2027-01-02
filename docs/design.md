@@ -211,6 +211,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+1` to `Ctrl+7`, `Ctrl+Tab` | Another page |
 | `Ctrl+F`, `Ctrl+K` | Find a stock. Where orders are made, only the stock changes |
 | `Ctrl+J` | Ask the assistant |
+| `Ctrl+,` | The settings, also from a search or a question, which closes |
 | The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again. Each part of the markets and of the news, and each group that is opened there, is such a place, and looks as it was left |
 | `Esc` | Close what is open, or go up from `상세` |
 | `F5`, `Ctrl+R` | Get everything again |

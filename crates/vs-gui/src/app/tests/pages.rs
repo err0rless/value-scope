@@ -516,6 +516,19 @@ fn a_stock_is_found_with_either_shortcut() {
     }
 }
 
+#[test]
+fn a_comma_opens_the_settings_from_everywhere() {
+    for before in [Key::Num2, Key::F, Key::J, Key::Comma] {
+        let mut hand = Hand::new(World::Sample);
+        hand.key(Modifiers::COMMAND, before);
+        hand.rest();
+        hand.key(Modifiers::COMMAND, Key::Comma);
+        hand.rest();
+        assert_eq!(hand.app().page, Page::Settings, "{before:?}");
+        assert!(!hand.app().is_covered(), "{before:?} is still open");
+    }
+}
+
 /// The periods are written like those of real companies: `2026.09`.
 #[test]
 fn results_have_periods_that_fit_and_no_chart_without_a_value() {

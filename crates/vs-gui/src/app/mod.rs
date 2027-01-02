@@ -622,7 +622,8 @@ impl App {
     /// Ctrl with a number opens that page. Ctrl+Tab goes to the next one, and with Shift to
     /// the previous one. The buttons at the side of a mouse, or Alt with an arrow, go back to where
     /// the user was and forward again, and Escape leads up from a page below another one. Ctrl+F
-    /// or Ctrl+K finds a stock, Ctrl+J asks a question, and Ctrl+H hides what the user has.
+    /// or Ctrl+K finds a stock, Ctrl+J asks a question, Ctrl+H hides what the user has, and Ctrl
+    /// with a comma opens the settings.
     fn keys(&mut self, ctx: &Context) {
         const NUMBERS: [Key; PAGES.len()] = [
             Key::Num1,
@@ -671,6 +672,13 @@ impl App {
             if !was_open {
                 self.open_question();
             }
+        }
+        if pressed(Modifiers::COMMAND, Key::Comma) {
+            let was_open = self.search.take().is_some();
+            if self.question.take().is_some() || was_open {
+                sheet::closed(ctx);
+            }
+            self.go(Page::Settings);
         }
         let is_clicked = |button| ctx.input(|i| i.pointer.button_pressed(button));
         let back =
