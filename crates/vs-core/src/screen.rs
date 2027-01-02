@@ -261,7 +261,7 @@ impl Range {
         self.least.is_none() && self.most.is_none()
     }
 
-    fn has(&self, value: f64) -> bool {
+    pub fn has(&self, value: f64) -> bool {
         self.least.is_none_or(|least| value >= least) && self.most.is_none_or(|most| value <= most)
     }
 }
@@ -317,10 +317,13 @@ impl Filter {
         metrics.filter(|metric| !metric.is_korean())
     }
 
-    /// Those that meet it, by one metric. What isn't known comes last in both directions.
-    pub fn choose<'a>(&self, rows: &'a [Row], by: Metric, is_rising: bool) -> Vec<&'a Row> {
-        let mut chosen: Vec<&Row> = rows.iter().filter(|row| self.has(row)).collect();
-        chosen.sort_by(|a, b| {
+    /// Where those are that meet it, by one metric. What isn't known comes last in both
+    /// directions.
+    pub fn find(&self, rows: &[Row], by: Metric, is_rising: bool) -> Vec<usize> {
+        let meets = |at: &usize| self.has(&rows[*at]);
+        let mut found: Vec<usize> = (0..rows.len()).filter(meets).collect();
+        found.sort_by(|a, b| {
+            let (a, b) = (&rows[*a], &rows[*b]);
             let (x, y) = (a.values.get(by), b.values.get(by));
             let order = match (x, y) {
                 (Some(x), Some(y)) if is_rising => x.total_cmp(&y),
@@ -329,7 +332,13 @@ impl Filter {
             };
             order.then_with(|| a.symbol.cmp(&b.symbol))
         });
-        chosen
+        found
+    }
+
+    /// The same rows themselves.
+    pub fn choose<'a>(&self, rows: &'a [Row], by: Metric, is_rising: bool) -> Vec<&'a Row> {
+        let found = self.find(rows, by, is_rising);
+        found.into_iter().map(|at| &rows[at]).collect()
     }
 }
 

@@ -939,11 +939,15 @@ pub fn ai_answer(task: &AiTask) -> AiAnswer {
         }),
         _ => None,
     };
+    let summary = match task {
+        AiTask::Screen(_) => "예시 답변이라 적은 내용과 상관없이 늘 같은 조건입니다.",
+        _ => "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.",
+    };
     AiAnswer {
         tool: AiTool::Claude,
         model: Some("Sonnet 5.6".into()),
         effort: Some(AiEffort::Medium),
-        summary: "예시 답변입니다. 매출과 이익이 함께 늘었지만 설비투자 부담도 커졌습니다.".into(),
+        summary: summary.into(),
         sections: vec![
             section(
                 "무엇이 달라졌나",
