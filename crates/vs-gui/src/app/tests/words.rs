@@ -7,8 +7,10 @@ use super::*;
 const SOON: Duration = Duration::from_millis(30);
 
 /// Two words of every place that has some.
-const PLACES: [(&str, &str, &str); 16] = [
+const PLACES: [(&str, &str, &str); 18] = [
     ("page 계좌", "원화로 보기", "달러로 보기"),
+    ("income", "원화로 보기", "달러로 보기"),
+    ("income", "월별로 보기", "연도별로 보기"),
     ("open NVDA", "6개월, 일봉", "1개월, 일봉"),
     ("open NVDA", "6개월, 일봉", "3년, 종가"),
     ("open NVDA; scroll -10", "분기", "연간"),

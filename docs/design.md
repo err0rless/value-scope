@@ -69,9 +69,10 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 | Page | Big number | Below and beside it |
 | --- | --- | --- |
 | 홈 | Which way S&P 500 and 코스피 went, as a sentence | Six indicators, the most important news, my watch list. Nothing about what I own |
-| 계좌 | What everything is worth, in won or dollars | How that came about, the cash, what it all consists of, my stocks. Nothing else |
+| 계좌 | What everything is worth, in won or dollars | How that came about, the cash, what it all consists of, my stocks. Nothing else, but a word beside the cash leads on to `배당` |
+| 배당, below 계좌 | What has come in during the last year, in won or dollars | Each month or each year, what a year would bring from now on, the last payments, and every stock with what it pays |
 | 종목 | The price | Chart, what I have of it, filings, news, results and flows. The company in numbers is the third column |
-| 상세, below 종목 | How the business goes and what the market pays for it, in two sentences | Five subjects, each with an answer, a sentence and its figures, and the charts of the chosen one in the third column. Then the company among others of the same business, and of a Korean stock what is borrowed |
+| 상세, below 종목 | How the business goes and what the market pays for it, in two sentences | Five subjects, each with an answer, a sentence and its figures, and the charts of the chosen one in the third column. Then what its owners get, the company among others of the same business, and of a Korean stock what is borrowed |
 | 매매 ([off for now](trading-safety.md#trading-is-off-for-now)) | The cash for orders | Open orders, rules, past orders, stocks to order. The order panel is the third column |
 | 시장, `지표` | The chosen indicator with its history, or a yield curve | Notable stocks, and all indicators in six groups |
 | 시장, `종목 찾기` | How many stocks meet the conditions | All of them in a table, and what is ready-made beside the number. The conditions are the third column |
@@ -83,6 +84,7 @@ Rows get lighter under the pointer, as small text would lose contrast on somethi
 - An overview shows what matters, and `모두 보기` the rest at the same place, such as all filings by kind or all news about a theme.
 - Nothing is ordered on the page of a stock. `매매` next to its name goes on to the page for orders, with the same stock. `상세` beside it leads [one level deeper](#one-level-deeper).
 - The company in numbers is always there, without a click. At the top are PER, PBR, EV/EBITDA and the dividend yield with their place among those of earlier days, and the curve of the chosen one. How far that goes back is next to the heading. Where there is too little of it, only the figures are there. Then come what the company earns, how it grows, what it owes, what its owners get, and its size. Small columns in front of a share are the years before.
+- A fund has no such numbers. What it pays takes their place: its yield among those of earlier days, what each year has brought, how often that was more than the year before, and the last payments. All of it follows from what is in the fund, so nothing there praises or blames it. A rate that begins with nearly nothing says nothing, and is left out.
 - Every figure explains itself under the pointer and with the focus: what it is, its formula with the numbers of this company, how to read it, or why it is missing. How it compares with others is told one level deeper, and nothing anywhere advises anybody.
 - The chart names the highest and the lowest price of what can be seen, with the day, right at the candle. They go along when it is moved or zoomed.
 - The chart offers a year as soon as there is one, and then as many whole years as there are, five at most. Where candles would be thinner than two points, a line through the last prices takes their place.
@@ -125,9 +127,27 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 - Everything in that part comes from the [figures of all companies](data-sources.md#figures-of-all-companies), which are of the last twelve months, as its heading says. They are never set against the figures above, which are of business years.
 - Beside it stand the next larger and smaller companies with the chosen figure, and lead to their own pages.
 - Of a Korean stock there are short sales, purchases on credit and lent shares: what each of them is, how much there is, and whether that is a lot for this stock.
+- [`배당`](#dividends) comes right after the five subjects.
 - **Everything else is at the end,** for who wants to see it all (`detail/everything.rs`): how highly the company is valued, how its price has moved, and each line of the reports by year or by quarter, with what follows from them. Nothing above refers to it. A line that no period knows is left out, and the periods stand above each group again. The newest one is bolder. What a name means shows when the pointer is on the name, never over the numbers.
 - A fund has no such button, as its own page shows all that is known. Who gets there by way of the history reads why there is nothing.
 - It is a place of its own for the way back and forward. `Esc`, the button in the upper left and the tab of `종목`, which stays lit, lead up. For who came from there that is the way back, so no place is there twice.
+
+### Dividends
+
+What a stock pays stands on `상세` (`app/detail/dividends.rs`), and what has come of all stocks one level below `계좌` (`app/income.rs`).
+
+- **One sentence says how reliable it is and what it is paid from:** `12년 연속 늘렸고 순이익의 68%를 줍니다.` Fixed rules in `detail/dividends/words.rs` make it. A run that goes back as far as anybody knows is `20년 이상`. Who pays no more is told first, with the month of the last payment, and that is no fall of 100 %. Who has never paid has one line and no empty chart.
+- **Only what comes every year is compared.** What came once and far above everything around it stands on the other part of its bar in a lighter tone, is cut off where it would make the others small, and counts neither for a rate nor for a run. A year that has hardly begun is no fall.
+- What is paid in dollars by a company that reports in another currency moves with the exchange rate as well. So it has become more or less, and nobody has raised or cut it.
+- **Nobody promises a payment.** What a Korean company has decided is told with both of its days. Of an American one there only is the day of the year before, which is called that.
+- The years of a Korean company come from its reports, which go back farther than its announcements. So do those of an American one as long as there is no key of Tiingo, and where the payments would be stands why there are none.
+- What the last twelve months have brought for the price of now is `주가 대비`. `배당수익률` is worked out from the reports and may differ a little, and two values with the same name on a page would look like a mistake.
+- `모두 보기` puts every payment in the place of what is below the bars, a year in each line.
+- On `배당` the large number is what has arrived, in won of the day on which it came. Taxes are told where the broker tells them, and never worked out.
+- **What is expected is the past once more,** and the heading says so: the shares of now times what each of them got in the last twelve months. A stock of which nobody knows that is counted (`6개 중 3개 종목`) and named below the table with the reason, and is never taken for one that pays nothing.
+- The stocks stand in the order of what is expected of them. While the first answers come they stay in that of their values, or the rows would jump with each of them. What was sold comes last, with what it has brought.
+- **Nothing of it is kept.** The terms of Tiingo only allow it to be there for who looks at it. However somebody leaves the two places, `app/looking.rs` tells the engine at the end of the same frame, and what was made from it goes as well.
+- Like `상세`, `배당` is a place of its own for the way back and forward, and `Esc`, the button in the upper left and the tab of `계좌` lead up.
 
 ## Glass
 
@@ -155,7 +175,7 @@ Springs, a little quicker than Apple's, in `ui/motion.rs`. A new target takes ov
 - A row stays lit while the pointer is on one of its own buttons, and so does what only shows under the pointer, such as `요약` of a filing.
 - On `시장` the curve of the indicator before bends into the one that was chosen (`chart/bend.rs`), and the names of its values come with it. A curve of yields does the same.
 - When other stocks are found, or in another order, rows that stay close go over to their places. Otherwise all of them are replaced where they stand, out of half their strength: rows that cross each other can't be read, and those that come from far away leave a hole. While a slider is held they are there at once, and its bars follow softly. A condition that comes unfolds from above and pushes the others down.
-- Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. What stands beside the rows of `상세` follows the chosen one in the same way. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
+- Among words to choose from, the ground glides from one to the other and stretches on its way, and the strong letters go over. What the words are about comes in from the side of the new one while the old fades (`motion::swap`): news, filings, and the stocks to order. What stands beside the rows of `상세` follows the chosen one in the same way, and so does every dividend where there were only the last ones. All of a group lies further on than some of each, so it comes in from the right and goes back there. A curve or bars have a movement of their own instead, and bend or grow.
 - The arrow of `새로 고침`, which `홈` and `계좌` have, turns from the click, or the key, until the amounts are newer than before. It ends every turn that it has begun, and gives up after 8 seconds. Only this takes longer than the rest.
 
 ## The order of stocks
@@ -186,7 +206,7 @@ See [trading-safety.md](trading-safety.md) for the rules. On screen:
 
 The eye next to the total (`자산 숨기기`) and `Ctrl+H` hide how much the user has, for when somebody else can see the screen. They work at once, on every page and without a question. The choice is kept, and read before the first frame, so a start never shows what is hidden.
 
-- **Hidden is whatever tells how much there is,** of real and of paper money: sums, cash, profits in money, numbers of shares, what was paid for them, the sizes and fills of orders and rules, and the values of the curve. Names, market prices, percentages, the prices of orders and rules, and the shape of the curve stay.
+- **Hidden is whatever tells how much there is,** of real and of paper money: sums, cash, profits in money, dividends that have come or are expected, numbers of shares, what was paid for them, the sizes and fills of orders and rules, and the values of the curve and of bars. Names, market prices, what a single share pays, percentages, the prices of orders and rules, and the shape of the curve and of bars stay.
 - **Nobody decides about something they can't read.** What is being typed into an order stays with its estimate, and so does everything in a sheet that asks for a decision. Messages stay as well, as they tell what has just happened.
 - All amounts look the same, whatever color and weight the text around them has. Where a rate follows the sum of a profit, only the rate is left. Nothing moves, except for the one that follows another in the same line: a gap would tell how long that is. An account of any size gives the same picture, which `nothing_tells_how_much_there_is` checks at every stop of the tour.
 - `format::own` writes all own amounts, so a new place hides them without doing anything for it. `in_full` lifts that for a sheet, `told` covers the amounts in what the engine or the user has written, and `drawn` is for places in a chart. In a text a hidden amount is `••••`, which nobody sees: the dots keep the place, and `ui::frost` puts the blurred digits there at the end of a frame.
@@ -214,7 +234,7 @@ See [ai.md](ai.md) for what it may do. It helps where the user already is, and i
 | `Ctrl+J` | Ask the assistant |
 | `Ctrl+,` | The settings, also from a search or a question, which closes |
 | The buttons at the side of a mouse, `Alt+←`, `Alt+→` | Back to where one was, and forward again. Each part of the markets and of the news, and each group that is opened there, is such a place, and looks as it was left |
-| `Esc` | Close what is open, or go up from `상세` |
+| `Esc` | Close what is open, or go up from `상세` and `배당` |
 | `F5`, `Ctrl+R` | Get everything again |
 | `Ctrl+H` | Hide how much the user has, or show it again |
 | `Ctrl+Shift+X` | Stop everything, in live mode or while something with real money is open |

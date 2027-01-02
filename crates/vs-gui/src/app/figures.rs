@@ -483,6 +483,25 @@ pub(super) fn place(
     response
 }
 
+/// A name with its value at the other end of the line, which says what it means.
+pub(super) fn fact(ui: &mut Ui, height: f32, name: &str, value: Option<String>, what: &str) {
+    let size = vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let value = value.as_deref().unwrap_or(format::UNKNOWN);
+    let said = format!("{name} {}", spoken(value));
+    let info = || WidgetInfo::labeled(WidgetType::Label, true, &said);
+    let response = place(ui, ("fact", name), rect, read(), info);
+    menus::explain_beside(&response, |ui| {
+        text::paragraph(ui, what, 13.5, theme::text());
+    });
+    let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
+    let font = theme::regular(14.5);
+    text::paint(ui, rect.left_center(), left, name, font, theme::muted());
+    let font = theme::semibold(15.0);
+    let at = rect.right_center();
+    text::paint_number(ui, at, right, value, font, color_of(value));
+}
+
 fn text_of(f: &Fundamentals, kind: Kind) -> String {
     match kind.value(f) {
         Value::Known(value) => kind.text(f.currency, value),

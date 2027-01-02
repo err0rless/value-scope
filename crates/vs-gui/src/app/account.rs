@@ -32,16 +32,16 @@ use crate::ui::widgets::{
 };
 
 /// Between the three lines at the top and what is below them.
-const BELOW_HERO: f32 = 30.0;
+pub(super) const BELOW_HERO: f32 = 30.0;
 /// The curve and what stands beside it.
 const MIDDLE: f32 = 206.0;
 
 /// What sums can be in, in the order of the two words above them.
-const BOTH: [Currency; 2] = [Currency::Krw, Currency::Usd];
+pub(super) const BOTH: [Currency; 2] = [Currency::Krw, Currency::Usd];
 
 pub(super) struct State {
-    /// Sums are in dollars instead of won.
-    in_dollars: bool,
+    /// Sums are in dollars instead of won, also on the page below this one.
+    pub in_dollars: bool,
     /// How many months the curve goes back.
     months: u32,
     past: Option<Past>,
@@ -75,9 +75,7 @@ pub(super) fn show(
     window: Rect,
 ) {
     page::scroll(ui, "account", window, 0..3, |ui, grid| {
-        // A higher window gives more room to the curve, but the stocks need some, too.
-        let middle = MIDDLE + (grid.spare * 0.4).clamp(-40.0, 200.0).round();
-        let below = (50.0 + grid.spare * 0.06).clamp(40.0, 50.0).round();
+        let [middle, below] = heights(grid);
         let Some(portfolio) = cx.store.portfolio() else {
             page::columns(ui, grid, [2, 1], |[main, _]| no_account(main, cx, grid));
             return;
@@ -94,7 +92,7 @@ pub(super) fn show(
                 // They take its place, which would be a hole next to what is beside it.
                 holdings(main, cx, portfolio, turn, None);
             }
-            cash(side, portfolio, grid);
+            cash(side, cx, portfolio, grid);
             side.add_space(BELOW_HERO);
             spread(side, portfolio, state.currency(), middle);
             has_curve
@@ -104,6 +102,14 @@ pub(super) fn show(
             holdings(ui, cx, portfolio, turn, Some(grid.span(0..2).max));
         }
     });
+}
+
+/// How high the curve is, and the space below it. A higher window gives more room to the curve,
+/// but the stocks need some, too.
+pub(super) fn heights(grid: &Grid) -> [f32; 2] {
+    let middle = MIDDLE + (grid.spare * 0.4).clamp(-40.0, 200.0).round();
+    let below = (50.0 + grid.spare * 0.06).clamp(40.0, 50.0).round();
+    [middle, below]
 }
 
 impl State {
@@ -122,7 +128,7 @@ pub(super) fn in_krw(portfolio: &Portfolio, money: Money) -> Option<Decimal> {
 }
 
 /// Everything in one currency.
-fn convert(portfolio: &Portfolio, money: Money, to: Currency) -> Option<Decimal> {
+pub(super) fn convert(portfolio: &Portfolio, money: Money, to: Currency) -> Option<Decimal> {
     match to {
         Currency::Krw => in_krw(portfolio, money).map(|won| won.round()),
         Currency::Usd if money.krw.is_zero() => Some(money.usd),
@@ -146,7 +152,7 @@ pub(super) fn total(portfolio: &Portfolio) -> Option<Money> {
 }
 
 /// In one currency if possible, otherwise both next to each other.
-fn worth(
+pub(super) fn worth(
     portfolio: &Portfolio,
     money: Money,
     to: Currency,
@@ -185,7 +191,7 @@ fn trend_of(portfolio: &Portfolio, money: Money) -> Trend {
 }
 
 /// Money in one currency.
-fn money_in(currency: Currency, value: Decimal) -> Money {
+pub(super) fn money_in(currency: Currency, value: Decimal) -> Money {
     let none = Decimal::ZERO;
     match currency {
         Currency::Krw => Money {
@@ -556,11 +562,16 @@ fn way(ui: &mut Ui, state: &State, turn: Turn, height: f32) {
 
 // --- Beside it ---------------------------------------------------------------
 
-/// What can be spent. Never added up: Toss doesn't change won into dollars for an order.
-fn cash(ui: &mut Ui, portfolio: &Portfolio, grid: &Grid) {
+/// What can be spent. Never added up: Toss doesn't change won into dollars for an order. Next to
+/// it is the way to what comes in by itself.
+fn cash(ui: &mut Ui, cx: &mut Cx, portfolio: &Portfolio, grid: &Grid) {
     const ROW: f32 = 40.0;
     let top = ui.cursor().top();
-    page::section(ui, "주문 가능", |_| {});
+    page::section(ui, "주문 가능", |ui| {
+        if more(ui, "배당", "배당 화면 열기").clicked() {
+            cx.act(Act::Go(Page::Income));
+        }
+    });
     let sums = [Currency::Usd, Currency::Krw];
     for (name, currency) in ["달러", "원화"].into_iter().zip(sums) {
         let size = vec2(ui.available_width(), ROW);

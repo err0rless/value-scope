@@ -142,6 +142,13 @@ mod tests {
         places.visit(stock("NVDA"));
         assert_eq!(places.back(), Some(deeper("AAPL")));
         assert_eq!(places.back(), Some(page(Page::Home, None)));
+        // What lies below the account does the same.
+        let mut places = Places::new(page(Page::Account, None));
+        places.visit(page(Page::Income, None));
+        places.visit(page(Page::Account, None));
+        assert_eq!(places.forward(), Some(page(Page::Income, None)));
+        assert_eq!(places.back(), Some(page(Page::Account, None)));
+        assert_eq!(places.back(), None);
         // A stock that is opened again from the page of another one is no way up.
         let mut places = Places::new(stock("AAPL"));
         places.visit(stock("NVDA"));

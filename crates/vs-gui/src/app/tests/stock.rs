@@ -342,6 +342,44 @@ fn a_fund_says_what_it_pays() {
     }
 }
 
+/// What bonds bring follows the rates, so it is told how it has changed, and never that this is
+/// good or bad.
+#[test]
+fn a_fund_tells_its_years() {
+    let mut hand = Hand::with(World::Sample, [1360.0, 1600.0], 1.0, None);
+    hand.play("open NVDA; pays NVDA 6 1; rest");
+    let years = hand.said("연도별 주당 분배금, ");
+    assert!(years.matches('$').count() >= 5, "{years}");
+    let rises = hand.said("전해보다 늘어난 해 ");
+    assert!(rises.contains("년 중 "), "{rises}");
+    assert!(hand.said("3년 연평균 ").ends_with('%'));
+    for text in hand.texts() {
+        let judges = ["연속", "줄였", "늘렸", "멈췄"];
+        assert!(!judges.iter().any(|word| text.contains(word)), "{text}");
+    }
+    // A year of a fund that pays every month, and then as many as there is room for.
+    let rows = |hand: &Hand| {
+        let is_day = |text: &String| text.len() == "2026.01.01".len() && text.starts_with("20");
+        hand.texts().into_iter().filter(is_day).count()
+    };
+    assert_eq!(rows(&hand), 12);
+    hand.play("click 지난 분배금 모두 보기; rest");
+    assert!(rows(&hand) > 20, "{}", rows(&hand));
+    hand.play("click 지난 분배금 줄이기; rest");
+    assert_eq!(rows(&hand), 12);
+    // Nearly nothing at first is no base for a rate.
+    let mut paid = world::payouts("monthly", &nvidia());
+    if let vs_core::Event::Payouts(Some((_, Ok(payouts)))) = &mut paid {
+        let (until, tiny) = (payouts.paid.len() - 36, vs_core::rust_decimal::dec!(0.0001));
+        payouts.paid[..until]
+            .iter_mut()
+            .for_each(|p| p.amount = tiny);
+        hand.engine.push(vs_core::Event::Fund(payouts.clone()));
+    }
+    hand.rest();
+    assert!(hand.has("연도별 주당 분배금, ") && !hand.has("5년 연평균"));
+}
+
 #[test]
 fn a_chart_goes_back_as_far_as_there_are_days() {
     let mut hand = Hand::new(World::Sample);

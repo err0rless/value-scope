@@ -1,12 +1,12 @@
 //! Columns for figures of several years or days.
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
-    vec2,
+    Align2, Color32, CornerRadius, Id, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
+    Ui, pos2, vec2,
 };
 use vs_core::{Currency, Decimal};
 
-use crate::format;
+use crate::format::{self, own};
 use crate::theme;
 use crate::ui::motion::{self, Spring};
 use crate::ui::text;
@@ -20,6 +20,10 @@ pub enum Unit {
     Shares,
     /// A part of something else, such as a margin.
     Share,
+    /// What one share gets.
+    PerShare(Currency),
+    /// Money of the user, which can be hidden.
+    Own(Currency),
 }
 
 impl Unit {
@@ -28,34 +32,89 @@ impl Unit {
             Self::Money(currency) => format::amount(currency, value),
             Self::Shares => format!("{}주", format::count(value)),
             Self::Share => format::percent(value),
+            Self::PerShare(currency) => format::per_share(currency, value),
+            Self::Own(currency) => own::sum(currency, value),
         }
     }
 
     /// How much it has changed, without a direction, and that.
     fn change(self, before: Decimal, now: Decimal) -> Option<(String, Trend)> {
         match self {
-            // A change from or to a loss can't be told in percent.
-            Self::Money(_) | Self::Shares if before.min(now) <= Decimal::ZERO => None,
-            Self::Money(_) | Self::Shares => {
-                let rate = (now - before) / before;
-                let text = format::percent_fine(rate.abs());
-                Some((text, Trend::of(rate.round_dp(4))))
-            }
             Self::Share => {
                 let more = now - before;
                 let text = format!("{}p", format::percent(more.abs()));
                 Some((text, Trend::of(more.round_dp(3))))
             }
+            // A change from or to a loss can't be told in percent.
+            _ if before.min(now) <= Decimal::ZERO => None,
+            _ => Some(step((now - before).checked_div(before)?)),
         }
     }
 }
 
+/// The size of a change and its direction.
+fn step(rate: Decimal) -> (String, Trend) {
+    let text = format::percent_fine(rate.abs());
+    (text, Trend::of(rate.round_dp(4)))
+}
+
+/// What is said of a period next to its value.
+pub enum About {
+    /// How it has changed since the period before.
+    Change,
+    /// The same as a rate that isn't made from the two values.
+    By(Decimal),
+    /// Something else, or nothing at all.
+    Words(String),
+}
+
 /// One figure over time.
+#[derive(Clone, Copy)]
 pub struct Figure<'a> {
     pub name: &'a str,
     pub unit: Unit,
     /// Periods and values, oldest first.
     pub values: &'a [(String, Option<Decimal>)],
+    /// The part of each value that came only once. It stands on the rest in a lighter tone, and is
+    /// cut off where it would make that too small to compare. Empty if there is none.
+    pub once: &'a [Decimal],
+    pub about: &'a dyn Fn(usize) -> About,
+    /// How wide the lines above it are. In a wide picture their two ends would be far apart.
+    pub head: f32,
+}
+
+impl<'a> Figure<'a> {
+    pub fn new(name: &'a str, unit: Unit, values: &'a [(String, Option<Decimal>)]) -> Self {
+        Self {
+            name,
+            unit,
+            values,
+            once: &[],
+            about: &|_| About::Change,
+            head: f32::INFINITY,
+        }
+    }
+
+    /// Every period with its value, for who can't point at a column.
+    pub fn said(&self) -> String {
+        let all = self.values.iter().map(|(period, value)| match value {
+            Some(value) => format!("{period} {}", self.unit.text(*value)),
+            None => format!("{period} 알 수 없음"),
+        });
+        all.collect::<Vec<_>>().join(", ")
+    }
+
+    /// How many columns share a name, as names may not touch. Years are written in full.
+    fn every(&self, ui: &Ui, slot: f32) -> usize {
+        let is_month = |(period, _): &(String, _)| period.contains('.');
+        let (widest, space, steps) = match self.values.last() {
+            Some(last) if !is_month(last) => (last.0.as_str(), 8.0, [1, 2, 5, 10, 20]),
+            _ => ("12월", 5.0, [1, 2, 3, 6, 12]),
+        };
+        let width = text::number(ui, widest, theme::regular(12.0)).size().x + space;
+        let fits = |every: &usize| *every as f32 * slot >= width;
+        steps.into_iter().find(fits).unwrap_or(steps[4])
+    }
 }
 
 /// A small chart with the latest value above it. The one under the pointer takes its
@@ -75,7 +134,8 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         index.min(count - 1)
     });
     let shown = pointed.or(count.checked_sub(1));
-    header(ui, rect, figure, shown);
+    let head = rect.width().min(figure.head);
+    header(ui, rect.with_max_x(rect.left() + head), figure, shown);
     if count == 0 {
         let font = theme::regular(12.5);
         let at = plot.center();
@@ -94,10 +154,12 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
         .iter()
         .map(|(_, value)| value.map(format::float))
         .collect();
-    let [low, high] = ends(&values);
-    let y = |v: f64| plot.top() + ((high - v) / (high - low)) as f32 * plot.height();
+    let once = |i: usize| figure.once.get(i).copied().map_or(0.0, format::float);
+    let [low, high] = ends_with(&values, once);
+    let y = |v: f64| plot.top() + ((high - v.min(high)) / (high - low)) as f32 * plot.height();
     let zero = y(0.0);
     let width = (slot * 0.62).clamp(3.0, 34.0);
+    let every = figure.every(ui, slot);
     for (i, value) in values.iter().enumerate() {
         let x = plot.left() + (i as f32 + 0.5) * slot;
         let is_shown = Some(i) == shown;
@@ -112,7 +174,14 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                 let bar =
                     Rect::from_two_pos(pos2(x - width / 2.0, zero), pos2(x + width / 2.0, end));
                 let color = theme::data().gamma_multiply(0.42 + 0.58 * on);
-                column(ui.painter(), bar, *value < 0.0, color);
+                let once = once(i).min(*value);
+                if once > 0.0 {
+                    let usual = (value - once) / value.min(high);
+                    let joint = zero - usual as f32 * bar.height();
+                    on_top(ui.painter(), bar, joint, *value > high, color);
+                } else {
+                    column(ui.painter(), bar, *value < 0.0, color);
+                }
             }
             None => {
                 // Above the line, unless there only is room below it.
@@ -136,8 +205,7 @@ pub fn figure(ui: &mut Ui, id: Id, rect: Rect, figure: &Figure) {
                 );
             }
         }
-        // With many of them only every second period has a name.
-        let every = if slot < 26.0 { 2 } else { 1 };
+        // With many of them only some have a name.
         if (count - 1 - i).is_multiple_of(every) {
             let at = pos2(x, rect.bottom() - 7.0);
             let color = theme::muted().lerp_to_gamma(theme::text(), on);
@@ -177,6 +245,47 @@ fn ends(values: &[Option<f64>]) -> [f64; 2] {
         true => [low, high],
         false => [0.0, 1.0],
     }
+}
+
+/// The same for values with a part that came only once. That may not make all the others small.
+fn ends_with(values: &[Option<f64>], once: impl Fn(usize) -> f64) -> [f64; 2] {
+    const MOST: f64 = 1.6;
+    let usual = values.iter().enumerate();
+    let usual: Vec<_> = usual.map(|(i, v)| v.map(|v| v - once(i))).collect();
+    let [low, most] = ends(values);
+    let [_, high] = ends(&usual);
+    match usual.iter().flatten().any(|v| *v > 0.0) {
+        true => [low, most.min(MOST * high)],
+        false => [low, most],
+    }
+}
+
+/// Stands on the line, with what came only once above the joint. What goes on beyond the picture
+/// fades out at its upper end.
+fn on_top(painter: &Painter, bar: Rect, joint: f32, is_cut: bool, color: Color32) {
+    const GAP: f32 = 1.5;
+    let light = color.gamma_multiply(0.42);
+    painter.rect_filled(bar.with_min_y(joint), CornerRadius::ZERO, color);
+    let rest = bar.with_max_y((joint - GAP).max(bar.top()));
+    if !is_cut {
+        column(painter, rest, false, light);
+        return;
+    }
+    let middle = rest.top() + 0.7 * rest.height();
+    let mut mesh = Mesh::default();
+    for (y, color) in [
+        (rest.top(), Color32::TRANSPARENT),
+        (middle, light),
+        (rest.bottom(), light),
+    ] {
+        mesh.colored_vertex(pos2(rest.left(), y), color);
+        mesh.colored_vertex(pos2(rest.right(), y), color);
+    }
+    for first in [0, 2] {
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 1, first + 2, first + 3);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Stands on the line. A loss is hollow, and hangs below it.
@@ -250,12 +359,24 @@ fn header(ui: &Ui, rect: Rect, figure: &Figure, shown: Option<usize>) {
     let text = figure.unit.text(*value);
     let galley = text::fitted_number(ui, &text, theme::semibold, 16.0, 11.0, rect.width());
     let end = text::put(ui.painter(), at, Align2::LEFT_CENTER, galley, theme::text());
-    let before = index.checked_sub(1).and_then(|i| figure.values[i].1);
-    let change = before.and_then(|before| figure.unit.change(before, *value));
+    let right = pos2(rect.right(), at.y);
+    let change = match (figure.about)(index) {
+        About::Change => {
+            let before = index.checked_sub(1).and_then(|i| figure.values[i].1);
+            before.and_then(|before| figure.unit.change(before, *value))
+        }
+        About::By(rate) => Some(step(rate)),
+        About::Words(words) => {
+            let room = rect.right() - end.right() - 12.0;
+            let words = text::elided(ui, &words, theme::regular(12.0), room);
+            let anchor = Align2::RIGHT_CENTER;
+            text::put(ui.painter(), right, anchor, words, theme::muted());
+            None
+        }
+    };
     // The arrow says which way it went.
     if let Some((text, trend)) = change.filter(|_| end.right() + 74.0 < rect.right()) {
-        let at = pos2(rect.right(), at.y);
-        paint_step(ui, at, Align2::RIGHT_CENTER, &text, trend, 12.0);
+        paint_step(ui, right, Align2::RIGHT_CENTER, &text, trend, 12.0);
     }
 }
 
@@ -399,5 +520,20 @@ mod tests {
         assert_eq!(above(&[Some(2.0), Some(4.0)], 4.0), 0.0);
         assert_eq!(above(&[Some(-2.0), None], 0.0), 0.0);
         assert_eq!(above(&[Some(-2.0), Some(2.0)], 0.0), 0.5);
+    }
+
+    #[test]
+    fn what_came_only_once_doesnt_make_the_others_small() {
+        let values = [Some(4.0), Some(20.0), Some(5.0), None];
+        let with = |part: f64| ends_with(&values, |i| if i == 1 { part } else { 0.0 });
+        assert_eq!(with(0.0), [0.0, 20.0]);
+        assert_eq!(with(15.5), [0.0, 8.0]);
+        // A little more is no reason to cut it off.
+        let near = [Some(4.0), Some(6.0), Some(5.0)];
+        let ends = ends_with(&near, |i| if i == 1 { 1.5 } else { 0.0 });
+        assert_eq!(ends, [0.0, 6.0]);
+        // Nothing else can be compared with it.
+        let alone = ends_with(&[Some(0.0), Some(6.0)], |i| if i == 1 { 6.0 } else { 0.0 });
+        assert_eq!(alone, [0.0, 6.0]);
     }
 }

@@ -58,12 +58,12 @@ pub const TOUR: &[Stop] = &[
     (
         "every figure",
         World::Sample,
-        "detail NVDA; scroll -22; rest",
+        "detail NVDA; scroll -38; rest",
     ),
     (
         "every figure by quarter",
         World::Sample,
-        "detail 005930; scroll -30; click 분기; rest; scroll -99; rest",
+        "detail 005930; scroll -46; click 분기; rest; scroll -99; rest",
     ),
     (
         "years of everything",
@@ -95,6 +95,62 @@ pub const TOUR: &[Stop] = &[
         "a day of the assets",
         World::Sample,
         "page 계좌; hover 총 자산이 걸어온 길; rest",
+    ),
+    ("income", World::Sample, "income"),
+    ("the end of the income", World::Sample, "income; scroll -99"),
+    (
+        "income by years and in dollars",
+        World::Sample,
+        "income; click 달러로 보기; rest; click 연도별로 보기; rest",
+    ),
+    (
+        "a month of income",
+        World::Sample,
+        "income; move 200 300; rest",
+    ),
+    (
+        "everything that has come",
+        World::Sample,
+        "income; enter 받은 내역 모두 보기; rest; scroll -6; rest",
+    ),
+    (
+        "income without any taxes",
+        World::Sample,
+        "income; receives untaxed; enter 받은 내역 모두 보기; rest; scroll -6; rest",
+    ),
+    (
+        "income that nobody knows all of",
+        World::Sample,
+        "income; receives partly; scroll -99; rest",
+    ),
+    ("no income yet", World::Sample, "income; receives none"),
+    (
+        "income that nobody can tell",
+        World::Sample,
+        "income; receives failed",
+    ),
+    (
+        "income for somebody without stocks",
+        World::Sample,
+        "without stocks; income",
+    ),
+    (
+        "income that is still worked out",
+        World::Sample,
+        "income; receives coming",
+    ),
+    ("income on its way", World::Sample, "stall; income"),
+    ("income with real money", World::Live, "income"),
+    (
+        "income of an account on its way",
+        World::Empty,
+        "markets awaited; income",
+    ),
+    ("endless income", World::Extreme, "income"),
+    (
+        "all of the endless income",
+        World::Extreme,
+        "income; enter 받은 내역 모두 보기; rest; scroll -40; rest",
     ),
     ("an account with real money", World::Live, "page 계좌"),
     (
@@ -171,6 +227,16 @@ pub const TOUR: &[Stop] = &[
         World::Sample,
         "open NVDA; pays NVDA 5 1; rest",
     ),
+    (
+        "what a fund has paid",
+        World::Sample,
+        "open NVDA; pays NVDA 5 1; scroll -99; rest",
+    ),
+    (
+        "all that a fund has paid",
+        World::Sample,
+        "open NVDA; pays NVDA 5 1; enter 지난 분배금 모두 보기; rest",
+    ),
     ("a stock without anything", World::Empty, "open NVDA"),
     ("a stock without a connection", World::Broken, "open NVDA"),
     ("the strangest stock", World::Extreme, "open NVDA"),
@@ -184,12 +250,72 @@ pub const TOUR: &[Stop] = &[
     (
         "others in the same business",
         World::Sample,
-        "detail NVDA; scroll -8",
+        "detail NVDA; scroll -24",
     ),
     (
         "what is borrowed of a Korean stock",
         World::Sample,
         "detail 005930; scroll -99",
+    ),
+    (
+        "what a stock pays",
+        World::Sample,
+        "detail KO; scroll -13; rest",
+    ),
+    (
+        "what a Korean stock pays",
+        World::Sample,
+        "detail 005930; scroll -13; rest",
+    ),
+    (
+        "every payment of a stock",
+        World::Sample,
+        "detail KO; enter 지난 배당 모두 보기; rest",
+    ),
+    (
+        "every payment of a Korean stock",
+        World::Sample,
+        "detail 005930; enter 지난 배당 모두 보기; rest",
+    ),
+    (
+        "what a stock pays without a key",
+        World::Sample,
+        "detail KO; dividends keyless KO; scroll -13; rest",
+    ),
+    (
+        "a stock that pays no more",
+        World::Sample,
+        "detail KO; dividends stopped KO; scroll -13; rest",
+    ),
+    (
+        "a stock that has paid much more once",
+        World::Sample,
+        "detail KO; dividends once KO; scroll -13; rest",
+    ),
+    (
+        "every month of a stock",
+        World::Sample,
+        "detail KO; dividends monthly KO; enter 지난 배당 모두 보기; rest",
+    ),
+    (
+        "a stock that has never paid",
+        World::Sample,
+        "detail NVDA; loses NVDA; scroll -13; rest",
+    ),
+    (
+        "payments on their way",
+        World::Sample,
+        "stall; detail KO; scroll -13",
+    ),
+    (
+        "the strangest payments",
+        World::Extreme,
+        "detail KO; scroll -13; rest",
+    ),
+    (
+        "all of the strangest payments",
+        World::Extreme,
+        "detail KO; enter 지난 배당 모두 보기; rest",
     ),
     (
         "how a company grows in quarters",
@@ -219,7 +345,7 @@ pub const TOUR: &[Stop] = &[
     (
         "what is compared of a loss",
         World::Sample,
-        "detail NVDA; loses NVDA; scroll -8; enter PER 적자; rest",
+        "detail NVDA; loses NVDA; enter PER 적자, ; rest",
     ),
     (
         "a fund one level deeper",
@@ -709,17 +835,22 @@ pub const TOUR: &[Stop] = &[
 ];
 
 /// Where something is on its way, so that a light passes over its place until it arrives.
-pub const WAITING: [&str; 11] = [
+pub const WAITING: [&str; 16] = [
     "a question on its way",
     "a stock without anything",
     "a summary on its way",
     "a wish on its way",
     "an account on its way",
+    "endless income",
     "figures on their way",
     "home before the first price",
+    "income of an account on its way",
+    "income on its way",
+    "income that is still worked out",
     "nothing deeper yet",
     "orders without anything",
     "others that are still on their way",
+    "payments on their way",
     "the market without anything",
 ];
 

@@ -7,11 +7,14 @@ mod detail;
 mod figures;
 mod fund;
 mod home;
+mod income;
 mod lists;
+mod looking;
 mod market;
 mod news;
 mod notices;
 mod order;
+mod payouts;
 mod places;
 mod refresh;
 mod rules;
@@ -37,6 +40,7 @@ use vs_core::{
     Side, Source, Store, Symbol, Time, Tone, TradeMode, put_in_order,
 };
 
+use self::looking::Looking;
 use self::places::{Place, Places};
 use self::refresh::Refresh;
 use self::turn::Turn;
@@ -67,6 +71,8 @@ pub enum Page {
     Settings,
     /// One level below the page of a stock, and about the same one.
     Detail,
+    /// One level below the account: what comes in from what the user owns.
+    Income,
 }
 
 impl Page {
@@ -74,6 +80,7 @@ impl Page {
     const fn tab(self) -> Self {
         match self {
             Self::Detail => Self::Stock,
+            Self::Income => Self::Account,
             page => page,
         }
     }
@@ -193,12 +200,15 @@ pub struct App {
     places: Places,
     /// How the page has come.
     turn: Turn,
+    /// What the engine has heard last of what is on the screen.
+    looking: Looking,
     /// The stock that its page and the orders are about.
     symbol: Option<Symbol>,
     /// The latest ones first.
     recent: Vec<Symbol>,
     refresh: Option<Refresh>,
     account: account::State,
+    income: income::State,
     stock: stock::State,
     detail: detail::State,
     order: order::State,
@@ -273,10 +283,12 @@ impl App {
             page: Page::Home,
             places: Places::new(here),
             turn: Turn::Side(0.0),
+            looking: Looking::default(),
             symbol: None,
             recent: Vec::new(),
             refresh: None,
             account: account::State::default(),
+            income: income::State::default(),
             stock: stock::State::default(),
             detail: detail::State::default(),
             order: order::State::default(),
@@ -479,6 +491,22 @@ impl App {
         self.refresh = Some(Refresh::new(ctx, &self.store));
         self.service.send(Command::Refresh);
         self.detail.ask_again();
+        for command in self.looking.again(&self.store) {
+            self.service.send(command);
+        }
+    }
+
+    /// Nothing of this may stay when nobody looks at it any more, wherever the user has gone.
+    fn look(&mut self) {
+        let now = Looking::at(self.page, self.symbol.as_ref(), &self.store);
+        let commands = self.looking.turn_to(now);
+        if !commands.is_empty() {
+            self.detail.forget();
+            self.income.forget();
+        }
+        for command in commands {
+            self.service.send(command);
+        }
     }
 
     /// Follows what the user has chosen at once, and keeps it for the next time.
@@ -712,9 +740,9 @@ impl App {
             self.go(place.page);
         }
         // One level up. A list that is open takes this key for itself.
-        let is_deeper = self.page == Page::Detail && !Popup::is_any_open(ctx);
+        let is_deeper = self.page != self.page.tab() && !Popup::is_any_open(ctx);
         if is_deeper && pressed(Modifiers::NONE, Key::Escape) {
-            self.go(Page::Stock);
+            self.go(self.page.tab());
         }
         if pressed(Modifiers::NONE, Key::F5) || pressed(Modifiers::COMMAND, Key::R) {
             self.refresh(ctx);
@@ -774,6 +802,7 @@ impl App {
         let (symbol, spot) = (self.symbol.as_ref(), self.news.spot());
         let place = Place::new(self.page, symbol, spot, self.market.part());
         self.places.visit(place);
+        self.look();
         motion::fade(ctx, Order::Foreground);
     }
 
@@ -842,6 +871,10 @@ impl App {
         motion::moved(ui, way, |ui| match self.page {
             Page::Home => home::show(ui, &mut cx, refresh, window),
             Page::Account => account::show(ui, &mut cx, &mut self.account, refresh, window),
+            Page::Income => {
+                let in_dollars = &mut self.account.in_dollars;
+                income::show(ui, &mut cx, &mut self.income, in_dollars, window);
+            }
             Page::Stock => stock::show(ui, &mut cx, &mut self.stock, symbol, window),
             Page::Detail => detail::show(ui, &mut cx, &mut self.detail, symbol, window),
             Page::Trade => {

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Hand {
-    fn side_button(&mut self, button: PointerButton) {
+    pub(super) fn side_button(&mut self, button: PointerButton) {
         for pressed in [true, false] {
             self.event(Event::PointerButton {
                 pos: Pos2::new(300.0, 300.0),

@@ -17,7 +17,9 @@ use super::icons::{Icon, paint_icon};
 use super::motion::{self, Spring};
 use super::text;
 use super::wheels::Faces;
-use super::widgets::{Button, Emphasis, Touch, focus_ring, sample_tag, skeleton, whole_on_hover};
+use super::widgets::{
+    Button, Emphasis, Touch, back_button, focus_ring, sample_tag, skeleton, whole_on_hover,
+};
 use super::{inside, scrolling};
 use crate::format;
 use crate::theme;
@@ -399,8 +401,13 @@ pub fn hero_height(grid: &Grid) -> f32 {
 
 /// The three lines that every page begins with, at the same place.
 pub fn hero(ui: &mut Ui, grid: &Grid, hero: &Hero) -> Around {
+    hero_behind(ui, grid, 0.0, hero)
+}
+
+/// The same with something in front of the name that is that wide.
+pub fn hero_behind(ui: &mut Ui, grid: &Grid, before: f32, hero: &Hero) -> Around {
     let words = [hero.label, hero.about];
-    let (around, number) = lines(ui, grid, words, hero.is_sample, hero.taken);
+    let (around, number) = lines(ui, grid, words, hero.is_sample, [before, hero.taken]);
     let response = ui.interact(number, ui.id().with("number"), Sense::hover());
     let (words, color) = match hero.number.front().as_str() {
         format::UNKNOWN => ("알 수 없음", theme::muted()),
@@ -414,7 +421,17 @@ pub fn hero(ui: &mut Ui, grid: &Grid, hero: &Hero) -> Around {
 
 /// The same as long as the number is on its way.
 pub fn waiting(ui: &mut Ui, grid: &Grid, label: &str, about: &str, taken: f32) -> Around {
-    let (around, number) = lines(ui, grid, [label, about], false, taken);
+    waiting_behind(ui, grid, 0.0, [label, about], taken)
+}
+
+pub fn waiting_behind(
+    ui: &mut Ui,
+    grid: &Grid,
+    before: f32,
+    words: [&str; 2],
+    taken: f32,
+) -> Around {
+    let (around, number) = lines(ui, grid, words, false, [before, taken]);
     let height = 0.72 * number.height();
     skeleton(ui, number.left_center(), 5.0 * height, height);
     around
@@ -426,12 +443,15 @@ fn lines(
     grid: &Grid,
     [name, about]: [&str; 2],
     is_sample: bool,
-    taken: f32,
+    [before, taken]: [f32; 2],
 ) -> (Around, Rect) {
     let size = vec2(ui.available_width(), hero_height(grid));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let above = rect.with_max_y(rect.top() + LABEL);
-    let free = above.with_max_x(above.right() - taken);
+    let free = Rect::from_x_y_ranges(
+        above.left() + before..=above.right() - taken,
+        above.y_range(),
+    );
     let end = label(ui, free, name, about, is_sample);
     let number = Rect::from_min_size(
         pos2(rect.left(), above.bottom() + ABOVE_NUMBER),
@@ -443,6 +463,20 @@ fn lines(
         below: rect.with_min_y(rect.bottom() - LAST_LINE),
     };
     (around, number)
+}
+
+/// What the way back takes in front of the name of a page.
+pub const WAY_BACK: f32 = 40.0;
+
+/// The way up from a page that lies below another one, where its first line begins. Returns
+/// whether somebody takes it.
+pub fn way_back(ui: &mut Ui, start: Pos2, name: &str, hint: &str) -> bool {
+    const SIZE: f32 = 30.0;
+    let left = start + vec2(0.0, LABEL / 2.0);
+    let place = Align2::LEFT_CENTER.anchor_size(left, vec2(SIZE, SIZE));
+    inside(ui, "back", place, Layout::default(), |ui| {
+        back_button(ui, name).on_hover_text(hint).clicked()
+    })
 }
 
 /// The first line of a page whose one big thing is a sentence and not a number.

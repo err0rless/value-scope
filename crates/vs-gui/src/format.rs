@@ -108,6 +108,34 @@ pub fn price(currency: Currency, value: Decimal) -> String {
     format!("{}{}", sign(value, places), grouped(value, places, true))
 }
 
+/// The places that amounts for a share need to stand below each other. Often they are only some
+/// cents, of which every part counts.
+pub fn cent_parts(currency: Currency, values: impl IntoIterator<Item = Decimal>) -> u32 {
+    let needed = |value: Decimal| {
+        let value = value.abs();
+        if value.is_zero() || value >= Decimal::ONE {
+            return 2;
+        }
+        let places = if value < Decimal::new(1, 4) { 6 } else { 4 };
+        value.round_dp(places).normalize().scale().max(2)
+    };
+    match currency {
+        Currency::Krw => 0,
+        Currency::Usd => values.into_iter().map(needed).max().unwrap_or(2),
+    }
+}
+
+/// What a share gets, `361원`, `$1.47` or `$0.0775`.
+pub fn per_share(currency: Currency, value: Decimal) -> String {
+    per_share_at(currency, value, cent_parts(currency, [value]))
+}
+
+/// The same with the places of the others around it.
+pub fn per_share_at(currency: Currency, value: Decimal, places: u32) -> String {
+    let number = unsigned(currency, value, places);
+    format!("{}{number}", sign(value, places))
+}
+
 /// What somebody typed. Commas, spaces and currencies are fine.
 pub fn parse(text: &str) -> Option<Decimal> {
     let text: String = text
@@ -388,6 +416,24 @@ mod tests {
         assert_eq!(change(Currency::Usd, dec!(-0.0012), dec!(0.31)), "$0.0012");
         assert_eq!(signed_percent(dec!(-0.01234)), "−1.23%");
         assert_eq!(signed_percent(dec!(-0.000001)), "0.00%");
+    }
+
+    #[test]
+    fn what_a_share_gets_has_every_part_of_a_cent() {
+        let usd = |value| per_share(Currency::Usd, value);
+        assert_eq!(usd(dec!(1.4749)), "$1.47");
+        assert_eq!(usd(dec!(0.51)), "$0.51");
+        assert_eq!(usd(dec!(0.0775)), "$0.0775");
+        assert_eq!(usd(dec!(0.4)), "$0.40");
+        assert_eq!(usd(dec!(0.00003)), "$0.00003");
+        assert_eq!(usd(dec!(0)), "$0.00");
+        assert_eq!(per_share(Currency::Krw, dec!(361.4)), "361원");
+        // Below each other they have the same number of places.
+        let all = [dec!(0.485), dec!(0.51), dec!(1.02)];
+        let places = cent_parts(Currency::Usd, all);
+        let all = all.map(|value| per_share_at(Currency::Usd, value, places));
+        assert_eq!(all, ["$0.485", "$0.510", "$1.020"]);
+        assert_eq!(cent_parts(Currency::Krw, [dec!(0.5)]), 0);
     }
 
     #[test]

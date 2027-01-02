@@ -65,6 +65,10 @@ mod tests {
             (Page::Detail, Page::Trade, Turn::Side(1.0)),
             (Page::Detail, Page::Home, Turn::Side(-1.0)),
             (Page::Settings, Page::Detail, Turn::Side(-1.0)),
+            (Page::Account, Page::Income, Turn::Depth(1.0)),
+            (Page::Income, Page::Account, Turn::Depth(-1.0)),
+            (Page::Income, Page::Detail, Turn::Side(1.0)),
+            (Page::Income, Page::Home, Turn::Side(-1.0)),
         ];
         for (before, next, turn) in turns {
             assert_eq!(Turn::between(before, next), turn, "{before:?} → {next:?}");

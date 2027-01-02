@@ -135,7 +135,7 @@ pub fn and(names: &[&str]) -> String {
 }
 
 /// The year and the month that a period ends with. `None` for the last four quarters.
-fn end_of(figures: &Figures) -> Option<(i32, i32)> {
+pub fn end_of(figures: &Figures) -> Option<(i32, i32)> {
     let period = figures.period.as_str();
     let (year, month) = period.split_once('.').unwrap_or((period, "12"));
     Some((year.parse().ok()?, month.parse().ok()?))
@@ -188,7 +188,7 @@ fn times(value: Decimal) -> String {
 }
 
 /// 0.628 is `63%`.
-fn whole_percent(share: Decimal) -> String {
+pub fn whole_percent(share: Decimal) -> String {
     let share = share.saturating_mul(Decimal::ONE_HUNDRED);
     match share > Decimal::ZERO && share < Decimal::ONE {
         true => "1% 미만".into(),

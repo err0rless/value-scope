@@ -100,6 +100,17 @@ fn nothing_keeps_the_user_waiting() {
     check("won", &|hand| hand.click("원화로 보기"));
     check("the closed eye", &|hand| hand.click("자산 숨기기 (Ctrl+H)"));
     check("the open eye", &|hand| hand.click("자산 보기 (Ctrl+H)"));
+    check("the way to the dividends", &|hand| {
+        hand.click("배당 화면 열기")
+    });
+    check("their years", &|hand| hand.click("연도별로 보기"));
+    check("the same in dollars", &|hand| hand.click("달러로 보기"));
+    check("and in won", &|hand| hand.click("원화로 보기"));
+    check("all that has come", &|hand| {
+        hand.click("받은 내역 모두 보기")
+    });
+    check("enough of it", &|hand| hand.play("enter 모든 내역 접기"));
+    check("the way back", &|hand| hand.click("계좌 화면으로 돌아가기"));
     check("a stock that is taken", &|hand| {
         hand.play("pull 46 애플 상세 보기")
     });
@@ -153,6 +164,10 @@ fn nothing_keeps_the_user_waiting() {
     });
     check("another subject", &|hand| hand.click("성장,"));
     check("its quarters", &|hand| hand.click("분기"));
+    check("every dividend", &|hand| {
+        hand.play("enter 지난 배당 모두 보기")
+    });
+    check("enough of them", &|hand| hand.play("enter 모든 배당 접기"));
     check("another figure", &|hand| hand.play("enter ROE 23.3%,"));
     check("another business", &|hand| {
         hand.play("enter 업종 고르기; rest; click 예시 산업");
@@ -218,6 +233,16 @@ fn without_animations_everything_is_there_at_once() {
     }
     check("dollars", &|hand| hand.click("달러로 보기"));
     check("new amounts", &|hand| hand.click("새로 고침 (F5)"));
+    check("the way to the dividends", &|hand| {
+        hand.click("배당 화면 열기")
+    });
+    check("their years", &|hand| hand.click("연도별로 보기"));
+    check("all that has come", &|hand| {
+        hand.click("받은 내역 모두 보기")
+    });
+    check("the way back", &|hand| {
+        hand.key(Modifiers::NONE, Key::Escape)
+    });
     check("the closed eye", &|hand| hand.click("자산 숨기기 (Ctrl+H)"));
     check("a stock that is taken", &|hand| {
         hand.play("scroll -99; pull 46 애플 상세 보기")

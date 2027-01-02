@@ -62,6 +62,11 @@ impl Hand {
                     self.app().page = Page::Detail;
                     self.rest();
                 }
+                // The same below the account.
+                "income" => {
+                    self.app().page = Page::Income;
+                    self.rest();
+                }
                 // Where orders for it are made.
                 "trade" => {
                     self.app().choose(Symbol::new(rest));
@@ -146,6 +151,21 @@ impl Hand {
                     self.engine.push(world::paying(&symbol, number(), number()));
                     self.steps(2);
                 }
+                // What the stock on the page has paid: `dividends once KO`.
+                "dividends" => {
+                    let (which, symbol) = rest.split_once(' ').expect("what, and of which stock");
+                    self.engine
+                        .push(world::payouts(which, &Symbol::new(symbol)));
+                    self.rest();
+                }
+                // What has come into the account, and is expected.
+                "receives" => {
+                    let events = world::income(rest);
+                    events.into_iter().for_each(|e| self.engine.push(e));
+                    self.rest();
+                }
+                // From now on nobody tells what stocks pay.
+                "stall" => self.engine.stall(),
                 // A company with losses.
                 "loses" => {
                     let events = world::losing(&Symbol::new(rest));

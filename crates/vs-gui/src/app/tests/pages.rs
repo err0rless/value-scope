@@ -68,7 +68,7 @@ fn the_wheel_turns_the_page_from_everywhere() {
         }
     };
     let pages = PAGES.map(|(page, ..)| page);
-    let pages = [&pages[..], &[Page::Detail]].concat();
+    let pages = [&pages[..], &[Page::Detail, Page::Income]].concat();
     std::thread::scope(|scope| {
         for size in [crate::LEAST, [2560.0, 680.0]] {
             for pages in pages.chunks(2) {
@@ -122,8 +122,10 @@ fn a_tiny_window_does_no_harm() {
                 hand.app().go(page);
                 hand.steps(20);
             }
-            hand.app().go(Page::Detail);
-            hand.steps(20);
+            for page in [Page::Detail, Page::Income] {
+                hand.app().go(page);
+                hand.steps(20);
+            }
             hand.play("read screen words; run 20");
             hand.play("key ctrl+K; run 20; key Escape; key ctrl+J; run 20; key Escape");
         }
@@ -135,6 +137,7 @@ fn samples_are_marked_everywhere() {
     for page in [
         "page 홈",
         "page 계좌",
+        "income",
         "open NVDA",
         "detail NVDA",
         "page 매매",
@@ -376,10 +379,30 @@ fn the_keyboard_gets_everywhere() {
                 "PER 14.97배",
                 "주주환원, ",
                 "주식 수 변화",
+                "주당 배당 1,440원",
+                "산 가격 대비 ",
+                "3년 연평균 ",
+                "2025 배당, 순이익 대비 ",
+                "지난 배당 모두 보기",
                 "EV/EBITDA",
                 "업종 고르기, 지금 예시 업종",
                 "영업이익률 29.3%, ",
                 "SK하이닉스 −16.8%, 종목 화면 열기",
+            ],
+        ),
+        (
+            "income",
+            &[
+                "계좌 화면으로 돌아가기",
+                "달러로 보기",
+                "연도별로 보기",
+                "1년 예상 배당, 보유 종목 6개 ",
+                "산 금액 대비 ",
+                "받은 내역 모두 보기",
+                "주가 대비",
+                "지금까지 받음",
+                "코카콜라 종목 보기, 보유 30주, ",
+                "JP모건 종목 보기, 판 종목, ",
             ],
         ),
         (

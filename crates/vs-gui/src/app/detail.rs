@@ -1,7 +1,8 @@
 //! A stock one level deeper. What its figures say stands there in plain sentences, and beside
-//! them are the charts behind the chosen one. Below that it is compared with others in the same
-//! business, and a Korean one with what is borrowed to bet on it.
+//! them are the charts behind the chosen one. Below that is what its owners get. Then it is
+//! compared with others in the same business, and a Korean one with what is borrowed to bet on it.
 
+mod dividends;
 mod everything;
 mod evidence;
 mod findings;
@@ -25,13 +26,14 @@ use crate::ui::menus;
 use crate::ui::motion::{self, Spring};
 use crate::ui::page::{self, Grid, SECTION};
 use crate::ui::text;
-use crate::ui::widgets::{Button, back_button, focus_ring, icon_button, skeleton};
+use crate::ui::widgets::{Button, focus_ring, icon_button, skeleton};
 
 #[derive(Default)]
 pub(super) struct State {
     /// The one whose charts are shown.
     subject: Subject,
     evidence: evidence::State,
+    dividends: dividends::State,
     rivals: rivals::State,
     by: everything::By,
     courses: Courses,
@@ -55,6 +57,11 @@ impl State {
         }
     }
 
+    /// For when nobody looks any more at what may not be kept.
+    pub(super) fn forget(&mut self) {
+        self.dividends.forget();
+    }
+
     /// Asks for what no other page shows: whenever this one is opened, and again as soon as the
     /// broker can be reached. The engine sees to it that nothing is loaded for nothing.
     fn ask(&mut self, ui: &Ui, cx: &mut Cx, symbol: &Symbol) {
@@ -67,6 +74,7 @@ impl State {
         if last.as_ref().is_none_or(|last| last.symbol != *symbol) {
             self.subject = Subject::default();
             self.evidence = evidence::State::default();
+            self.dividends.start_over();
             self.rivals.start_over();
         }
         let is_open = last.is_some_and(|last| {
@@ -117,6 +125,10 @@ pub(super) fn show(
         }
         summary(ui, cx, grid, state, symbol);
         ui.add_space(SECTION);
+        ui.push_id("dividends", |ui| {
+            dividends::show(ui, cx, grid, &mut state.dividends, symbol);
+        });
+        ui.add_space(SECTION);
         // Each list of rows has a mark of its own for the chosen one.
         ui.push_id("rivals", |ui| {
             rivals::show(ui, cx, grid, &mut state.rivals, symbol);
@@ -142,16 +154,11 @@ fn nothing(ui: &mut Ui, cx: &mut Cx, grid: &Grid) {
 
 /// The first line: the way back, and which stock this is.
 fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol) {
-    const SIZE: f32 = 30.0;
     let store = cx.store;
     let line = page::first_line(ui, grid);
-    let place = Align2::LEFT_CENTER.anchor_size(line.left_center(), vec2(SIZE, SIZE));
     let title = store.name(symbol);
     let name = format!("{title} 종목 화면으로 돌아가기");
-    let is_left = inside(ui, "back", place, Layout::default(), |ui| {
-        let button = back_button(ui, &name);
-        button.on_hover_text("종목 화면으로 · Esc").clicked()
-    });
+    let is_left = page::way_back(ui, line.min, &name, "종목 화면으로 · Esc");
     if is_left {
         cx.act(Act::Go(Page::Stock));
     }
@@ -165,7 +172,7 @@ fn top(ui: &mut Ui, cx: &mut Cx, grid: &Grid, symbol: &Symbol) {
     let figures = store.fundamentals.get(symbol).and_then(|f| f.as_ref().ok());
     let is_sample = quote.is_some_and(|q| q.origin == Origin::Sample)
         || figures.is_some_and(|f| f.origin == Origin::Sample);
-    let line = line.with_min_x(place.right() + 10.0);
+    let line = line.with_min_x(line.left() + page::WAY_BACK);
     page::label(ui, line, &format!("{title} 상세"), &about, is_sample);
 }
 

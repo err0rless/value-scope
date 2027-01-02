@@ -1,26 +1,37 @@
 //! What a fund pays, beside the chart of its price. It has no figures like those of a company.
+//! What it pays follows from what is in it, so nothing here says that more is better.
 
 use eframe::egui::{Sense, Ui, vec2};
 use vs_core::chrono::NaiveDate;
 use vs_core::{Candle, Decimal, Interval, Origin, Past, Payouts, Store, Symbol, Time};
 
-use super::figures::Beside;
+use super::figures::{self, Beside};
+use super::payouts::{self, History, rhythm};
 use super::stock::{BELOW_CHART, BELOW_TOP};
 use crate::chart::past;
 use crate::format;
 use crate::theme;
 use crate::ui::page;
 use crate::ui::text;
+use crate::ui::widgets::more;
 
-/// The yield on every day, computed once for as long as nothing changes.
+/// Of a line in the column.
+const ROW: f32 = 30.0;
+
+/// What was worked out once for as long as nothing changes.
 #[derive(Default)]
 pub(super) struct State {
     key: Option<Key>,
-    /// As ratios.
+    /// The yield on every day, as ratios.
     days: Vec<(NaiveDate, Decimal)>,
+    years: Option<(Paid, History)>,
+    /// The one of which every payment is shown.
+    opened: Option<Symbol>,
 }
 
 type Key = (Symbol, Option<NaiveDate>, usize, Option<Time>);
+/// Whose payments, how many there were, and the day on which they were counted.
+type Paid = (Symbol, usize, NaiveDate);
 
 impl State {
     fn update(&mut self, fund: &Payouts, candles: &[Candle]) {
@@ -37,18 +48,12 @@ impl State {
         self.days = days.collect();
         self.key = Some(key);
     }
-}
 
-/// How often it pays.
-fn rhythm(count: usize) -> String {
-    match count {
-        0 => "없음".into(),
-        1 => "한 해 한 번".into(),
-        2 => "반년마다".into(),
-        4 => "분기마다".into(),
-        12 => "매월".into(),
-        50..=53 => "매주".into(),
-        count => format!("한 해 {count}번"),
+    fn history(&mut self, fund: &Payouts, today: NaiveDate) -> &History {
+        let paid = (fund.symbol.clone(), fund.paid.len(), today);
+        let known = self.years.take().filter(|(known, _)| *known == paid);
+        let years = known.unwrap_or_else(|| (paid, History::of_payments(fund, today)));
+        &self.years.insert(years).1
     }
 }
 
@@ -61,8 +66,6 @@ pub(super) fn column(
     beside: &Beside,
     today: NaiveDate,
 ) {
-    /// As many as a fund that pays monthly has in a year.
-    const MOST: usize = 12;
     let symbol = &fund.symbol;
     let currency = symbol.country().currency();
     let candles = store.candles.get(&(symbol.clone(), Interval::Day));
@@ -77,15 +80,25 @@ pub(super) fn column(
     let sum = year.map(|year| year.iter().map(|p| p.amount).sum::<Decimal>());
     let unknown = || format::UNKNOWN.to_owned();
     let facts = [
-        ("분배율", now.map_or_else(unknown, percent)),
+        (
+            "분배율",
+            now.map_or_else(unknown, percent),
+            "최근 1년 동안의 주당 분배금(세전)을 지금 주가로 나눈 값입니다. 앞으로도 그만큼 준다는 \
+             뜻은 아닙니다.",
+        ),
         (
             "주당 분배금",
-            sum.map_or_else(unknown, |sum| amount(currency, sum)),
+            sum.map_or_else(unknown, |sum| format::per_share(currency, sum)),
+            "최근 1년에 분배락일이 지난 분배금을 모두 더했습니다. 세금을 떼기 전입니다.",
         ),
-        ("주기", year.map_or_else(unknown, |year| rhythm(year.len()))),
+        (
+            "주기",
+            year.map_or_else(unknown, |year| rhythm(year.len())),
+            "최근 1년 동안 분배금이 나온 횟수로 정했습니다.",
+        ),
     ];
-    for (name, value) in &facts {
-        page::fact(ui, name, value, theme::text());
+    for (name, value, what) in facts {
+        figures::fact(ui, ROW, name, Some(value), what);
     }
     if year.is_none() {
         let text = "1년 치 기록이 쌓이면 분배율을 계산합니다.";
@@ -126,31 +139,91 @@ pub(super) fn column(
     }
     ui.add_space(BELOW_CHART);
     if !fund.paid.is_empty() {
-        page::section_about(ui, "지난 분배금", "분배락일", false, |_| {});
-        for paid in fund.paid.iter().rev().take(MOST) {
-            let value = amount(currency, paid.amount);
-            page::fact(ui, &format::short_day(paid.day), &value, theme::text());
-        }
-        ui.add_space(BELOW_CHART);
+        years(ui, state.history(fund, today), symbol);
+        payments(ui, state, fund, year.map_or(0, <[_]>::len), today);
     }
-    let about = "최근 1년 동안의 주당 분배금(세전)을 지금 주가로 나눈 값입니다. 앞으로도 그만큼 준다는 뜻은 아닙니다.";
-    text::paragraph(ui, about, 13.5, theme::muted());
-    ui.add_space(4.0);
     text::paragraph(ui, &format!("자료 {}", fund.source), 13.5, theme::muted());
+}
+
+/// What a share got in each year, and how that has changed.
+fn years(ui: &mut Ui, history: &History, symbol: &Symbol) {
+    const HEIGHT: f32 = 168.0;
+    /// Who pays what bonds bring may have paid nearly nothing some years ago. A rate of that
+    /// means nothing.
+    const MOST: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
+    if history.years.len() < 2 {
+        return;
+    }
+    let currency = symbol.country().currency();
+    let id = ui.id().with(("paid", symbol));
+    let size = [HEIGHT, f32::INFINITY];
+    history.chart(ui, id, "연도별 주당 분배금", currency, size);
+    ui.add_space(6.0);
+    // The first one stands above the bars already.
+    for (name, rate) in history.growth().into_iter().skip(1) {
+        let Some(rate) = rate.filter(|rate| rate.abs() <= MOST) else {
+            continue;
+        };
+        let what = "그 기간에 해마다 같은 비율로 늘었다고 볼 때의 값입니다.";
+        figures::fact(ui, ROW, &name, Some(format::growth(rate)), what);
+    }
+    let [rises, steps] = history.rises();
+    if steps >= 3 {
+        let what = "분배금은 담고 있는 주식의 배당이나 채권의 이자에 따라 늘고 줍니다. 늘었다고 더 \
+                    좋은 상품이라는 뜻은 아닙니다.";
+        let value = format!("{steps}년 중 {rises}년");
+        figures::fact(ui, ROW, "전해보다 늘어난 해", Some(value), what);
+    }
+    ui.add_space(BELOW_CHART);
+}
+
+/// The payments of the last year, or all of them, and when the next one may come.
+fn payments(ui: &mut Ui, state: &mut State, fund: &Payouts, in_year: usize, today: NaiveDate) {
+    /// A fund that pays every month has that many in a year.
+    const MOST: usize = 12;
+    let symbol = &fund.symbol;
+    let few = in_year.clamp(4, MOST);
+    let has_all = state.opened.as_ref() == Some(symbol);
+    page::section_about(ui, "지난 분배금", "분배락일", false, |ui| {
+        if fund.paid.len() <= few {
+            return;
+        }
+        let (text, name) = match has_all {
+            true => ("줄이기", "지난 분배금 줄이기"),
+            false => ("모두 보기", "지난 분배금 모두 보기"),
+        };
+        if more(ui, text, name).clicked() {
+            state.opened = (!has_all).then(|| symbol.clone());
+        }
+    });
+    let count = if has_all {
+        fund.paid.len()
+    } else {
+        few.min(fund.paid.len())
+    };
+    let currency = symbol.country().currency();
+    let shown = fund.paid.iter().rev().take(count);
+    let places = format::cent_parts(currency, shown.clone().map(|p| p.amount));
+    let shown: Vec<_> = shown.collect();
+    page::rows(ui, count, ROW, |ui, i| {
+        let value = format::per_share_at(currency, shown[i].amount, places);
+        page::fact(ui, &format::short_day(shown[i].day), &value, theme::text());
+    });
+    // With more of them the next one is never far away.
+    let next = payouts::next(fund, today, "분배락일").filter(|_| in_year <= MOST);
+    if let Some(next) = next {
+        ui.add_space(8.0);
+        text::paragraph(ui, &next, 13.5, theme::text());
+        ui.add_space(2.0);
+        let who = "분배락일 전날까지 산 사람이 받습니다.";
+        text::paragraph(ui, who, 13.5, theme::muted());
+    }
+    ui.add_space(BELOW_CHART);
 }
 
 fn percent(rate: Decimal) -> String {
     match rate.is_zero() {
         true => "0%".into(),
         false => format::percent_fine(rate),
-    }
-}
-
-/// Often only some cents, so it has more places than a price.
-fn amount(currency: vs_core::Currency, value: Decimal) -> String {
-    let places = if value < Decimal::ONE { 4 } else { 2 };
-    match currency {
-        vs_core::Currency::Usd => format!("${}", format::number(value, places)),
-        vs_core::Currency::Krw => format::money(currency, value),
     }
 }

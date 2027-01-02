@@ -29,9 +29,9 @@ fn nvidia() -> Symbol {
 }
 
 impl Hand {
-    /// With the whole page in sight.
-    fn in_a_high_window(world: World) -> Self {
-        Self::with(world, [1360.0, 1500.0], 1.0, None)
+    /// With everything in sight that stands above the list of all figures.
+    pub(super) fn in_a_high_window(world: World) -> Self {
+        Self::with(world, [1360.0, 2100.0], 1.0, None)
     }
 
     /// The page and the stock that it is about.
@@ -42,7 +42,7 @@ impl Hand {
     }
 
     /// The whole name of everything that begins like that.
-    fn all_said(&self, start: &str) -> Vec<String> {
+    pub(super) fn all_said(&self, start: &str) -> Vec<String> {
         let is_it = |node: &AccessKitNode| name_of(node).is_some_and(|n| n.starts_with(start));
         let nodes = self.harness.query_all_by(is_it);
         nodes
@@ -50,7 +50,7 @@ impl Hand {
             .collect()
     }
 
-    fn said(&self, start: &str) -> String {
+    pub(super) fn said(&self, start: &str) -> String {
         let first = self.all_said(start).into_iter().next();
         first.unwrap_or_else(|| panic!("nothing begins with {start}"))
     }

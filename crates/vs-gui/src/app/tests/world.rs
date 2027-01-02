@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use vs_core::chrono::{Datelike, Days, Duration};
+use vs_core::chrono::{Datelike, Days, Duration, NaiveDate};
 use vs_core::rust_decimal::dec;
 use vs_core::sample::{self, SampleService};
 use vs_core::*;
@@ -37,6 +37,8 @@ struct State {
     is_live: Cell<bool>,
     /// What is asked isn't answered yet.
     is_thinking: Cell<bool>,
+    /// What stocks pay isn't told yet.
+    is_stalled: Cell<bool>,
     /// Those of [`World::Live`].
     rules: RefCell<Vec<Rule>>,
 }
@@ -52,6 +54,7 @@ impl Engine {
             change: Cell::default(),
             is_live: Cell::new(world == World::Live),
             is_thinking: Cell::default(),
+            is_stalled: Cell::default(),
             rules: RefCell::new(rules()),
         }));
         match world {
@@ -83,6 +86,11 @@ impl Engine {
     /// answer, and so does a new order of what is watched.
     pub fn think(&self) {
         self.0.is_thinking.set(true);
+    }
+
+    /// From now on nobody tells what stocks pay, as if all of it were on its way.
+    pub fn stall(&self) {
+        self.0.is_stalled.set(true);
     }
 
     /// From now on tickets come like that, for example with a block.
@@ -156,6 +164,14 @@ impl Service for Engine {
                 self.push(Event::Screening(screening("failed")));
             }
             (World::Empty | World::Broken, _) => {}
+            (_, Command::LoadPayouts(Some(_)) | Command::LoadIncome(_))
+                if self.0.is_stalled.get() => {}
+            (World::Extreme, Command::LoadPayouts(Some(symbol))) => {
+                self.push(payouts("strange", symbol));
+            }
+            (World::Extreme, Command::LoadIncome(owned)) if !owned.is_empty() => {
+                income("strange").into_iter().for_each(|e| self.push(e));
+            }
             (World::Extreme, Command::LoadScreening) => {
                 self.push(Event::Screening(screening("strange")));
             }
@@ -518,6 +534,148 @@ pub fn paying(symbol: &Symbol, years: i32, months: i32) -> Event {
     }))
 }
 
+/// Why nobody knows what American stocks pay without a key of Tiingo.
+pub const KEYLESS: &str = "배당락일과 지난 배당금을 보려면 설정에서 Tiingo 토큰을 입력해 주세요. 토큰은 tiingo.com에서 무료로 발급됩니다.";
+
+/// What a stock has paid that isn't like the samples.
+pub fn payouts(which: &str, symbol: &Symbol) -> Event {
+    let today = sample::now().date_naive();
+    let day = |year: i32, month: u32, day: u32| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+    let mut paid: Vec<Payout> = Vec::new();
+    // So many times a year, up to now or to the end of a year.
+    let mut pay = |from: i32, to: i32, times: u32, each: &dyn Fn(i32, u32) -> Decimal| {
+        for year in from..=to {
+            for i in 0..times {
+                let day = day(year, 12 / times * (i + 1), 14);
+                if day <= today {
+                    let amount = each(year, i);
+                    paid.push(Payout {
+                        day,
+                        paid_on: None,
+                        amount,
+                    });
+                }
+            }
+        }
+    };
+    let now = today.year();
+    let grown = |year: i32| Decimal::from(year - 1990) / dec!(40);
+    match which {
+        "keyless" => {
+            return Event::Payouts(Some((symbol.clone(), Err(KEYLESS.into()))));
+        }
+        "never" => {}
+        "stopped" => pay(1997, now - 3, 4, &|year, _| grown(year)),
+        "monthly" => pay(1997, now, 12, &|year, _| {
+            (grown(year) / dec!(3)).round_dp(4)
+        }),
+        // Once there was much more, beside what always comes.
+        "once" => {
+            pay(2010, now, 4, &|year, _| grown(year));
+            paid.push(Payout {
+                day: day(now - 3, 12, 27),
+                paid_on: None,
+                amount: dec!(15),
+            });
+            paid.sort_by_key(|payment| payment.day);
+        }
+        "strange" => pay(1900, now, 4, &|year, i| match (year % 7, i) {
+            (0, 2) => dec!(987_654_321_012_345),
+            (3, _) => dec!(0.000001),
+            (5, _) => Decimal::ZERO,
+            _ => dec!(12_345.678901),
+        }),
+        other => panic!("unknown payments: {other}"),
+    }
+    let payouts = Payouts {
+        symbol: symbol.clone(),
+        since: day(if which == "strange" { 1900 } else { 1997 }, 1, 2),
+        paid,
+        source: "Tiingo".into(),
+        origin: Origin::Sample,
+    };
+    Event::Payouts(Some((symbol.clone(), Ok(Box::new(payouts)))))
+}
+
+/// What has come into the account, and what would come in a year, if that isn't like the samples.
+pub fn income(which: &str) -> Vec<Event> {
+    let owned = sample::portfolio(&std::collections::HashMap::new()).holdings;
+    let known = owned.iter().filter_map(|h| {
+        let yearly = sample::yearly(&h.symbol)?;
+        Some((h.symbol.clone(), Ok(yearly)))
+    });
+    let mut yearly: std::collections::HashMap<Symbol, Result<Yearly, String>> = known.collect();
+    let mut received = Ok(sample::received());
+    let mut each = |symbol: &str, per_share: Decimal| {
+        let yearly = yearly.get_mut(&Symbol::new(symbol)).unwrap();
+        yearly.as_mut().unwrap().per_share = per_share;
+    };
+    match which {
+        // Nothing has ever come, and nothing will.
+        "none" => {
+            owned.iter().for_each(|h| each(h.symbol.as_str(), dec!(0)));
+            received = Ok(Vec::new());
+        }
+        "failed" => received = Err(OFFLINE.into()),
+        // Some of it nobody knows, and one pays nothing.
+        "partly" => {
+            each("AAPL", dec!(0));
+            yearly.insert(Symbol::new("MSFT"), Err(KEYLESS.into()));
+            yearly.insert(Symbol::new("KO"), Err(KEYLESS.into()));
+            let why = "공시에서 배당을 찾지 못했습니다.";
+            yearly.insert(Symbol::new("000660"), Err(why.into()));
+        }
+        // The answers for two stocks are still on their way.
+        "coming" => {
+            yearly.remove(&Symbol::new("AAPL"));
+            yearly.remove(&Symbol::new("000660"));
+        }
+        // The broker tells no taxes, and whose dividend one of them was.
+        "untaxed" => {
+            for (i, r) in received.iter_mut().flatten().enumerate() {
+                r.tax = Decimal::ZERO;
+                r.net = r.amount;
+                if i == 1 {
+                    r.symbol = None;
+                }
+            }
+        }
+        "strange" => {
+            let huge = dec!(987_654_321_012_345);
+            for i in 0..300 {
+                let symbol = Symbol::new(format!("TEST{i}"));
+                let per_share = [huge, dec!(0.000001), dec!(0)][i % 7 % 3];
+                let found = match i % 5 {
+                    0 => Err(format!("{LONG} {}", i % 4)),
+                    _ => Ok(Yearly {
+                        per_share,
+                        until: sample::now().date_naive(),
+                        source: LONG.into(),
+                        origin: Origin::Sample,
+                    }),
+                };
+                // Some never answer.
+                if i % 11 != 0 {
+                    yearly.insert(symbol, found);
+                }
+            }
+            let today = sample::now().date_naive();
+            let many = (0..1500).map(|i| Received {
+                symbol: (i % 9 != 0).then(|| Symbol::new(format!("TEST{}", i % 320))),
+                day: today - Duration::days(i * 5),
+                currency: [Currency::Usd, Currency::Krw][(i % 2) as usize],
+                amount: [huge, dec!(0.01), dec!(1)][(i % 3) as usize],
+                tax: [dec!(0), dec!(0.01)][(i % 2) as usize],
+                net: [huge, dec!(0.01), dec!(-1)][(i % 3) as usize],
+                usd_krw: [None, Some(dec!(0)), Some(huge)][(i % 3) as usize],
+            });
+            received = Ok(many.collect());
+        }
+        other => panic!("unknown income: {other}"),
+    }
+    vec![Event::Yearly(yearly), Event::Received(received)]
+}
+
 /// A young company that sells more every year, loses less with that, and lives on the money that
 /// new shares bring.
 pub fn losing(symbol: &Symbol) -> Vec<Event> {
@@ -531,6 +689,7 @@ pub fn losing(symbol: &Symbol) -> Vec<Event> {
             free_cash_flow: of_sales(-part * dec!(0.8)),
             interest: None,
             dividends: Some(Decimal::ZERO),
+            dividend_per_share: Some(Decimal::ZERO),
             buybacks: Some(Decimal::ZERO),
             ..figures.clone()
         };
@@ -575,7 +734,11 @@ pub fn losing(symbol: &Symbol) -> Vec<Event> {
     ] {
         own.values.set(metric, value);
     }
-    vec![Event::Fundamentals(Box::new(f)), Event::Screening(all)]
+    vec![
+        Event::Fundamentals(Box::new(f)),
+        Event::Screening(all),
+        payouts("never", symbol),
+    ]
 }
 
 /// What is known of the other companies in the business of a stock.

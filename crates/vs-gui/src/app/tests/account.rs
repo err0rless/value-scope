@@ -16,9 +16,14 @@ impl Hand {
 
 #[test]
 fn another_currency_never_shows_an_amount_that_is_not_true() {
-    for world in [World::Sample, World::Live] {
+    for (world, page) in [
+        (World::Sample, "page 계좌"),
+        (World::Live, "page 계좌"),
+        (World::Live, "income"),
+        (World::Sample, "income; click 연도별로 보기; rest"),
+    ] {
         let mut hand = Hand::new(world);
-        hand.play("page 계좌");
+        hand.play(page);
         let won: HashSet<String> = hand.texts().into_iter().collect();
         hand.click("달러로 보기");
         let mut between = Vec::new();
@@ -32,7 +37,7 @@ fn another_currency_never_shows_an_amount_that_is_not_true() {
             // The unit is a part of its own.
             assert!(
                 won.contains(&text) || dollars.contains(&text),
-                "{world:?}: {text}"
+                "{world:?} {page}: {text}"
             );
         }
     }
@@ -40,18 +45,21 @@ fn another_currency_never_shows_an_amount_that_is_not_true() {
 
 #[test]
 fn a_second_click_turns_the_amounts_around() {
-    let mut hand = Hand::new(World::Sample);
-    hand.play("page 계좌; gone; rest");
-    let before = hand.painted();
-    for frames in [1, 6, 14, ONCE] {
-        let at = hand.place("달러로 보기").center();
-        hand.click_at(at);
-        hand.steps(frames);
-        assert!(hand.painted() != before);
-        let at = hand.place("원화로 보기").center();
-        hand.click_at(at);
+    for page in ["page 계좌", "income"] {
+        let mut hand = Hand::new(World::Sample);
+        hand.play(page);
         hand.play("gone; rest");
-        assert!(hand.painted() == before, "after {frames} frames");
+        let before = hand.painted();
+        for frames in [1, 6, 14, ONCE] {
+            let at = hand.place("달러로 보기").center();
+            hand.click_at(at);
+            hand.steps(frames);
+            assert!(hand.painted() != before);
+            let at = hand.place("원화로 보기").center();
+            hand.click_at(at);
+            hand.play("gone; rest");
+            assert!(hand.painted() == before, "{page} after {frames} frames");
+        }
     }
 }
 

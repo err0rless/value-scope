@@ -869,11 +869,7 @@ fn charts(ui: &mut Ui, id: Id, list: &[Figures], figures: &[(&str, Part)], unit:
         );
         let place = Rect::from_min_size(rect.min + at, vec2(width, HEIGHT));
         let values: Vec<_> = list.iter().map(|f| (f.period.clone(), part(f))).collect();
-        let figure = Figure {
-            name,
-            unit,
-            values: &values,
-        };
+        let figure = Figure::new(name, unit, &values);
         bars::figure(ui, id.with(name), place, &figure);
     }
 }

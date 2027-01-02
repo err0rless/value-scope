@@ -1,9 +1,12 @@
 //! Own money and shares while they are hidden: nothing tells how much there is, and what has to
 //! be confirmed can be read nevertheless.
 
+use std::collections::HashMap;
+
 use eframe::egui::RawInput;
+use vs_core::chrono::{Datelike, Months};
 use vs_core::rust_decimal::dec;
-use vs_core::{AiSettings, AiTool, Currency, Decimal, Money, OrderSize};
+use vs_core::{AiSettings, AiTool, Currency, Decimal, Money, OrderSize, Received};
 
 use super::tour::{TOUR, WAITING, tour};
 use super::*;
@@ -21,6 +24,37 @@ fn hidden() -> Choices {
     }
 }
 
+/// What has come in every month and year, in the last twelve months and from every stock, in won.
+fn added_up(received: &[Received]) -> impl Iterator<Item = Decimal> {
+    let a_year_ago = crate::now().date_naive() - Months::new(12);
+    let mut sums: HashMap<String, Decimal> = HashMap::new();
+    for r in received {
+        let won = r.net * r.usd_krw.unwrap_or(Decimal::ONE);
+        let (year, month) = (r.day.year(), r.day.month());
+        let stock = r.symbol.as_ref().map(ToString::to_string);
+        let lately = (r.day > a_year_ago).then(|| "lately".to_owned());
+        let spans = [Some(format!("{year}")), Some(format!("{year} {month}"))];
+        for key in spans.into_iter().chain([stock, lately]).flatten() {
+            *sums.entry(key).or_default() += won;
+        }
+    }
+    sums.into_values()
+}
+
+/// What a share has got in the last twelve months. `상세` and the income each know it from
+/// somewhere else.
+fn a_year_of(store: &Store, symbol: &Symbol) -> Option<Decimal> {
+    let today = crate::now().date_naive();
+    let yearly = store
+        .yearly
+        .get(symbol)
+        .and_then(|found| found.as_ref().ok());
+    let paid = store.payouts.as_ref().filter(|(of, _)| of == symbol);
+    let paid = paid.and_then(|(_, found)| found.as_ref().ok()?.year(today));
+    let paid = paid.map(|paid| paid.iter().map(|p| p.amount).sum());
+    yearly.map(|yearly| yearly.per_share).or(paid)
+}
+
 /// Everything that tells how much somebody has, as it is written while it may be seen.
 fn own_amounts(store: &Store) -> Vec<String> {
     let mut all = Vec::new();
@@ -28,6 +62,7 @@ fn own_amounts(store: &Store) -> Vec<String> {
     for portfolio in both.into_iter().flatten() {
         let mut sums = vec![portfolio.value, portfolio.profit, portfolio.day_profit];
         sums.extend([portfolio.cash, total(portfolio)].into_iter().flatten());
+        let mut expected = Money::default();
         for holding in &portfolio.holdings {
             for value in [holding.value, holding.profit, holding.day_profit] {
                 let mut sum = Money::default();
@@ -39,6 +74,18 @@ fn own_amounts(store: &Store) -> Vec<String> {
             }
             all.push(own::shares(holding.quantity));
             all.push(own::price(holding.currency, holding.average_price));
+            // What it would bring in a year.
+            if let Some(each) = a_year_of(store, &holding.symbol) {
+                let mut sum = Money::default();
+                let brings = holding.quantity * each;
+                match holding.currency {
+                    Currency::Krw => sum.krw = brings,
+                    Currency::Usd => sum.usd = brings,
+                }
+                expected.krw += sum.krw;
+                expected.usd += sum.usd;
+                sums.extend([sum, expected]);
+            }
         }
         let rate = portfolio.usd_krw.unwrap_or(Decimal::ONE);
         for Money { krw, usd } in sums {
@@ -67,13 +114,37 @@ fn own_amounts(store: &Store) -> Vec<String> {
     for rule in &store.rules {
         all.push(own::shares(rule.draft.quantity));
     }
-    // Somebody can have bought at the price of now, which everybody may see.
+    if let Some(Ok(received)) = &store.received {
+        all.extend(added_up(received).map(|won| own::sum(Currency::Krw, won)));
+        for r in received {
+            let rate = r.usd_krw.filter(|_| r.currency == Currency::Usd);
+            for value in [r.net, r.amount, r.tax]
+                .into_iter()
+                .filter(|v| !v.is_zero())
+            {
+                all.push(own::sum(r.currency, value));
+                all.extend(rate.map(|rate| own::sum(Currency::Krw, value * rate)));
+            }
+        }
+    }
+    // Somebody can have bought at the price of now, which everybody may see like what a share
+    // gets in a year. A sum can also be as small as what a share got in a bad one.
     let prices = store.quotes.iter().map(|(symbol, quote)| {
         let currency = symbol.country().currency();
         format::money(currency, quote.price)
     });
-    let prices: Vec<String> = prices.collect();
-    all.retain(|text| !prices.contains(text));
+    let yearly = store.yearly.iter().filter_map(|(symbol, yearly)| {
+        let per_share = yearly.as_ref().ok()?.per_share;
+        Some(format::per_share(symbol.country().currency(), per_share))
+    });
+    let paid = store.payouts.iter().flat_map(|(symbol, payouts)| {
+        let years = payouts
+            .iter()
+            .flat_map(|p| p.years(crate::now().date_naive()));
+        years.map(|year| format::per_share(symbol.country().currency(), year.total))
+    });
+    let known: Vec<String> = prices.chain(yearly).chain(paid).collect();
+    all.retain(|text| !known.contains(text));
     all.sort();
     all.dedup();
     all
@@ -146,6 +217,16 @@ impl Hand {
     /// There is so much more of everything that it takes more digits.
     pub(super) fn enrich(&mut self) {
         const MORE: Decimal = dec!(37);
+        // What a stock brings for what was paid for it tells no more than its profit in percent,
+        // and may stay. It would be another one at another price.
+        let is_of_price = |text: &String| {
+            let names = ["산 가격 대비", "산 금액 대비"];
+            names.iter().any(|name| text.contains(name))
+        };
+        let dearer = match self.heard().iter().any(is_of_price) {
+            true => Decimal::ONE,
+            false => MORE,
+        };
         let more = |money: Money| Money {
             krw: money.krw * MORE,
             usd: money.usd * MORE,
@@ -162,7 +243,7 @@ impl Hand {
             portfolio.day_profit = more(portfolio.day_profit);
             for holding in &mut portfolio.holdings {
                 holding.quantity *= MORE;
-                holding.average_price *= MORE;
+                holding.average_price *= dearer;
                 holding.value *= MORE;
                 holding.profit *= MORE;
                 holding.day_profit *= MORE;
@@ -184,6 +265,14 @@ impl Hand {
             rule.draft.quantity *= MORE;
         }
         events.push(vs_core::Event::Rules(rules));
+        if let Some(Ok(mut received)) = store.received.clone() {
+            for r in &mut received {
+                r.amount *= MORE;
+                r.tax *= MORE;
+                r.net *= MORE;
+            }
+            events.push(vs_core::Event::Received(Ok(received)));
+        }
         events.into_iter().for_each(|event| self.engine.push(event));
     }
 }
@@ -271,6 +360,9 @@ fn what_is_hidden_is_there_before_and_afterwards() {
     for world in [World::Sample, World::Live] {
         for (script, least) in [
             ("page 계좌", 20),
+            ("income", 20),
+            ("income; enter 받은 내역 모두 보기; rest", 20),
+            ("detail KO; focus 1년 배당 ; rest", 2),
             ("open AAPL", 3),
             ("page 매매", 8),
             ("trade AAPL", 8),
@@ -310,8 +402,16 @@ fn nothing_jumps_when_it_is_switched() {
         sheet.retain(|word| !is_clock(word));
         in_full.retain(|word| !is_clock(word));
         let mut wrong = moved(&page, &hidden);
-        // It follows the amount in front of it. If it stayed, everybody could see how long that is.
-        wrong.retain(|text| text != "총 수익 moves");
+        // They follow the amount in front of them. If they stayed, everybody could see how long
+        // that is.
+        let follows = |text: &String| {
+            let text = text.strip_suffix(" moves").unwrap_or(text);
+            let is_year = text
+                .strip_suffix('년')
+                .is_some_and(|y| y.parse::<u16>().is_ok());
+            ["총 수익", "지난해 같은 기간"].contains(&text) || (is_year && name.contains("income"))
+        };
+        wrong.retain(|text| !follows(text));
         // What is at the pointer is as wide as what it says.
         wrong.retain(|_| name != "a day of the assets");
         if hand.app().dialog.is_some() && sheet != in_full {

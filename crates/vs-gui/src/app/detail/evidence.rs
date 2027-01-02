@@ -200,20 +200,11 @@ fn results(
         let size = vec2(ui.available_width(), CHART);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let values: Vec<_> = list.iter().map(|f| (f.period.clone(), part(f))).collect();
+        let figure = Figure::new(name, unit, &values);
         response.widget_info(|| {
-            // Who can't point at a column hears all of them.
-            let all = values.iter().map(|(period, value)| match value {
-                Some(value) => format!("{period} {}", unit.text(*value)),
-                None => format!("{period} 알 수 없음"),
-            });
-            let all = all.collect::<Vec<_>>().join(", ");
-            WidgetInfo::labeled(WidgetType::Other, true, format!("{name} 추이, {all}"))
+            let all = format!("{name} 추이, {}", figure.said());
+            WidgetInfo::labeled(WidgetType::Other, true, all)
         });
-        let figure = Figure {
-            name,
-            unit,
-            values: &values,
-        };
         let id = ui.id().with(("evidence", &f.symbol, name, by == By::Years));
         bars::figure(ui, id, rect, &figure);
     }

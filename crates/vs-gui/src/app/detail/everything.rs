@@ -156,23 +156,8 @@ fn places(movement: Option<&Movement>, currency: Currency) -> [Fact; 9] {
 }
 
 /// As high as the figures beside it.
-fn fact(ui: &mut Ui, name: &str, value: Option<String>, what: &str) {
-    const HEIGHT: f32 = 34.0;
-    let size = vec2(ui.available_width(), HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let value = value.as_deref().unwrap_or(format::UNKNOWN);
-    let spoken = format!("{name} {}", said(value));
-    let info = || WidgetInfo::labeled(WidgetType::Label, true, &spoken);
-    let response = figures::place(ui, ("fact", name), rect, figures::read(), info);
-    menus::explain_beside(&response, |ui| {
-        text::paragraph(ui, what, 13.5, theme::text());
-    });
-    let (left, right) = (Align2::LEFT_CENTER, Align2::RIGHT_CENTER);
-    let font = theme::regular(SIZE);
-    text::paint(ui, rect.left_center(), left, name, font, theme::muted());
-    let font = theme::semibold(15.0);
-    let at = rect.right_center();
-    text::paint_number(ui, at, right, value, font, color_of(value));
+pub fn fact(ui: &mut Ui, name: &str, value: Option<String>, what: &str) {
+    figures::fact(ui, 34.0, name, value, what);
 }
 
 fn said(value: &str) -> &str {
@@ -209,6 +194,8 @@ enum Write {
     Growth,
     Times,
     Money,
+    /// Money of which every part of a cent counts.
+    Dividend,
     Shares,
 }
 
@@ -279,6 +266,12 @@ impl Period {
             .map_or_else(|| self.per_share(|f| f.equity), |[_, bps]| bps)
     }
 
+    /// What the company has declared, or else what was paid for each of the shares.
+    fn dividend(&self) -> Option<Decimal> {
+        let paid = || Some(self.per_share(|f| f.dividends)?.round_dp(4));
+        self.now.dividend_per_share.or_else(paid)
+    }
+
     fn roic(&self) -> Option<Decimal> {
         let earned = minus(self.now.operating_income, self.now.taxes);
         share(earned, plus(self.now.equity, self.net_debt()))
@@ -289,7 +282,7 @@ impl Period {
     }
 }
 
-use Write::{Amount, Growth, Money, Percent, Shares, Times};
+use Write::{Amount, Dividend, Growth, Money, Percent, Shares, Times};
 
 const GROUPS: [(&str, &[Line]); 7] = [
     (
@@ -596,11 +589,12 @@ const GROUPS: [(&str, &[Line]); 7] = [
                 |p| p.per_share(|f| f.free_cash_flow),
                 "잉여현금흐름 ÷ 주식 수입니다.",
             ),
-            line(
+            // Some declare that of a whole year in its first quarter.
+            yearly(
                 "주당 배당",
-                Money,
-                |p| p.per_share(|f| f.dividends),
-                "지급한 배당 ÷ 주식 수입니다. 회사가 발표한 주당 배당금과는 조금 다를 수 있습니다.",
+                Dividend,
+                Period::dividend,
+                "한 주가 받은 배당이며, 액면분할을 반영했습니다. 회사가 주당 금액을 밝히지 않은 기간은 지급한 배당을 주식 수로 나눈 값입니다.",
             ),
             line(
                 "주식 수",
@@ -735,6 +729,7 @@ fn write(line: &Line, currency: Currency, value: Decimal) -> String {
         Growth => format::growth(value),
         Times => format::times(value),
         Money => format::money(currency, value),
+        Dividend => format::per_share(currency, value),
         Shares => format::count(value) + "주",
     }
 }
@@ -891,6 +886,26 @@ mod tests {
         near("한 주의 몫", "EPS", f.eps);
         near("한 주의 몫", "BPS", f.bps);
         near("주주환원", "배당성향", f.payout());
+    }
+
+    #[test]
+    fn what_a_company_declares_for_a_share_comes_before_what_follows_from_the_sum() {
+        let mut f = nvidia();
+        for year in &mut f.years {
+            year.dividend_per_share = Some(dec!(1.47));
+        }
+        let of = |f: &Fundamentals| value("한 주의 몫", "주당 배당", &periods(f, By::Year)[0]);
+        assert_eq!(of(&f), Some(dec!(1.47)));
+        f.years[0].dividend_per_share = None;
+        let (paid, shares) = (f.years[0].dividends.unwrap(), f.years[0].shares.unwrap());
+        assert_eq!(of(&f), Some((paid / shares).round_dp(4)));
+        // A quarter may have all of a year, or nothing.
+        let (_, lines) = GROUPS
+            .iter()
+            .find(|(group, _)| *group == "한 주의 몫")
+            .unwrap();
+        let line = lines.iter().find(|line| line.name == "주당 배당").unwrap();
+        assert!(!line.is_short);
     }
 
     #[test]
