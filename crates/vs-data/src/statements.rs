@@ -3,7 +3,7 @@
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use vs_core::{Basis, Currency, Figures, Fundamentals, Origin, Symbol};
+use vs_core::{Balance, Basis, Currency, Figures, Fundamentals, Origin, Symbol};
 
 use crate::economy::Worth;
 
@@ -91,6 +91,15 @@ impl Statements {
                 dividends,
                 buybacks,
                 equity,
+                balance:
+                    Balance {
+                        assets,
+                        liabilities,
+                        current_assets,
+                        current_liabilities,
+                        debt,
+                        cash,
+                    },
                 shares: _,
             } = f;
             for value in [
@@ -109,6 +118,12 @@ impl Statements {
                 dividends,
                 buybacks,
                 equity,
+                assets,
+                liabilities,
+                current_assets,
+                current_liabilities,
+                debt,
+                cash,
             ] {
                 now(value);
             }

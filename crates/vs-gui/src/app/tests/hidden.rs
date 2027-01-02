@@ -89,7 +89,9 @@ fn tells(text: &str, amount: &str) -> bool {
             is_digit(next) || (matches!(next, Some(',' | '.')) && is_digit(then))
         };
         let starts_earlier = goes_on(before.next(), before.next());
-        !starts_earlier && !goes_on(after.next(), after.next())
+        // `$2,767억` is another sum than `$2,767`.
+        let is_larger = after.clone().next().is_some_and(|c| "만억조경".contains(c));
+        !starts_earlier && !is_larger && !goes_on(after.next(), after.next())
     })
 }
 

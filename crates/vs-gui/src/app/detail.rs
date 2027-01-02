@@ -2,8 +2,10 @@
 //! them are the charts behind the chosen one. Below that it is compared with others in the same
 //! business, and a Korean one with what is borrowed to bet on it.
 
+mod everything;
 mod evidence;
 mod findings;
+mod movement;
 mod peers;
 mod pressure;
 mod rivals;
@@ -31,6 +33,7 @@ pub(super) struct State {
     subject: Subject,
     evidence: evidence::State,
     rivals: rivals::State,
+    by: everything::By,
     courses: Courses,
     seen: Option<Seen>,
 }
@@ -122,6 +125,7 @@ pub(super) fn show(
             ui.add_space(SECTION);
             pressure::show(ui, cx.store, grid, symbol);
         }
+        everything::show(ui, cx.store, grid, &mut state.by, symbol);
     });
 }
 

@@ -801,6 +801,8 @@ const LONG: &str = "아주 긴 이름을 가진 글로벌 인프라스트럭처 
 
 fn extreme() -> Vec<Event> {
     let huge = dec!(987_654_321_012_345_678);
+    // Not the same as what somebody has, or nobody could tell whose it is.
+    let loss = -dec!(976_543_210_123_456_789);
     let symbol = Symbol::new("NVDA");
     let mut events = Vec::new();
     let mut stock = sample::stock(&symbol).unwrap();
@@ -853,7 +855,7 @@ fn extreme() -> Vec<Event> {
     f.market_cap = Some(Decimal::MAX);
     f.per = None;
     f.peg = None;
-    f.latest.net_income = Some(-huge);
+    f.latest.net_income = Some(loss);
     f.latest.ebitda = None;
     f.latest.depreciation = None;
     f.ev_ebitda = None;
@@ -864,10 +866,10 @@ fn extreme() -> Vec<Event> {
     f.revenue_growth = Some(dec!(123456));
     f.net_margin = Some(dec!(-98.7));
     f.years[1].revenue = None;
-    f.years[2].operating_income = Some(-huge);
+    f.years[2].operating_income = Some(loss);
     f.years[3].ebitda = None;
     f.quarters[4].revenue = None;
-    f.quarters[5].net_income = Some(-huge);
+    f.quarters[5].net_income = Some(loss);
     f.notes = vec![
         "감가상각비를 공시에서 찾지 못해 EBITDA를 계산하지 않았습니다.".into(),
         LONG.repeat(3),

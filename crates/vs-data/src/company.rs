@@ -29,7 +29,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 const STATEMENTS_LAST: Duration = Duration::from_secs(12 * 3600);
 const LISTS_LAST: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Goes up when more is made of the reports, as what was kept lacks it.
-const REPORTS: u32 = 3;
+const REPORTS: u32 = 4;
 const FOREVER: Duration = Duration::MAX;
 const FILINGS_LAST: Duration = Duration::from_secs(10 * 60);
 /// Ratios follow the price, but nobody reads them every tick.
@@ -1051,6 +1051,9 @@ mod tests {
                     "  {} {:?} {:?} {:?}",
                     q.period, q.revenue, q.operating_income, q.net_income
                 );
+            }
+            for q in s.years.iter().chain(&s.quarters) {
+                println!("  on {} equity {:?} {:?}", q.period, q.equity, q.balance);
             }
             for b in &s.history {
                 println!(

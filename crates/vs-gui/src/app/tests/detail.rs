@@ -425,8 +425,9 @@ fn only_a_korean_stock_tells_what_is_borrowed() {
     for name in ["공매도 비중 추이", "신용 잔고율 추이", "대차 잔고율 추이"] {
         assert!(hand.has(name), "{name}");
     }
-    // Nobody tells by the same rules what Korean companies pay. The sentence about it stays.
-    assert_eq!(hand.all_said("배당수익률 "), ["배당수익률 1.87%"]);
+    // Nobody tells by the same rules what Korean companies pay. The sentence about it stays, and
+    // so does the figure at the end.
+    assert_eq!(hand.all_said("배당수익률 "), ["배당수익률 1.87%"; 2]);
 }
 
 /// What is missing says why, and nothing stands in for it.
@@ -583,4 +584,29 @@ fn a_sentence_can_be_given_to_the_assistant() {
         last,
         Some(Command::AskAi(_, AiTask::Ask(Some(_), None, _)))
     ));
+}
+
+#[test]
+fn every_figure_stands_at_the_end_by_year_and_by_quarter() {
+    let mut hand = Hand::with(World::Sample, [1360.0, 4000.0], 1.0, None);
+    hand.play("detail NVDA; rest");
+    assert!(hand.said("자산: ").contains("2021 $"));
+    assert!(
+        hand.said("매출 증가율: 2021 알 수 없음, 2022 +")
+            .contains("최근 4분기")
+    );
+    assert!(hand.has("52주 최고가"));
+    hand.play("click 분기; rest");
+    assert!(hand.said("자산: ").contains("2026.09 $"));
+    // A quarter earns only a part of what a year does.
+    assert!(hand.all_said("ROA: ").is_empty());
+    // What nobody tells has no line.
+    let mut f = sample::fundamentals(&nvidia()).unwrap();
+    let all = f.years.iter_mut().chain(&mut f.quarters);
+    for figures in all.chain([&mut f.latest]) {
+        figures.research = None;
+    }
+    hand.engine.push(vs_core::Event::Fundamentals(Box::new(f)));
+    hand.rest();
+    assert!(hand.all_said("연구개발비").is_empty());
 }

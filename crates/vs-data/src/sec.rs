@@ -5,12 +5,13 @@
 
 pub(crate) mod all;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use vs_core::{Basis, Currency, Figures, Filing, FilingKind, Origin, Symbol};
+use vs_core::{Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Symbol};
 
 use crate::instance;
 use crate::quarterly::{Told, What};
@@ -583,11 +584,17 @@ fn currency(concepts: &HashMap<String, Concept>) -> Option<String> {
     most.map(|(unit, _)| unit.to_owned())
 }
 
-struct Book(HashMap<String, Series>);
+#[derive(Default)]
+struct Book {
+    series: HashMap<String, Series>,
+    /// The days of which a page for people told what there is. It has lines that nobody here
+    /// can read, so what is missing there isn't nothing.
+    read: BTreeSet<NaiveDate>,
+}
 
 impl Book {
     fn series(&self, name: &str) -> Option<&Series> {
-        self.0.get(name)
+        self.series.get(name)
     }
 
     /// The four quarters up to a day under any of these names.
@@ -637,6 +644,33 @@ impl Book {
         })
     }
 
+    /// What there is on a day. What is missing has no note, as those are about now.
+    fn balance(&self, when: NaiveDate) -> Balance {
+        let level = |name| self.level(name, when);
+        let notes = &mut Vec::new();
+        Balance {
+            assets: level("Assets"),
+            liabilities: self.liabilities(when),
+            current_assets: level("AssetsCurrent"),
+            current_liabilities: level("LiabilitiesCurrent"),
+            debt: self.debt(when, notes),
+            cash: self.cash(when, notes),
+        }
+    }
+
+    /// Not everybody has a line for the sum.
+    fn liabilities(&self, when: NaiveDate) -> Option<Decimal> {
+        let level = |name| self.level(name, when);
+        level("Liabilities").or_else(|| {
+            let whole =
+                level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest");
+            subtract(
+                level("Assets"),
+                whole.or_else(|| level("StockholdersEquity")),
+            )
+        })
+    }
+
     /// What the names of a period come to.
     fn figures(
         &self,
@@ -671,6 +705,7 @@ impl Book {
             dividends: get(DIVIDENDS),
             buybacks: get(BUYBACKS),
             equity: self.equity(end),
+            balance: self.balance(end),
             ..Figures::default()
         };
         derive(&mut figures);
@@ -679,7 +714,7 @@ impl Book {
 
     /// Whether anything with such a name happened in a period that ended on this day.
     fn has_any(&self, end: NaiveDate, is_it: impl Fn(&str) -> bool) -> bool {
-        let mut named = self.0.iter().filter(|(name, _)| is_it(name));
+        let mut named = self.series.iter().filter(|(name, _)| is_it(name));
         named.any(|(_, s)| {
             let mut ending = s.flows.iter().filter(|(span, _)| span.1 == end);
             ending.any(|(_, value)| !value.is_zero())
@@ -791,9 +826,9 @@ impl Book {
             let is_asset = ["Securities", "AvailableForSale", "Capacity", "Receivable"];
             hints.iter().any(|w| name.contains(w)) && !is_asset.iter().any(|w| name.contains(w))
         };
-        let mut owed = self.0.iter().filter(|(name, _)| hints(name));
+        let mut owed = self.series.iter().filter(|(name, _)| hints(name));
         let owes = owed.any(|(_, s)| s.levels.get(&when).is_some_and(|v| !v.is_zero()));
-        if owes || level("LiabilitiesCurrent").is_none() {
+        if owes || level("LiabilitiesCurrent").is_none() || self.read.contains(&when) {
             return None;
         }
         notes.push("재무상태표에 차입금 항목이 없어 차입금을 0으로 계산했습니다.".into());
@@ -1023,9 +1058,12 @@ impl Book {
             });
             let Some(value) = value else { continue };
             let name = of_year.map_or(names(t.what)[0], |(name, _)| name);
-            let series = self.0.entry(name.to_owned()).or_default();
+            let series = self.series.entry(name.to_owned()).or_default();
             let Some(start) = t.start() else {
-                series.levels.entry(t.end).or_insert(value);
+                if let Entry::Vacant(entry) = series.levels.entry(t.end) {
+                    entry.insert(value);
+                    self.read.insert(t.end);
+                }
                 continue;
             };
             let mut known = series.flows.keys();
@@ -1075,12 +1113,15 @@ pub fn statements(
         let facts = units.remove(&unit).or_else(|| units.remove("shares"))?;
         Some((name, Series::new(&facts)))
     });
-    let mut book = Book(all.collect());
+    let mut book = Book {
+        series: all.collect(),
+        ..Book::default()
+    };
     if standard == Some(INTERNATIONAL) {
         // A company may use one name this year and another one the next.
         for (name, american) in ALIASES {
-            if let Some(series) = book.0.remove(*name) {
-                book.0
+            if let Some(series) = book.series.remove(*name) {
+                book.series
                     .entry((*american).to_owned())
                     .or_default()
                     .fill(series);
@@ -1256,9 +1297,7 @@ pub fn statements(
     };
     let level = |name| book.level(name, counted);
     let assets = level("Assets");
-    let whole = level("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest");
-    let liabilities = level("Liabilities")
-        .or_else(|| subtract(assets, whole.or_else(|| level("StockholdersEquity"))));
+    let liabilities = book.liabilities(counted);
     let cash = book.cash(counted, &mut notes);
     let debt = if is_told {
         // The lines of a page have too many names to tell what is missing.
@@ -1662,7 +1701,9 @@ mod tests {
         assert_eq!(s.latest.ebitda, Some(dec!(1560)));
         assert_eq!(s.equity, Some(dec!(5000)));
         assert_eq!(s.debt, Some(dec!(600)));
-        assert_eq!(s.years.len(), 2);
+        // Each year has its own, and nothing is made up for the one that tells none.
+        let debts: Vec<_> = s.years.iter().map(|year| year.balance.debt).collect();
+        assert_eq!(debts, [None, Some(dec!(600))]);
         assert!(s.quarters.is_empty());
     }
 
@@ -1713,6 +1754,7 @@ mod tests {
         ];
         let mut third = third.concat();
         third.push(told(What::Equity, 0, "2026-09-27", 6_000_000_000));
+        third.push(told(What::CurrentLiabilities, 0, "2026-09-27", 900_000_000));
         let second = [
             quarter("2026-06-28", 1300, 300),
             quarter("2025-06-29", 1000, 200),
@@ -1750,6 +1792,10 @@ mod tests {
         assert_eq!(s.latest.revenue, Some(dec!(5_000_000_000)));
         assert_eq!(s.latest.net_income, Some(dec!(1_200_000_000)));
         assert_eq!(s.equity, Some(dec!(6_000_000_000)));
+        // A page without a line that can be read as debt doesn't say that there is none.
+        let balance = &s.quarters.last().unwrap().balance;
+        assert_eq!(balance.current_liabilities, Some(dec!(900_000_000)));
+        assert_eq!(balance.debt, None);
         // The page said nothing about these.
         assert_eq!(s.latest.operating_cash_flow, Some(dec!(900_000_000)));
         assert!(s.notes.iter().any(|n| n.contains("감가상각비, 현금흐름")));

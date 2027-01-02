@@ -481,24 +481,40 @@ pub fn fundamentals(symbol: &Symbol) -> Option<Fundamentals> {
             dividends: n(income * 0.28),
             buybacks: n(income * 0.35),
             equity: None,
+            balance: Balance::default(),
             shares: Some(number(shares * 1e6, 0)),
+        }
+    };
+    let balance = |size: f64| {
+        let n = |v: f64| Some(number(v * size, 0));
+        Balance {
+            assets: n(equity + liabilities),
+            liabilities: n(liabilities),
+            current_assets: n(liabilities * 0.9),
+            current_liabilities: n(liabilities * 0.55),
+            debt: n(debt),
+            cash: n(cash),
         }
     };
     let years = (0..5)
         .map(|i| {
             let scale = 0.66 + i as f64 * 0.075 + random.swing() * 0.06;
             let mut year = figures(format!("{}", 2021 + i), scale);
-            year.equity = Some(number(equity * (0.72 + i as f64 * 0.06), 0));
+            let size = 0.72 + i as f64 * 0.06;
+            year.equity = Some(number(equity * size, 0));
+            year.balance = balance(size);
             year
         })
         .collect::<Vec<_>>();
     let quarters = (0..8)
         .map(|i| {
             let scale = 0.2 + i as f64 * 0.008 + random.swing() * 0.02;
-            figures(
-                format!("{}.{:02}", 2024 + (i + 3) / 4, ((i + 3) % 4 + 1) * 3),
-                scale,
-            )
+            let period = format!("{}.{:02}", 2024 + (i + 3) / 4, ((i + 3) % 4 + 1) * 3);
+            let mut quarter = figures(period, scale);
+            let size = 0.895 + i as f64 * 0.015;
+            quarter.equity = Some(number(equity * size, 0));
+            quarter.balance = balance(size);
+            quarter
         })
         .collect();
     // What was earned grows up to now, and the number of shares shrinks.

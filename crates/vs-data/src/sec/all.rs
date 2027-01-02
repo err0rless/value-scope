@@ -191,9 +191,9 @@ fn succeed(books: &mut HashMap<u32, Book>, new: u32, old: u32) {
     let Some(before) = books.remove(&old) else {
         return;
     };
-    let book = books.entry(new).or_insert_with(|| Book(HashMap::new()));
-    for (name, series) in before.0 {
-        book.0.entry(name).or_default().fill(series);
+    let book = books.entry(new).or_default();
+    for (name, series) in before.series {
+        book.series.entry(name).or_default().fill(series);
     }
 }
 
@@ -267,10 +267,8 @@ fn add(books: &mut HashMap<u32, Book>, name: &str, entries: Vec<Entry>) {
             continue;
         };
         let (value, end) = (value.round_dp(4), entry.end);
-        let book = books
-            .entry(entry.cik)
-            .or_insert_with(|| Book(HashMap::new()));
-        let series = book.0.entry(name.to_owned()).or_default();
+        let book = books.entry(entry.cik).or_default();
+        let series = book.series.entry(name.to_owned()).or_default();
         let Some(start) = entry.start else {
             series.levels.insert(end, value);
             continue;
@@ -472,7 +470,8 @@ mod tests {
             add(&mut books, "NetIncomeLoss", all);
             books
         };
-        let count = |books: &HashMap<u32, Book>, cik| books[&cik].0["NetIncomeLoss"].flows.len();
+        let count =
+            |books: &HashMap<u32, Book>, cik| books[&cik].series["NetIncomeLoss"].flows.len();
         let mut same = books();
         succeed(&mut same, 2, 1);
         assert_eq!(count(&same, 2), 2);

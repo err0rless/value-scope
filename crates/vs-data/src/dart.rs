@@ -10,7 +10,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use quick_xml::events::Event;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use vs_core::{Basis, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
+use vs_core::{Balance, Basis, Currency, Figures, Filing, FilingKind, Origin, Secret, Symbol};
 
 use crate::document;
 use crate::http::{Failure, Http};
@@ -555,7 +555,7 @@ fn depreciation(rows: &[Row], amount: impl Fn(&Row) -> Option<Decimal>) -> Optio
 }
 
 /// Loans, bonds and leases.
-fn debt_of(rows: &[Row], amount: fn(&Row) -> Option<Decimal>) -> Option<Decimal> {
+fn debt_of(rows: &[Row], amount: impl Fn(&Row) -> Option<Decimal>) -> Option<Decimal> {
     let owed = rows.iter().filter(|row| {
         let name = bare(&row.account_nm);
         row.sj_div == "BS"
@@ -566,6 +566,12 @@ fn debt_of(rows: &[Row], amount: fn(&Row) -> Option<Decimal>) -> Option<Decimal>
     });
     let amounts: Vec<Decimal> = owed.filter_map(amount).collect();
     (!amounts.is_empty()).then(|| amounts.into_iter().sum())
+}
+
+/// With short-term deposits.
+fn cash_of(rows: &[Row], amount: impl Fn(&Row) -> Option<Decimal>) -> Option<Decimal> {
+    let level = |account: &Account| find(rows, account).and_then(&amount);
+    level(&CASH_HELD).map(|v| v + level(&DEPOSITS).unwrap_or_default())
 }
 
 #[derive(Default)]
@@ -618,6 +624,14 @@ fn figures(
         dividends: paid(&DIVIDENDS, ["배당", "지급"]),
         buybacks: paid(&BUYBACKS, ["자기주식", "취득"]),
         equity: get(&OWNERS_EQUITY).or_else(|| get(&EQUITY)),
+        balance: Balance {
+            assets: get(&ASSETS),
+            liabilities: get(&LIABILITIES),
+            current_assets: get(&CURRENT_ASSETS),
+            current_liabilities: get(&CURRENT_LIABILITIES),
+            debt: debt_of(rows, amount),
+            cash: cash_of(rows, amount),
+        },
         ..Figures::default()
     };
     derive(&mut figures);
@@ -647,6 +661,7 @@ fn combine(
         buybacks: with(a.buybacks, b.buybacks),
         // No sum, but what there is on the last day.
         equity: a.equity,
+        balance: a.balance.clone(),
         ..Figures::default()
     };
     derive(&mut figures);
@@ -777,12 +792,9 @@ impl Reports {
             );
         }
         let as_of = span(month.0, 1, month.1).map(|(_, last)| last);
-        let cash_of = |rows: &[Row], amount: fn(&Row) -> Option<Decimal>| {
-            let level = |account: &Account| find(rows, account).and_then(amount);
-            level(&CASH_HELD).map(|v| v + level(&DEPOSITS).unwrap_or_default())
+        let net_debt = |rows: &[Row], amount: fn(&Row) -> Option<Decimal>| {
+            subtract(debt_of(rows, amount), cash_of(rows, amount))
         };
-        let net_debt =
-            |rows: &[Row], amount| subtract(debt_of(rows, amount), cash_of(rows, amount));
         let basis = |end: NaiveDate, f: &Figures, net_debt: Option<Decimal>| Basis {
             net_debt,
             ebitda: f.ebitda,
@@ -1054,6 +1066,8 @@ mod tests {
         assert_eq!(s.latest.depreciation, Some(dec!(440)));
         assert_eq!(s.latest.ebitda, Some(dec!(1590)));
         assert_eq!(s.debt, Some(dec!(500)));
+        assert_eq!(s.latest.balance.debt, s.debt);
+        assert_eq!(s.latest.balance.assets, s.assets);
         assert_eq!(s.as_of, NaiveDate::from_ymd_opt(2026, 6, 30));
         assert_eq!(s.years.len(), 3);
         assert_eq!(s.years[0].net_income, Some(dec!(-50)));

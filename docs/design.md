@@ -125,6 +125,7 @@ Messages drop out of the upper edge and leave by themselves. Problems and long o
 - Everything in that part comes from the [figures of all companies](data-sources.md#figures-of-all-companies), which are of the last twelve months, as its heading says. They are never set against the figures above, which are of business years.
 - Beside it stand the next larger and smaller companies with the chosen figure, and lead to their own pages.
 - Of a Korean stock there are short sales, purchases on credit and lent shares: what each of them is, how much there is, and whether that is a lot for this stock.
+- **Everything else is at the end,** for who wants to see it all (`detail/everything.rs`): how highly the company is valued, how its price has moved, and each line of the reports by year or by quarter, with what follows from them. Nothing above refers to it. A line that no period knows is left out, and the periods stand above each group again. The newest one is bolder. What a name means shows when the pointer is on the name, never over the numbers.
 - A fund has no such button, as its own page shows all that is known. Who gets there by way of the history reads why there is nothing.
 - It is a place of its own for the way back and forward. `Esc`, the button in the upper left and the tab of `종목`, which stays lit, lead up. For who came from there that is the way back, so no place is there twice.
 

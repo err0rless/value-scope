@@ -56,6 +56,16 @@ pub const TOUR: &[Stop] = &[
         "detail NVDA; enter 주주환원 AI에 물어보기; rest",
     ),
     (
+        "every figure",
+        World::Sample,
+        "detail NVDA; scroll -22; rest",
+    ),
+    (
+        "every figure by quarter",
+        World::Sample,
+        "detail 005930; scroll -30; click 분기; rest; scroll -99; rest",
+    ),
+    (
         "years of everything",
         World::Sample,
         "page 계좌; click 3년; rest",

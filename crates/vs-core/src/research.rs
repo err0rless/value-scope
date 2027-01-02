@@ -201,8 +201,22 @@ pub struct Figures {
     pub buybacks: Option<Decimal>,
     /// On the last day.
     pub equity: Option<Decimal>,
+    #[serde(default)]
+    pub balance: Balance,
     /// All shares as after the splits since then, with those that options may add.
     pub shares: Option<Decimal>,
+}
+
+/// What a company owns and owes on the last day of a period, next to its equity.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Balance {
+    pub assets: Option<Decimal>,
+    pub liabilities: Option<Decimal>,
+    pub current_assets: Option<Decimal>,
+    pub current_liabilities: Option<Decimal>,
+    pub debt: Option<Decimal>,
+    /// With what can be turned into cash within a year.
+    pub cash: Option<Decimal>,
 }
 
 /// What a price was measured against at some time: the four quarters up to the last one

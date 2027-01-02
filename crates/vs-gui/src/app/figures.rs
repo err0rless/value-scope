@@ -92,7 +92,7 @@ fn group(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>, title: &str
 }
 
 /// What to know about all of them, and where they come from.
-fn notes(ui: &mut Ui, f: &Fundamentals) {
+pub(super) fn notes(ui: &mut Ui, f: &Fundamentals) {
     ui.add_space(BETWEEN);
     if !f.notes.is_empty() {
         page::section(ui, "이 지표를 읽을 때", |_| {});
@@ -320,7 +320,7 @@ fn paint_waiting(ui: &Ui, rect: Rect, i: usize) {
 }
 
 /// A figure with its value at the other end of the line, and the years before as small columns.
-fn row(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>, kind: Kind) {
+pub(super) fn row(ui: &mut Ui, symbol: &Symbol, known: Option<&Fundamentals>, kind: Kind) {
     /// What values take that have such columns in front of them.
     const SHORT: f32 = 66.0;
     let size = vec2(ui.available_width(), ROW);
@@ -466,7 +466,7 @@ pub(super) fn read() -> Sense {
 }
 
 /// The place of a figure. It lights up, and says more under the pointer or with the focus.
-fn place(
+pub(super) fn place(
     ui: &mut Ui,
     id: impl Hash,
     rect: Rect,
