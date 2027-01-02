@@ -492,6 +492,9 @@ pub fn portfolio(
             let part = part?;
             part.number(keys[0]).or_else(|| part.number(keys[1]))
         };
+        let value = of(value, ["amount", "amount"]);
+        let value = value.unwrap_or_else(|| quantity.saturating_mul(price));
+        let day_profit = of(day, ["amount", "amount"]).unwrap_or_default();
         Some(Holding {
             name: v.text("name").unwrap_or(symbol.as_str()).into(),
             country: match v.text("marketCountry") {
@@ -503,12 +506,15 @@ pub fn portfolio(
             quantity,
             average_price: v.number("averagePurchasePrice").unwrap_or_default(),
             price,
-            value: of(value, ["amount", "amount"])
-                .unwrap_or_else(|| quantity.saturating_mul(price)),
+            value,
             profit: of(profit, ["amountAfterCost", "amount"]).unwrap_or_default(),
             profit_rate: of(profit, ["rateAfterCost", "rate"]).unwrap_or_default(),
-            day_profit: of(day, ["amount", "amount"]).unwrap_or_default(),
-            day_rate: of(day, ["rate", "rate"]).unwrap_or_default(),
+            day_profit,
+            // The rate that comes with it is one of what was paid for the shares, not of what
+            // they were worth the day before.
+            day_rate: day_profit
+                .checked_div(value - day_profit)
+                .unwrap_or_default(),
             symbol,
         })
     };
@@ -808,7 +814,7 @@ mod tests {
                 "averagePurchasePrice": "65000", "marketValue": {"amount": "7200000"},
                 "profitLoss": {"amount": "700000", "amountAfterCost": "550000", "rate": "0.1077",
                     "rateAfterCost": "0.0846"},
-                "dailyProfitLoss": {"amount": "100000", "rate": "0.0141"}}]});
+                "dailyProfitLoss": {"amount": "100000", "rate": "0.0154"}}]});
         let at = json!({"t": "2026-03-25T09:30:00+09:00"}).time("t").unwrap();
         let portfolio = portfolio(&result, None, Some(dec!(1380)), at);
         assert_eq!(portfolio.value.krw, dec!(7200000));
@@ -816,6 +822,8 @@ mod tests {
         assert_eq!(portfolio.profit.krw, dec!(550000));
         assert_eq!(portfolio.day_profit.usd, dec!(25));
         assert_eq!(portfolio.holdings[0].profit_rate, dec!(0.0846));
+        // Of the 7,100,000 of the day before, while Toss tells it of the 6,500,000 paid.
+        assert_eq!(portfolio.holdings[0].day_rate.round_dp(4), dec!(0.0141));
     }
 
     #[test]
